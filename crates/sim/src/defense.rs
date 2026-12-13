@@ -5,7 +5,9 @@
 //!
 //! Each defender gets one [`Assignment`]: rush, a man, or a zone. A zone is a
 //! landmark plus the radius he patrols. The coverage shell decides who plays
-//! deep; underneath zones go to the remaining defenders left to right.
+//! deep; underneath zones go to the remaining defenders left to right. How
+//! each assignment is played (mirroring, press, reading the QB's eyes) is in
+//! `coverage`.
 
 use serde::Serialize;
 
@@ -41,10 +43,10 @@ impl ZoneKind {
             ZoneKind::DeepHalf => (15.0, 13.0),
             ZoneKind::DeepThird => (14.0, 10.0),
             ZoneKind::DeepQuarter => (12.0, 8.0),
-            ZoneKind::Flat => (4.0, 7.0),
-            ZoneKind::CurlFlat => (7.0, 7.0),
-            ZoneKind::Hook => (7.0, 6.0),
-            ZoneKind::Middle => (9.0, 7.0),
+            ZoneKind::Flat => (4.0, 8.0),
+            ZoneKind::CurlFlat => (7.0, 8.0),
+            ZoneKind::Hook => (7.0, 7.0),
+            ZoneKind::Middle => (9.0, 8.0),
         }
     }
 }
@@ -140,7 +142,7 @@ pub fn align(
                     || Vec2::new(los_x, if side == 0 { 12.0 } else { FIELD_WIDTH - 12.0 }),
                     |&r| off_spots[r],
                 );
-                corner_spot(rec, ball_y, los_x, coverage, press)
+                corner_spot(rec, ball_y, los_x, coverage, press, side == strong)
             }
             Role::Nb | Role::Db => match slots.next() {
                 Some(&r) => {
@@ -160,18 +162,28 @@ pub fn align(
             coverage, &roles, &mut spots, off_roles, off_spots, &read, los_x, ball_y, press,
         )
     } else {
-        zone_jobs(coverage, &roles, &spots, los_x, ball_y)
+        zone_jobs(coverage, &roles, &spots, los_x, ball_y, s)
     };
     DefenseAlignment { roles, spots, jobs }
 }
 
-fn corner_spot(rec: Vec2, ball_y: f32, los_x: f32, coverage: Coverage, press: bool) -> Vec2 {
+fn corner_spot(
+    rec: Vec2,
+    ball_y: f32,
+    los_x: f32,
+    coverage: Coverage,
+    press: bool,
+    strong_side: bool,
+) -> Vec2 {
     let inside = side_sign(ball_y - rec.y);
     let (depth, leverage) = match coverage {
-        Coverage::Cover0 | Coverage::Cover1 => (if press { 1.0 } else { 5.5 }, 0.8),
+        Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man => {
+            (if press { 1.0 } else { 5.5 }, 0.8)
+        }
         Coverage::Cover2 => (5.0, -1.2),
+        Coverage::Cover6 if !strong_side => (5.0, -1.2),
         Coverage::Cover3 => (7.0, -0.8),
-        Coverage::Cover4 => (7.0, 0.5),
+        Coverage::Cover4 | Coverage::Cover6 => (7.0, 0.5),
     };
     Vec2::new(los_x + depth, rec.y + inside * leverage)
 }
@@ -180,7 +192,7 @@ fn safety_spot(role: Role, coverage: Coverage, s: f32, los_x: f32, ball_y: f32) 
     let at = |depth: f32, y: f32| Vec2::new((los_x + depth).min(TOTAL_LENGTH - 1.0), y);
     let strong_side = role == Role::Ss;
     match coverage {
-        Coverage::Cover2 | Coverage::Cover4 => {
+        Coverage::Cover2 | Coverage::Cover2Man | Coverage::Cover4 | Coverage::Cover6 => {
             // Two high: the strong safety takes the strong half.
             let side = if strong_side { s } else { -s };
             let landmark = if side > 0.0 {
@@ -212,6 +224,19 @@ fn man_jobs(
 ) -> [Assignment; 11] {
     let mut jobs = [Assignment::Rush; 11];
     let mut pool: Vec<usize> = (0..11).filter(|&k| !roles[k].is_d_line()).collect();
+    if coverage == Coverage::Cover2Man {
+        // Both safeties split the deep field in halves; everyone else plays man.
+        let find = |role: Role| roles.iter().position(|&r| r == role).expect("safety");
+        let (fs, ss) = (find(Role::Fs), find(Role::Ss));
+        let (left, right) = if spots[fs].y <= spots[ss].y {
+            (fs, ss)
+        } else {
+            (ss, fs)
+        };
+        jobs[left] = Assignment::Zone(Zone::new(ZoneKind::DeepHalf, FIELD_WIDTH * 0.25, los_x));
+        jobs[right] = Assignment::Zone(Zone::new(ZoneKind::DeepHalf, FIELD_WIDTH * 0.75, los_x));
+        pool.retain(|&k| k != fs && k != ss);
+    }
     if coverage == Coverage::Cover1 {
         let fs = roles
             .iter()
@@ -268,8 +293,8 @@ fn man_jobs(
         }
     }
 
-    // Leftovers: Cover 1 keeps one as a robber in the middle; the rest blitz.
-    if coverage == Coverage::Cover1
+    // Leftovers: Cover 1 and 2-Man keep one as a robber in the middle; the rest blitz.
+    if matches!(coverage, Coverage::Cover1 | Coverage::Cover2Man)
         && let Some(&k) = pool.first()
     {
         jobs[k] = Assignment::Zone(Zone::new(ZoneKind::Middle, ball_y, los_x));
@@ -283,6 +308,7 @@ fn zone_jobs(
     spots: &[Vec2; 11],
     los_x: f32,
     ball_y: f32,
+    strong: f32,
 ) -> [Assignment; 11] {
     use ZoneKind::*;
     let w = FIELD_WIDTH;
@@ -308,7 +334,33 @@ fn zone_jobs(
     let zone = |kind: ZoneKind, y: f32| Assignment::Zone(Zone::new(kind, y, los_x));
 
     let mut deep = Vec::new();
+    let s = strong;
+    let cover6_under;
     let under: &[(ZoneKind, f32)] = match coverage {
+        Coverage::Cover6 => {
+            // Quarters to the strength, halves to the weak side.
+            let (strong_cb, weak_cb) = if s > 0.0 { (cb2, cb1) } else { (cb1, cb2) };
+            let (strong_s, weak_s) = if s > 0.0 {
+                (s_right, s_left)
+            } else {
+                (s_left, s_right)
+            };
+            let flip = |y: f32| if s > 0.0 { y } else { w - y };
+            deep.extend([
+                (strong_cb, zone(DeepQuarter, flip(w * 7.0 / 8.0))),
+                (strong_s, zone(DeepQuarter, flip(w * 5.0 / 8.0))),
+                (weak_s, zone(DeepHalf, flip(w * 0.25))),
+                (weak_cb, zone(Flat, flip(8.0))),
+            ]);
+            let mut list = [
+                (Hook, ball_y - s * 5.0),
+                (Hook, ball_y + s * 3.0),
+                (CurlFlat, (ball_y + flip(w)) / 2.0),
+            ];
+            list.sort_by(|a, b| a.1.total_cmp(&b.1));
+            cover6_under = list;
+            &cover6_under
+        }
         Coverage::Cover2 => {
             deep.extend([
                 (cb1, zone(Flat, 8.0)),

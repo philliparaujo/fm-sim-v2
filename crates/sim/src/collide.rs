@@ -55,13 +55,18 @@ pub fn resolve(players: &mut Players, carrier: Option<usize>) {
 mod tests {
     use super::*;
     use crate::players::{Physical, Position};
+    use crate::rng::Pcg32;
+    use crate::skills::{Profile, Skills};
 
-    fn body(mass: f32) -> Physical {
-        Physical {
-            speed: 9.0,
-            accel: 8.0,
-            cut: 12.0,
-            mass,
+    fn body(mass: f32) -> Profile {
+        Profile {
+            phys: Physical {
+                speed: 9.0,
+                accel: 8.0,
+                cut: 12.0,
+                mass,
+            },
+            skills: Skills::placeholder(Position::Lb, &mut Pcg32::new(1, 1)),
         }
     }
 

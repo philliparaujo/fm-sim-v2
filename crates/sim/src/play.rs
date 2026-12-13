@@ -1,54 +1,108 @@
 //! One play, from the snap to the whistle.
 //!
 //! [`Play::new`] lines both sides up from a [`PlaySetup`] (spot, calls,
-//! physical profiles) and hands out jobs. [`Play::step`] advances one tick:
+//! player profiles) and hands out jobs. [`Play::step`] advances one tick:
 //! decisions at 10 Hz (see `agents`), movement, body contact, the ball, then
-//! the interactions that change the play's state: snap, handoff, catches,
-//! tackles, boundaries. Every random draw comes from the play's own stream, so
-//! a play replays exactly from (setup, stream).
+//! the interactions that change the play's state: snap, handoff, the catch
+//! contest, tackles, boundaries. Every random draw comes from the play's own
+//! stream, so a play replays exactly from (setup, stream).
 //!
-//! Phase 1 placeholders, each replaced by the system named in plan §5:
+//! The catch contest (plan §5.3), each tick the ball is in the air:
+//! - The passer's release carries his aim error (`passing::perturb`), worse
+//!   on the move (`ON_THE_MOVE`) or with a defender on him.
+//! - Defenders pick the ball up after their `reaction` (later with their back
+//!   to the passer); rushers near him may get their hands up. Anyone tracking
+//!   it goes to meet it on its arc and jumps when that gets his hands to it.
+//! - The ball's path this tick is swept through every player's hand zone (or
+//!   body, if he isn't tracking it); the first one it meets gets the chance.
+//! - A receiver catches it, drops it, or it pops up off him; a defender
+//!   intercepts or breaks it up, or only grazes it and it carries on
+//!   (`GRAZE_MISS`); a rusher at the line bats it. Tipped balls
+//!   stay live. An opponent with his hands in the window too makes the catch
+//!   harder, and can punch it out (`PUNCH_OUT`).
+//! - A catch must be secured: for `SECURE` seconds (and until he lands, if he
+//!   caught it in the air) a hard hit can knock it loose, and his feet must
+//!   come down in bounds.
+//!
+//! Phase 1 placeholders still in use, each replaced by the system named in plan §5:
 //! - blocks are shed by a per-decision chance scaled by force (Phase 3 engagements);
-//! - a catch resolves on first touch with flat odds (Phase 2 contests);
-//! - a tackle succeeds by a chance on contact (Phase 4 duels);
-//! - the QB reads projected separation (Phase 2 progressions).
+//! - a tackle succeeds by a chance on contact (Phase 4 duels).
 
 use serde::Serialize;
 
 use crate::agents;
-use crate::ball::{Ball, BallState, REST_HEIGHT, Trajectory, launch_velocity};
+use crate::ball::{Ball, BallState, REST_HEIGHT, launch_velocity};
 use crate::collide;
+use crate::coverage;
 use crate::defense::{self, Assignment, Zone, ZoneKind};
 use crate::events::{Event, EventKind, Outcome, PlayKind, PlayResult};
 use crate::formation::{LINE_DEPTH, OffenseRead};
 use crate::math::{Vec2, Vec3, side_sign};
+use crate::passing::{self, Attempt, ThrowPlan, Touch};
 use crate::personnel::{Role, Squad};
 use crate::playbook::{
     DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS, Route, RouteKind,
 };
-use crate::players::{DEFENSE, OFFENSE, ON_FIELD, Physical, Players, Position, Side};
+use crate::players::{DEFENSE, OFFENSE, ON_FIELD, Players, Position, Side};
+use crate::qb;
 use crate::rng::Pcg32;
+use crate::skills::Profile;
 use crate::units::{
     DECISION_INTERVAL, DT, ENDZONE_DEPTH, FIELD_LENGTH, FIELD_WIDTH, TOTAL_LENGTH, seconds_to_ticks,
 };
 
 const SNAP_SPEED: f32 = 14.0;
-pub(crate) const RELEASE_HEIGHT: f32 = 2.2;
-pub(crate) const CATCH_HEIGHT: f32 = 1.5;
-/// Horizontal reach for touching a ball in the air, and the band of heights
-/// a player can get his hands to (the top includes a jump).
-const REACH: f32 = 0.9;
-const REACH_LOW: f32 = 0.25;
-const REACH_HIGH: f32 = 2.8;
 const TACKLE_RANGE: f32 = 1.0;
 const ENGAGE_RANGE: f32 = 1.05;
 const DISENGAGE_RANGE: f32 = 1.7;
 const HANDOFF_RANGE: f32 = 1.2;
 /// A blocked defender can only arm-tackle: his tackle odds scale by this.
 const ENGAGED_TACKLE: f32 = 0.25;
-/// Chance a rusher in the throwing lane gets a hand on the ball.
-const BATTED: f32 = 0.1;
 const MAX_PLAY_SECONDS: f32 = 25.0;
+/// Ticks of offensive movement kept for man coverage's late view of it.
+const TRAIL_TICKS: usize = 24;
+
+/// Throw accuracy: spread grows per yard/s of the passer's own speed, and
+/// when an unblocked defender is on him (within 1.5 yards) or close (3).
+const ON_THE_MOVE: f32 = 0.05;
+const HIT_AS_HE_THROWS: f32 = 1.0;
+const CROWDED: f32 = 0.4;
+const THROW_AWAY_SPEED: f32 = 18.0;
+/// The targeted receiver keeps running his route (the ball is thrown to
+/// it) and turns to play it this long before it gets there; a defender
+/// with his back to the passer picks it up `BACK_TURNED` late.
+const TARGET_ADJUST: f32 = 0.45;
+const BACK_TURNED: f32 = 0.5;
+/// Rushers within `HANDS_UP_RANGE` of the passer, facing him, get their hands
+/// up at the throw with these odds (lower if blocked), for `HANDS_UP_TIME`.
+const HANDS_UP_RANGE: f32 = 3.0;
+const HANDS_UP: f32 = 0.3;
+const HANDS_UP_ENGAGED: f32 = 0.12;
+const HANDS_UP_TIME: f32 = 0.4;
+/// A defender at the line who touches a rising pass bats it; rarely he catches it.
+const BATTED_PICK: f32 = 0.05;
+/// How far past his reach an opponent's hands still count as in the window.
+const RIVAL_SLACK: f32 = 0.25;
+/// A rival's chance to punch the ball out at the catch, for an average DB's hands.
+const PUNCH_OUT: f32 = 0.25;
+/// Share of failed catches that pop up (and stay catchable) rather than
+/// fall, for receivers and for defenders' breakups.
+const TIP_UP: f32 = 0.2;
+const BREAKUP_UP: f32 = 0.15;
+/// A defender who only gets his fingertips to the ball misses it entirely
+/// this often; it carries on, and he can't touch it again.
+const GRAZE_MISS: f32 = 0.5;
+/// Players this close to a tipped ball go after it.
+const TIP_RANGE: f32 = 10.0;
+/// Seconds a receiver has to hold on before the catch is his.
+const SECURE: f32 = 0.3;
+/// A defender closing faster than `HIT_SPEED` (yards/s) on a receiver who
+/// hasn't secured the ball can knock it loose: `HIT_LOOSE` per yard/s over,
+/// up to `HIT_LOOSE_MAX`, less for good hands.
+const HIT_RANGE: f32 = 1.0;
+const HIT_SPEED: f32 = 4.0;
+const HIT_LOOSE: f32 = 0.08;
+const HIT_LOOSE_MAX: f32 = 0.45;
 /// Goal lines as field x.
 pub(crate) const GOAL_OFFENSE: f32 = ENDZONE_DEPTH + FIELD_LENGTH;
 pub(crate) const GOAL_DEFENSE: f32 = ENDZONE_DEPTH;
@@ -60,8 +114,8 @@ pub struct PlaySetup {
     pub ball_y: f32,
     pub offense: OffenseCall,
     pub defense: DefenseCall,
-    /// Physical profiles in on-field order.
-    pub phys: [Physical; ON_FIELD],
+    /// Player profiles in on-field order.
+    pub profiles: [Profile; ON_FIELD],
 }
 
 impl PlaySetup {
@@ -76,15 +130,15 @@ impl PlaySetup {
     ) -> Self {
         let off = offense_squad.fill(&offense.formation().roles());
         let def = defense_squad.fill(&defense.package.roles());
-        let mut phys = [off[0]; ON_FIELD];
-        phys[..11].copy_from_slice(&off);
-        phys[11..].copy_from_slice(&def);
+        let mut profiles = [off[0]; ON_FIELD];
+        profiles[..11].copy_from_slice(&off);
+        profiles[11..].copy_from_slice(&def);
         Self {
             los_x,
             ball_y,
             offense,
             defense,
-            phys,
+            profiles,
         }
     }
 }
@@ -147,8 +201,17 @@ pub(crate) struct PassInfo {
     pub target: Option<usize>,
     pub catch: Vec2,
     pub thrown_at: u32,
-    /// Tick the ball reaches its aim point.
-    pub arrive_at: u32,
+}
+
+/// A catch not yet secured.
+#[derive(Clone, Copy, Debug)]
+struct Secure {
+    player: usize,
+    until: u32,
+    landed: bool,
+    at: Vec2,
+    /// Defenders already checked for a big hit (bit per player index).
+    hit_checked: u32,
 }
 
 /// Static picture of the play for debug overlays.
@@ -218,6 +281,18 @@ pub struct Play {
     pub(crate) read_index: usize,
     pub(crate) read_since: u32,
     pub(crate) pass: Option<PassInfo>,
+    /// The receiver the QB is looking at.
+    pub eyes: Option<usize>,
+    /// The QB saw a free rusher and went to his hot read.
+    pub(crate) hot: bool,
+    /// The QB is in his throwing motion: (release tick, target; `None` to
+    /// throw it away).
+    pub(crate) windup: Option<(u32, Option<usize>)>,
+    hands_up: Vec<u32>,
+    secure: Option<Secure>,
+    /// Ring buffer of offensive (position, velocity) per tick.
+    trail: Vec<[(Vec2, Vec2); 11]>,
+    trail_head: usize,
     catch_x: Option<f32>,
     intercepted: bool,
     throwaway: bool,
@@ -248,7 +323,11 @@ impl Play {
             } else {
                 defense.spots[i - 11]
             };
-            players.push(roles[i].position(), setup.phys[i], spot);
+            players.push(roles[i].position(), setup.profiles[i], spot);
+        }
+        let mut start = [(Vec2::ZERO, Vec2::ZERO); 11];
+        for (k, slot) in start.iter_mut().enumerate() {
+            *slot = (off_spots[k], Vec2::ZERO);
         }
         let qb = off_roles
             .iter()
@@ -283,6 +362,13 @@ impl Play {
             read_index: 0,
             read_since: 0,
             pass: None,
+            eyes: None,
+            hot: false,
+            windup: None,
+            hands_up: vec![0; ON_FIELD],
+            secure: None,
+            trail: vec![start; TRAIL_TICKS],
+            trail_head: 0,
             catch_x: None,
             intercepted: false,
             throwaway: false,
@@ -315,6 +401,7 @@ impl Play {
         self.apply_scales();
         self.players.step(DT);
         collide::resolve(&mut self.players, self.holder);
+        self.record_trail();
         let prev_ball = self.ball.pos;
         match self.holder {
             Some(h) => self.ball.pos = self.carry_point(h),
@@ -346,7 +433,7 @@ impl Play {
         self.pending[i] = Some((at, job));
     }
 
-    fn event(&mut self, kind: EventKind) {
+    pub(crate) fn event(&mut self, kind: EventKind) {
         self.events.push(Event {
             tick: self.tick,
             kind,
@@ -571,6 +658,7 @@ impl Play {
 
     fn snap(&mut self) {
         self.event(EventKind::Snap);
+        coverage::press(self);
         if self.setup.offense.formation().under_center {
             self.holder = Some(self.qb);
             self.phase = Phase::Backfield;
@@ -597,6 +685,25 @@ impl Play {
             self.players.speed_scale[i] = speed;
             self.players.accel_scale[i] = accel;
         }
+    }
+
+    fn record_trail(&mut self) {
+        self.trail_head = (self.trail_head + 1) % TRAIL_TICKS;
+        let row = &mut self.trail[self.trail_head];
+        for (k, slot) in row.iter_mut().enumerate() {
+            *slot = (self.players.pos[k], self.players.vel[k]);
+        }
+    }
+
+    /// Where offensive player `r` was, and how he was moving, `seconds` ago.
+    pub(crate) fn lagged(&self, r: usize, seconds: f32) -> (Vec2, Vec2) {
+        let back = ((seconds / DT).round() as usize).min(TRAIL_TICKS - 1);
+        self.trail[(self.trail_head + TRAIL_TICKS - back) % TRAIL_TICKS][r]
+    }
+
+    /// Whether player `i` is watching the ball in the air.
+    pub fn tracking(&self, i: usize) -> bool {
+        matches!(self.job[i], Job::PlayBall) || self.tick < self.hands_up[i]
     }
 
     fn carry_point(&self, h: usize) -> Vec3 {
@@ -632,14 +739,29 @@ impl Play {
                         self.check_tackles(h);
                     }
                 }
-            }
-            Phase::Air => {
-                self.check_catch(prev_ball);
-                if self.phase == Phase::Air && self.ball.state == BallState::Loose {
-                    self.event(EventKind::Incomplete);
-                    self.finish(Outcome::Incomplete, Vec2::new(self.los_x(), self.ball_y()));
+                if self.phase == Phase::Backfield
+                    && let Some((at, target)) = self.windup
+                    && self.tick >= at
+                {
+                    self.windup = None;
+                    match target.and_then(|r| qb::plan_for(self, r)) {
+                        Some(plan) => self.throw(plan),
+                        None => self.throw_away(),
+                    }
                 }
             }
+            Phase::Air => {
+                self.check_touch(prev_ball);
+                if self.phase == Phase::Air {
+                    if self.ball.state == BallState::Loose {
+                        self.event(EventKind::Incomplete);
+                        self.finish(Outcome::Incomplete, Vec2::new(self.los_x(), self.ball_y()));
+                    } else {
+                        self.jumps();
+                    }
+                }
+            }
+            Phase::Run if self.secure.is_some() => self.securing(),
             Phase::Run => {
                 if let Some(h) = self.holder {
                     self.check_boundaries(h);
@@ -765,93 +887,156 @@ impl Play {
         }
     }
 
-    /// Finds the first player whose hands the ball passed through this tick.
-    fn check_catch(&mut self, prev: Vec3) {
-        let (a, b) = (prev, self.ball.pos);
-        let seg = (b - a).xy();
-        let seg_sq = seg.length_sq();
-        let mut best: Option<(f32, usize)> = None;
+    fn jumps(&mut self) {
         for i in 0..ON_FIELD {
-            if i == self.qb || self.roles[i].is_lineman() || self.tick < self.touch_ready[i] {
+            if !matches!(self.job[i], Job::PlayBall)
+                || self.players.airborne(i)
+                || self.tick < self.stun_until[i]
+            {
                 continue;
             }
-            let p = self.players.pos[i];
-            let s = if seg_sq > 1e-9 {
-                ((p - a.xy()).dot(seg) / seg_sq).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let q = a + (b - a) * s;
-            let d = q.xy().distance(p);
-            if d < REACH
-                && (REACH_LOW..=REACH_HIGH).contains(&q.z)
-                && best.is_none_or(|(bd, _)| d < bd)
-            {
-                best = Some((d, i));
+            let (pos, vel) = (self.players.pos[i], self.players.vel[i]);
+            if passing::should_jump(
+                self.ball.pos,
+                self.ball.vel,
+                pos,
+                vel,
+                &self.players.skills[i],
+            ) {
+                self.players.jump(i);
             }
-        }
-        if let Some((_, i)) = best {
-            self.contact(i);
         }
     }
 
-    fn contact(&mut self, i: usize) {
-        let ball = self.ball.pos;
-        let side = Side::of(i);
-        let contested = side
+    fn check_touch(&mut self, prev: Vec3) {
+        let next = passing::ball_at(self.ball.pos, self.ball.vel, DT);
+        let touch = passing::first_touch(prev, self.ball.pos, next, &self.players, |i| {
+            let able = i != self.qb
+                && self.players.position[i] != Position::Ol
+                && self.tick >= self.touch_ready[i];
+            able.then(|| self.tracking(i))
+        });
+        if let Some(t) = touch {
+            self.contact(t);
+        }
+    }
+
+    /// The nearest opponent of `i` who also has his hands where the ball is.
+    fn rival(&self, i: usize, ball: Vec3) -> Option<usize> {
+        Side::of(i)
             .opponents()
-            .any(|j| self.players.pos[j].distance(ball.xy()) < 1.0);
-        if side == Side::Offense {
-            let targeted = self.pass.is_some_and(|p| p.target == Some(i));
-            let chance = if targeted { 0.9 } else { 0.7 } - if contested { 0.25 } else { 0.0 };
-            if self.rng.chance(chance) {
-                self.catch(i);
-            } else {
-                self.event(EventKind::Drop { player: i as u8 });
-                self.deflect(i);
-            }
+            .filter(|&j| {
+                let sk = &self.players.skills[j];
+                let feet = self.players.z[j];
+                self.tracking(j)
+                    && self.tick >= self.touch_ready[j]
+                    && self.players.position[j] != Position::Ol
+                    && self.players.pos[j].distance(ball.xy()) <= sk.reach + RIVAL_SLACK
+                    && ball.z >= feet + passing::REACH_LOW
+                    && ball.z <= feet + sk.height + RIVAL_SLACK
+            })
+            .min_by(|&a, &b| {
+                let d = |j: usize| self.players.pos[j].distance(ball.xy());
+                d(a).total_cmp(&d(b))
+            })
+    }
+
+    fn contact(&mut self, t: Touch) {
+        let i = t.player;
+        let player = i as u8;
+        if !t.tracking {
+            // Off his body: it caroms away.
+            self.event(EventKind::Tip { player });
+            let up = self.rng.chance(TIP_UP);
+            self.deflect(i, up);
             return;
         }
-        // Placeholder odds until Phase 2's catch contests. A defender near
-        // the passer only gets a hand up in time now and then; downfield, a
-        // first touch is an interception, a breakup, or a ball that gets past him.
-        let at_the_line =
-            self.ball.vel.z > 0.0 && ball.xy().distance(self.players.pos[self.qb]) < 4.0;
-        let roll = self.rng.next_f32();
-        let (pick, breakup) = if at_the_line {
-            (0.0, BATTED)
-        } else if contested {
-            (0.1, 0.45)
-        } else {
-            (0.18, 0.4)
+        let side = Side::of(i);
+        let ball = self.ball.pos;
+        let rival = self.rival(i, ball);
+        let heading = self.players.vel[i];
+        let at_the_line = side == Side::Defense
+            && self.ball.vel.z > 0.0
+            && ball.xy().distance(self.players.pos[self.qb]) < 5.0;
+        let attempt = Attempt {
+            airborne: self.players.airborne(i),
+            ball_speed: (self.ball.vel - heading.extend(self.players.vz[i])).length(),
+            rival: rival.is_some(),
+            defender: side == Side::Defense,
+            from_behind: side == Side::Defense
+                && heading.length() > 1.5
+                && heading.dot(self.ball.vel.xy()) > 0.0,
         };
-        if roll < pick {
-            self.intercept(i);
-        } else if roll < pick + breakup {
-            let player = i as u8;
-            self.event(if at_the_line {
-                EventKind::Batted { player }
-            } else {
-                EventKind::Breakup { player }
-            });
-            self.deflect(i);
+        let odds = if at_the_line {
+            BATTED_PICK
         } else {
-            self.touch_ready[i] = self.tick + seconds_to_ticks(1.0);
+            passing::catch_odds(self.players.skills[i].hands, &t, &attempt)
+        };
+        let caught = self.rng.chance(odds);
+        match side {
+            Side::Offense if caught => {
+                if let Some(j) = rival {
+                    let punch = PUNCH_OUT * self.players.skills[j].hands / 0.6;
+                    if self.rng.chance(punch) {
+                        self.event(EventKind::PunchOut {
+                            player: j as u8,
+                            receiver: player,
+                        });
+                        let up = self.rng.chance(TIP_UP);
+                        self.deflect(i, up);
+                        return;
+                    }
+                }
+                self.catch(i, rival.is_some());
+            }
+            Side::Offense => {
+                let tip_odds = if t.fingertips { TIP_UP * 1.5 } else { TIP_UP };
+                let up = self.rng.chance(tip_odds);
+                self.event(if up {
+                    EventKind::Tip { player }
+                } else if t.fingertips {
+                    EventKind::Fingertips { player }
+                } else {
+                    EventKind::Drop { player }
+                });
+                self.deflect(i, up);
+            }
+            Side::Defense if caught => self.intercept(i),
+            Side::Defense if t.fingertips && !at_the_line && self.rng.chance(GRAZE_MISS) => {
+                self.touch_ready[i] = u32::MAX;
+            }
+            Side::Defense => {
+                self.event(if at_the_line {
+                    EventKind::Batted { player }
+                } else {
+                    EventKind::Breakup { player }
+                });
+                let up = self.rng.chance(BREAKUP_UP);
+                self.deflect(i, up);
+            }
         }
     }
 
-    fn catch(&mut self, i: usize) {
-        let at = self.ball.pos.xy();
-        let in_bounds = (0.0..=FIELD_WIDTH).contains(&at.y) && (0.0..=TOTAL_LENGTH).contains(&at.x);
-        if !in_bounds {
-            self.event(EventKind::Incomplete);
-            self.finish(Outcome::Incomplete, Vec2::new(self.los_x(), self.ball_y()));
-            return;
-        }
+    fn catch(&mut self, i: usize, contested: bool) {
+        let at = self.players.pos[i];
+        let separation = DEFENSE
+            .map(|d| self.players.pos[d].distance(at))
+            .fold(f32::INFINITY, f32::min);
+        self.event(EventKind::Catch {
+            player: i as u8,
+            contested,
+            separation,
+        });
         self.holder = Some(i);
         self.phase = Phase::Run;
-        self.catch_x = Some(at.x);
-        self.event(EventKind::Catch { player: i as u8 });
+        self.secure = Some(Secure {
+            player: i,
+            until: self.tick + seconds_to_ticks(SECURE),
+            landed: false,
+            at: self.ball.pos.xy(),
+            hit_checked: 0,
+        });
+        self.hands_up.fill(0);
         for d in DEFENSE {
             self.schedule(d, (0.1, 0.4), Job::Pursue);
         }
@@ -859,12 +1044,77 @@ impl Play {
             self.job[o] = if o == self.qb { Job::Idle } else { Job::Escort };
             self.pending[o] = None;
         }
+        self.securing();
+    }
+
+    /// A fresh catch: a big hit can still knock it loose, and his feet must
+    /// come down in bounds.
+    fn securing(&mut self) {
+        let Some(mut s) = self.secure else {
+            return;
+        };
+        let i = s.player;
+        for d in Side::of(i).opponents() {
+            let bit = 1u32 << d;
+            let gap = self.players.pos[i] - self.players.pos[d];
+            if s.hit_checked & bit != 0
+                || self.tick < self.stun_until[d]
+                || gap.length() > HIT_RANGE
+            {
+                continue;
+            }
+            s.hit_checked |= bit;
+            let closing = (self.players.vel[d] - self.players.vel[i]).dot(gap.normalized_or_zero());
+            if closing <= HIT_SPEED {
+                continue;
+            }
+            let odds = ((closing - HIT_SPEED) * HIT_LOOSE).min(HIT_LOOSE_MAX)
+                * (1.0 - 0.3 * self.players.skills[i].hands);
+            if self.rng.chance(odds) {
+                self.secure = None;
+                self.event(EventKind::KnockedLoose {
+                    player: i as u8,
+                    by: d as u8,
+                });
+                self.holder = None;
+                self.phase = Phase::Air;
+                self.touch_ready[i] = self.tick + seconds_to_ticks(0.5);
+                let push = self.players.vel[d] * 0.4;
+                let up = self.rng.range(1.0, 2.5);
+                self.ball.launch(push.extend(up));
+                self.retrack();
+                return;
+            }
+        }
+        if !s.landed && !self.players.airborne(i) {
+            s.landed = true;
+            if !in_bounds(self.players.pos[i]) {
+                self.secure = None;
+                self.event(EventKind::CaughtOutOfBounds { player: i as u8 });
+                self.event(EventKind::Incomplete);
+                self.finish(Outcome::Incomplete, Vec2::new(self.los_x(), self.ball_y()));
+                return;
+            }
+        }
+        if s.landed && self.tick >= s.until {
+            self.catch_x = Some(s.at.x);
+            self.secure = None;
+            return;
+        }
+        self.secure = Some(s);
     }
 
     fn intercept(&mut self, i: usize) {
+        if !in_bounds(self.players.pos[i]) {
+            self.event(EventKind::CaughtOutOfBounds { player: i as u8 });
+            self.event(EventKind::Incomplete);
+            self.finish(Outcome::Incomplete, Vec2::new(self.los_x(), self.ball_y()));
+            return;
+        }
         self.holder = Some(i);
         self.phase = Phase::Run;
         self.intercepted = true;
+        self.hands_up.fill(0);
         self.event(EventKind::Interception { player: i as u8 });
         for o in OFFENSE {
             self.schedule(o, (0.3, 0.7), Job::Pursue);
@@ -876,13 +1126,37 @@ impl Play {
         self.engaged.fill(None);
     }
 
-    /// The ball glances off player `i` and stays live.
-    fn deflect(&mut self, i: usize) {
-        self.touch_ready[i] = self.tick + seconds_to_ticks(0.5);
+    /// The ball glances off player `i`: popping up (`up`), still live for
+    /// anyone to catch, or knocked to the turf, where nobody gets to it.
+    fn deflect(&mut self, i: usize, up: bool) {
         let spin = self.rng.range(-1.2, 1.2);
-        let horizontal = self.ball.vel.xy().rotated(spin) * 0.25;
-        let up = self.rng.range(1.0, 3.5);
-        self.ball.launch(horizontal.extend(up));
+        let v = self.ball.vel.xy().rotated(spin);
+        if up {
+            self.touch_ready[i] = self.tick + seconds_to_ticks(0.4);
+            let vel = (v * 0.25).extend(self.rng.range(1.5, 3.5));
+            self.ball.launch(vel);
+            self.retrack();
+        } else {
+            self.touch_ready.fill(self.tick + seconds_to_ticks(1.0));
+            let vel = (v * 0.15).extend(self.rng.range(-4.0, -1.5));
+            self.ball.launch(vel);
+        }
+    }
+
+    /// A loose ball in the air: everyone near it goes after it.
+    fn retrack(&mut self) {
+        let ball = self.ball.pos.xy();
+        for i in 0..ON_FIELD {
+            if i == self.qb
+                || self.players.position[i] == Position::Ol
+                || matches!(self.job[i], Job::PlayBall)
+                || self.players.pos[i].distance(ball) > TIP_RANGE
+            {
+                continue;
+            }
+            let r = self.players.skills[i].reaction;
+            self.schedule(i, (r, r + 0.15), Job::PlayBall);
+        }
     }
 
     fn update_engagements(&mut self) {
@@ -917,53 +1191,91 @@ impl Play {
 
     // ---- Called by agents ----
 
-    pub(crate) fn throw(&mut self, target: usize, catch: Vec2) {
-        let from = self.players.pos[self.qb].extend(RELEASE_HEIGHT);
-        let distance = from.xy().distance(catch);
-        let sigma = 0.25 + 0.012 * distance;
-        let aim = Vec3::new(
-            catch.x + self.rng.normal() * sigma,
-            catch.y + self.rng.normal() * sigma,
-            (CATCH_HEIGHT + self.rng.normal() * 0.25).clamp(0.7, 2.4),
-        );
-        let trajectory = trajectory_for(distance);
-        let flight = trajectory.flight_time(from.xy().distance(aim.xy()));
-        self.release(from, aim, flight, Some(target));
+    /// Starts the throwing motion; the ball comes out `THROW_MOTION` later.
+    pub(crate) fn start_throw(&mut self, target: Option<usize>) {
+        self.windup = Some((self.tick + seconds_to_ticks(qb::THROW_MOTION), target));
+    }
+
+    /// Throws `plan`, with the passer's aim error on top.
+    pub(crate) fn throw(&mut self, plan: ThrowPlan) {
+        let qb = self.qb;
+        let me = self.players.pos[qb];
+        let carry = self.players.vel[qb].extend(0.0);
+        let near = DEFENSE
+            .filter(|&d| self.engaged[d].is_none())
+            .map(|d| self.players.pos[d].distance(me))
+            .fold(f32::INFINITY, f32::min);
+        let mut sigma = self.players.skills[qb].accuracy * (1.0 + ON_THE_MOVE * carry.length());
+        if near < 1.5 {
+            sigma *= 1.0 + HIT_AS_HE_THROWS;
+        } else if near < 3.0 {
+            sigma *= 1.0 + CROWDED;
+        }
+        let vel = carry + passing::perturb(plan.vel - carry, sigma, &mut self.rng);
+        let target = plan.target;
+        let placement = passing::placement(plan.from, vel, plan.catch, self.players.vel[target]);
+        self.release(plan.from, vel, Some(target), plan.catch.xy());
         self.event(EventKind::Throw {
-            passer: self.qb as u8,
-            target: Some(target as u8),
-            x: aim.x,
-            y: aim.y,
-            z: aim.z,
-            trajectory: match trajectory {
-                Trajectory::Bullet => "bullet",
-                Trajectory::Touch => "touch",
-                Trajectory::Lob => "lob",
-            },
+            passer: qb as u8,
+            target: target as u8,
+            x: plan.catch.x,
+            y: plan.catch.y,
+            z: plan.catch.z,
+            trajectory: plan.kind.label(),
+            placement,
+            open: plan.open.min(30.0),
+            ox: plan.from.x,
+            oy: plan.from.y,
+            oz: plan.from.z,
+            vx: vel.x,
+            vy: vel.y,
+            vz: vel.z,
         });
-        self.job[target] = Job::PlayBall;
-        self.pending[target] = None;
+        self.start_tracking(target, plan.flight);
+    }
+
+    /// Who picks the ball up, and when.
+    fn start_tracking(&mut self, target: usize, flight: f32) {
+        let adjust = (flight - TARGET_ADJUST).max(0.1);
+        self.schedule(target, (adjust, adjust), Job::PlayBall);
+        let qb_at = self.players.pos[self.qb];
         for d in DEFENSE {
-            let (delay, job) = match self.job[d] {
-                Job::Man { man, .. } if man == target => ((0.1, 0.3), Job::PlayBall),
-                Job::Man { .. } | Job::Zone(_) => ((0.25, 0.55), Job::PlayBall),
-                _ => ((0.4, 0.8), Job::Pursue),
-            };
-            self.schedule(d, delay, job);
+            let (pos, vel) = (self.players.pos[d], self.players.vel[d]);
+            let facing = vel.length() < 1.5 || vel.dot(qb_at - pos) >= 0.0;
+            match self.job[d] {
+                Job::Man { .. } | Job::Zone(_) => {
+                    let r =
+                        self.players.skills[d].reaction + if facing { 0.0 } else { BACK_TURNED };
+                    self.schedule(d, (r, r + 0.1), Job::PlayBall);
+                }
+                _ => {
+                    if facing && pos.distance(qb_at) < HANDS_UP_RANGE {
+                        let odds = if self.engaged[d].is_some() {
+                            HANDS_UP_ENGAGED
+                        } else {
+                            HANDS_UP
+                        };
+                        if self.rng.chance(odds) {
+                            self.hands_up[d] = self.tick + seconds_to_ticks(HANDS_UP_TIME);
+                        }
+                    }
+                    self.schedule(d, (0.4, 0.8), Job::Pursue);
+                }
+            }
         }
     }
 
     pub(crate) fn throw_away(&mut self) {
         let me = self.players.pos[self.qb];
-        let from = me.extend(RELEASE_HEIGHT);
+        let from = me.extend(passing::RELEASE_HEIGHT);
         let y = if me.y < FIELD_WIDTH / 2.0 {
             -3.0
         } else {
             FIELD_WIDTH + 3.0
         };
         let aim = Vec3::new(me.x + 8.0, y, 1.0);
-        let flight = Trajectory::Touch.flight_time(from.xy().distance(aim.xy()));
-        self.release(from, aim, flight, None);
+        let flight = from.xy().distance(aim.xy()) / THROW_AWAY_SPEED;
+        self.release(from, launch_velocity(from, aim, flight), None, aim.xy());
         self.throwaway = true;
         self.event(EventKind::ThrowAway {
             passer: self.qb as u8,
@@ -973,16 +1285,15 @@ impl Play {
         }
     }
 
-    fn release(&mut self, from: Vec3, aim: Vec3, flight: f32, target: Option<usize>) {
+    fn release(&mut self, from: Vec3, vel: Vec3, target: Option<usize>, catch: Vec2) {
         self.ball.pos = from;
-        self.ball.launch(launch_velocity(from, aim, flight));
+        self.ball.launch(vel);
         self.holder = None;
         self.phase = Phase::Air;
         self.pass = Some(PassInfo {
             target,
-            catch: aim.xy(),
+            catch,
             thrown_at: self.tick,
-            arrive_at: self.tick + seconds_to_ticks(flight),
         });
     }
 
@@ -1086,15 +1397,8 @@ impl Play {
     }
 }
 
-/// Phase 1 trajectory pick by distance; the Phase 2 solver will also clear defenders.
-pub(crate) fn trajectory_for(distance: f32) -> Trajectory {
-    if distance < 12.0 {
-        Trajectory::Bullet
-    } else if distance < 28.0 {
-        Trajectory::Touch
-    } else {
-        Trajectory::Lob
-    }
+fn in_bounds(p: Vec2) -> bool {
+    (0.0..=FIELD_WIDTH).contains(&p.y) && (0.0..=TOTAL_LENGTH).contains(&p.x)
 }
 
 #[cfg(test)]

@@ -97,11 +97,25 @@
         case "Handoff":
           return `Handoff to ${who("to")}`;
         case "Throw":
-          return `${who("passer")} throws to ${who("target")} (${String(e.trajectory)})`;
+          return `${who("passer")} throws to ${who("target")} (${String(e.trajectory)}, ${String(e.placement)})`;
+        case "Jam":
+          return e.won ? `${who("defender")} jams ${who("receiver")}` : `${who("receiver")} beats the jam`;
         case "ThrowAway":
-          return "Thrown away";
+          return `${who("passer")} throws it away`;
         case "Catch":
-          return `Caught by ${who("player")}`;
+          return e.contested
+            ? `Contested catch by ${who("player")}`
+            : `Caught by ${who("player")} (${Number(e.separation).toFixed(1)} yd open)`;
+        case "Fingertips":
+          return `Off ${who("player")}'s fingertips`;
+        case "Tip":
+          return `Tipped by ${who("player")}`;
+        case "PunchOut":
+          return `${who("player")} punches it away from ${who("receiver")}`;
+        case "KnockedLoose":
+          return `${who("by")} knocks it loose from ${who("player")}`;
+        case "CaughtOutOfBounds":
+          return `${who("player")} catches it out of bounds`;
         case "Drop":
           return `Dropped by ${who("player")}`;
         case "Breakup":
@@ -192,7 +206,7 @@
   <header>
     <div class="brand">
       <span class="name">FM SIM</span>
-      <span class="sub">v2 · scrimmage viewer (phase 1)</span>
+      <span class="sub">v2 · scrimmage viewer (phase 2)</span>
     </div>
     <div class="controls">
       <div class="group" role="group" aria-label="Camera">

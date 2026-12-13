@@ -380,4 +380,23 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 
 **Status:** Phase 0 done. Phase 1 done: real 11-on-11 plays (10 formations across 5 personnel groups, 8 pass concepts, 4 run concepts, 3 defensive packages, Cover 0–4) with defensive alignment and assignments read from the offense's actual alignment; a scrimmage loop with downs; events and play results; harness `plays` metrics (~150 µs per play natively, ~19 ms per 130-play game); All-22 overlays. The Phase 1 agents are deliberate placeholders, each named in the module headers with the phase that replaces it. First metrics (Uniform calls, untuned): 46% completions, 7.1 Y/A, 7% INT, 4% sacks, 3.8 YPC with ~50% of runs stuffed. The run game is the weakest area, which Phase 3 owns.
 
+Phase 2 done (passing game).
+- **Skills.** Placeholder technique skills in real units (arm, accuracy, hands, reach, height, leap, reaction, mirror, route) sit beside the physical profile. Phase 6 derives both from ratings.
+- **The QB.** A timed progression with an openness bar that drops as the play ages or he is pressured, plus a hot read. He moves in the pocket away from his estimated time to be hit, with a blind side he perceives late. A 0.25 s throwing motion re-plans at release, and he throws away when nothing is open.
+- **The throw.** The trajectory solver picks the speed and loft that lead the receiver along his real speed profile through breaks, within the passer's arm, while scoring how well underneath and trailing defenders threaten the lane. Accuracy perturbs the release; each miss is labeled (high, behind, wide, and so on).
+- **The catch.** A per-tick 3D first-touch sweep over hand zones, at the ball's closest approach. Catch odds depend on fingertips, diving, leaping, ball speed, a rival's hands and the defender's angle. Outcomes include drops, fingertip and tipped balls (tips stay live), breakups, punch-outs, a securing window (big hits can knock the ball loose) and feet in bounds. Jumps are ballistic.
+- **Coverage.** Lagged man mirroring, press jams, zones with eyes, deep zones carrying vertical threats, and two new shells (Cover 2 Man, Cover 6).
+- **Concepts.** In and Cross routes and four new concepts (12 in all).
+- **Harness.** It reports catch-contest shares, separation, placement and trajectory mix. The new `trace` command follows one play's target every 0.1 s.
+- **Metrics** (20,000 Uniform plays):
+  - 57.8% completions, 2.3% INT, aDOT 11.6, 2.1 s to throw.
+  - First touches on targets: catch 60%, breakup 11%, drop 7%, fingertips 6%, tipped 5%, untouched 7%, INT 2%.
+  - Separation at the catch is 4.2 yd (3.5 against Cover 1, 4.9 against Cover 3).
+  - About 200 µs per play, ~26 ms per 130-play game.
+- **Known gaps.**
+  - Y/A is 15.5 because YAC is 15 yd per catch. Phase 1 already had 10.8, from tackling that Phase 4 replaces. TDs are 15% of plays for the same reason.
+  - Sacks are 1.1%, because pressure is Phase 3.
+  - Players don't box out for position yet.
+  - Contested catches are rare (2–3% of catches).
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

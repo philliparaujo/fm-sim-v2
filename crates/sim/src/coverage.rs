@@ -1,0 +1,162 @@
+//! Playing coverage (plan §5.3): how each defender plays the assignment
+//! `defense` gave him.
+//!
+//! - Man: a defender sees his receiver `mirror` seconds late (the play keeps
+//!   a short memory of every offensive player's path for this) and projects
+//!   that picture to the present. When the receiver breaks, the defender keeps
+//!   driving the old way until he sees it, and that is where separation
+//!   comes from: sharper breaks and slower mirrors make more. He starts at
+//!   his alignment cushion and closes at `CLOSE_RATE` to a trail position:
+//!   over the top with no deep help (Cover 0), a step under it otherwise.
+//! - Press: a defender aligned on his man jams him at the snap. Winning
+//!   (odds from force) delays the release; a whiff leaves him stumbling.
+//! - Zone: a defender sinks to his landmark and plays the most dangerous
+//!   receiver in his area. Underneath, that's the nearest one within the
+//!   zone's radius. Deep, it's the deepest receiver in his lateral band who
+//!   is past `DEEP_ALERT`, however deep he goes, and the defender stays on
+//!   top of him. Every zone defender also drifts toward where the QB is
+//!   looking (`EYES_*`), so looking a defender off works.
+
+use crate::defense::Zone;
+use crate::events::EventKind;
+use crate::math::{Vec2, lerp, side_sign};
+use crate::play::{Job, Play};
+use crate::playbook::Coverage;
+use crate::players::{DEFENSE, Goal, OFFENSE};
+use crate::units::{DT, seconds_to_ticks};
+
+/// How fast a man defender eats his cushion, yards/s.
+const CLOSE_RATE: f32 = 4.0;
+/// Trail depth over the receiver: with no help, and with deep help.
+const TRAIL_NO_HELP: f32 = 0.9;
+const TRAIL_HELP: f32 = 0.3;
+/// Inside leverage, yards.
+const LEVERAGE: f32 = 0.7;
+/// A defender this close to his man at the snap presses him.
+const PRESS_RANGE: f32 = 2.5;
+/// Jam odds at equal force, and how much a force edge moves them.
+const JAM_BASE: f32 = 0.45;
+const JAM_FORCE: f32 = 0.6;
+/// A won jam delays the release by this much (seconds); a whiff stuns the
+/// defender for `WHIFF`.
+const JAM_DELAY: (f32, f32) = (0.25, 0.5);
+const WHIFF: f32 = 0.35;
+/// How far toward the QB's target an underneath or deep zone defender
+/// drifts, and the range at which the look pulls him.
+const EYES_UNDER: f32 = 1.8;
+const EYES_DEEP: f32 = 1.0;
+const EYES_RANGE: f32 = 6.0;
+/// How far an underneath defender moves from his landmark toward the
+/// receiver in his zone (0 = stays home, 1 = on top of him).
+const ZONE_SQUEEZE: f32 = 0.75;
+/// Deep defenders pick up receivers this far past the line of scrimmage.
+const DEEP_ALERT: f32 = 6.0;
+/// Depth a deep defender keeps over his receiver.
+const OVER_THE_TOP: f32 = 2.5;
+
+pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32) -> Goal {
+    let lag = p.players.skills[d].mirror;
+    let (rp, rv) = p.lagged(man, lag);
+    // Where he thinks the receiver is now, from what he saw `lag` ago.
+    let seen = rp + rv * lag;
+    let t = p.tick as f32 * DT;
+    let trail = if p.setup.defense.coverage == Coverage::Cover0 {
+        TRAIL_NO_HELP
+    } else {
+        TRAIL_HELP
+    };
+    let inside = side_sign(p.ball_y() - seen.y);
+    let cushion_now = (cushion - CLOSE_RATE * t).max(trail);
+    let spot = seen + Vec2::new(cushion_now, inside * LEVERAGE);
+    Goal::with_speed(spot, rv.length())
+}
+
+pub(crate) fn zone_goal(p: &Play, z: &Zone) -> Goal {
+    let deep = z.kind.is_deep();
+    let in_area = |r: usize| {
+        let rp = p.players.pos[r];
+        if deep {
+            (rp.y - z.spot.y).abs() < z.radius && rp.x > p.los_x() + DEEP_ALERT
+        } else {
+            rp.distance(z.spot) < z.radius
+        }
+    };
+    let threat = OFFENSE
+        .filter(|&r| p.roles[r].is_eligible() && !matches!(p.job[r], Job::Block { .. }))
+        .filter(|&r| in_area(r))
+        .min_by(|&a, &b| {
+            let key = |r: usize| {
+                let rp = p.players.pos[r];
+                if deep { -rp.x } else { rp.distance(z.spot) }
+            };
+            key(a).total_cmp(&key(b))
+        });
+    let (mut spot, speed) = match threat {
+        None => (z.spot, 0.0),
+        Some(r) => {
+            let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
+            if deep {
+                // Stay on top of the deepest receiver in the zone.
+                let spot = Vec2::new(
+                    (rp.x + OVER_THE_TOP).max(z.spot.x - 3.0),
+                    lerp(z.spot.y, rp.y, 0.65),
+                );
+                (spot, rv.length())
+            } else {
+                (z.spot.lerp(rp + rv * 0.3, ZONE_SQUEEZE), rv.length() * 0.9)
+            }
+        }
+    };
+    if let Some(e) = p.eyes {
+        let look = p.players.pos[e];
+        if look.distance(z.spot) < z.radius + EYES_RANGE {
+            let drift = if deep { EYES_DEEP } else { EYES_UNDER };
+            let to = look - spot;
+            spot += to.normalized_or_zero() * drift.min(to.length() * 0.3);
+        }
+    }
+    if !deep {
+        let off = spot - z.spot;
+        let limit = z.radius * 0.9;
+        if off.length() > limit {
+            spot = z.spot + off.normalized_or_zero() * limit;
+        }
+    }
+    if speed > 0.0 {
+        Goal::with_speed(spot, speed)
+    } else {
+        Goal::arrive(spot)
+    }
+}
+
+/// Jams at the snap: every man defender aligned on a receiver (not a back)
+/// gets his hands on him.
+pub(crate) fn press(p: &mut Play) {
+    for d in DEFENSE {
+        let Job::Man { man, .. } = p.job[d] else {
+            continue;
+        };
+        if p.roles[man].is_back()
+            || !matches!(p.job[man], Job::Route { .. })
+            || p.players.pos[d].distance(p.players.pos[man]) > PRESS_RANGE
+        {
+            continue;
+        }
+        let (fd, fr) = (p.players.phys[d].force(), p.players.phys[man].force());
+        let odds = (JAM_BASE + JAM_FORCE * (fd - fr) / (fd + fr)).clamp(0.15, 0.8);
+        let won = p.rng.chance(odds);
+        if won {
+            let delay = seconds_to_ticks(p.rng.range(JAM_DELAY.0, JAM_DELAY.1));
+            if let Job::Route { start, .. } = &mut p.job[man] {
+                *start += delay;
+            }
+        } else {
+            p.stun_until[d] = p.tick + seconds_to_ticks(WHIFF);
+        }
+        p.event(EventKind::Jam {
+            defender: d as u8,
+            receiver: man as u8,
+            won,
+        });
+    }
+}

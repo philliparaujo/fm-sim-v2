@@ -9,8 +9,9 @@
 
 use serde::Serialize;
 
-use crate::players::{Physical, Position};
+use crate::players::Position;
 use crate::rng::Pcg32;
+use crate::skills::Profile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Role {
@@ -203,7 +204,7 @@ impl DefPackage {
 /// A placeholder roster: a few players per position, best first.
 #[derive(Clone, Debug)]
 pub struct Squad {
-    pub players: Vec<(Position, Physical)>,
+    pub players: Vec<(Position, Profile)>,
 }
 
 impl Squad {
@@ -224,14 +225,14 @@ impl Squad {
         let mut players = Vec::new();
         for (position, count) in Self::DEPTH {
             for _ in 0..count {
-                players.push((position, Physical::placeholder(position, rng)));
+                players.push((position, Profile::placeholder(position, rng)));
             }
         }
         Self { players }
     }
 
-    /// Physical profiles for `roles`, taking each position's players in depth order.
-    pub fn fill(&self, roles: &[Role]) -> Vec<Physical> {
+    /// Profiles for `roles`, taking each position's players in depth order.
+    pub fn fill(&self, roles: &[Role]) -> Vec<Profile> {
         let mut used = [0usize; Position::ALL.len()];
         roles
             .iter()

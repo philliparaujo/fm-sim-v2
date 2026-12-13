@@ -1,42 +1,34 @@
 //! Decisions, run at 10 Hz. Each player turns his job and what he sees into a
 //! movement goal; the QB also decides when and where to throw.
 //!
-//! These are Phase 1 behaviors, simple on purpose but built on the real
-//! geometry, so later phases replace them one system at a time:
-//! - QB: drops to his pocket spot, slides away from free rushers, works his
-//!   progression, and throws when a receiver's projected separation clears a
-//!   bar that lowers the longer he holds the ball. Under heavy pressure or
-//!   late, he throws to the best option or throws it away.
-//! - Receivers run their route paths; the target plays the ball.
+//! The passing game (Phase 2) lives in its own modules: the QB's pocket and
+//! read in `qb`, coverage technique in `coverage`, and the ball in the air
+//! in `passing`. What's here:
+//! - Receivers run their route paths, carrying through each break the speed
+//!   their body can turn at (more for better route runners). Anyone tracking a thrown ball goes to
+//!   where he can meet it on its arc (in stride if he can).
 //! - Blockers stay between their man and the QB (pass) or drive their man
 //!   away from the run's aiming point (run), picking up free rushers.
 //! - Rushers attack the QB, working around a blocker toward their lane.
-//! - Man defenders trail their receiver with leverage and a shrinking
-//!   cushion; zone defenders sink to a landmark and shade the most dangerous
-//!   receiver in their area.
 //! - Pursuers take intercept angles; the ball carrier picks the heading
 //!   (of 17) that gains the most ground without running into a tackler who
 //!   can get there first.
+//!
+//! Still Phase 1 placeholders: blocking and shedding (Phase 3) and the ball
+//! carrier (Phase 4).
 
-use crate::math::{Vec2, cos, lerp, side_sign, sin};
-use crate::play::{BlockKind, Job, Phase, Play, trajectory_for};
+use crate::coverage;
+use crate::math::{Vec2, cos, side_sign, sin};
+use crate::passing;
+use crate::play::{BlockKind, Job, Phase, Play};
 use crate::playbook::OffensePlay;
-use crate::playbook::PASS_CONCEPTS;
 use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Side};
+use crate::qb;
 use crate::units::{DT, FIELD_WIDTH};
 
 /// Odds a blocked defender sheds his block, per decision (0.1 s), at equal force.
 const SHED_PASS_RUSH: f32 = 0.03;
 const SHED_RUN: f32 = 0.04;
-/// Seconds a defender takes to break on a thrown ball, as the QB judges it.
-const REACT_TO_THROW: f32 = 0.4;
-/// How open a receiver must look (yards a defender stays from the catch point)
-/// to throw: high at first, lowering as the QB holds the ball, then whatever
-/// is best under pressure.
-const OPEN_EARLY: f32 = 2.0;
-const OPEN_DECAY: f32 = 0.6;
-const OPEN_LATE: f32 = 0.6;
-const OPEN_DESPERATE: f32 = 0.0;
 
 pub(crate) fn think(p: &mut Play) {
     promote_pending(p);
@@ -47,7 +39,7 @@ pub(crate) fn think(p: &mut Play) {
         p.players.goal[i] = decide(p, i);
     }
     if p.phase == Phase::Backfield && p.holder == Some(p.qb) && p.is_pass() {
-        qb_read(p);
+        qb::think(p);
     }
 }
 
@@ -73,11 +65,23 @@ fn promote_pending(p: &mut Play) {
     }
 }
 
+/// A receiver moves on to his next waypoint once he's on top of this one
+/// or past it.
 fn advance_routes(p: &mut Play) {
     for i in OFFENSE {
         let pos = p.players.pos[i];
         if let Job::Route { route, next, .. } = &mut p.job[i] {
-            while *next + 1 < route.points.len() && pos.distance(route.points[*next]) < 1.0 {
+            while *next + 1 < route.points.len() {
+                let at = route.points[*next];
+                let from = if *next == 0 {
+                    route.start
+                } else {
+                    route.points[*next - 1]
+                };
+                let passed = (pos - at).dot(at - from) > 0.0;
+                if pos.distance(at) >= 0.5 && !passed {
+                    break;
+                }
                 *next += 1;
             }
         }
@@ -140,6 +144,8 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
     match &p.job[i] {
         Job::Qb => match p.phase {
             Phase::Snap { .. } => Some(Goal::arrive(me)),
+            // Feet set while he throws.
+            Phase::Backfield if p.windup.is_some() => Some(Goal::arrive(me)),
             Phase::Backfield if p.is_pass() => Some(Goal::arrive(p.pocket)),
             Phase::Backfield => Some(Goal::arrive(p.qb_mesh)),
             _ => None,
@@ -148,11 +154,9 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             if p.tick < *start {
                 return Some(Goal::arrive(route.start));
             }
-            let speed = p.players.phys[i].speed;
-            Some(Goal::with_speed(
-                route.points[*next],
-                route.exit[*next] * speed,
-            ))
+            let ph = p.players.phys[i];
+            let exit = route.break_speed(*next, ph.speed, ph.cut, p.players.skills[i].route);
+            Some(Goal::with_speed(route.points[*next], exit))
         }
         Job::Block {
             kind,
@@ -165,15 +169,12 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             Goal::through(p.aim.unwrap_or(p.mesh))
         }),
         Job::Rush { lane } => Some(rush_goal(p, i, *lane)),
-        Job::Man { man, cushion } => Some(man_goal(p, *man, *cushion)),
-        Job::Zone(z) => Some(zone_goal(p, z)),
-        Job::PlayBall => Some(match p.pass {
-            Some(pass) => {
-                // Time the run so he gets there as the ball does, not early and waiting.
-                let left = pass.arrive_at.saturating_sub(p.tick).max(1) as f32 * DT;
-                Goal::with_speed(pass.catch, me.distance(pass.catch) / left)
-            }
-            None => pursue_goal(p, i),
+        Job::Man { man, cushion } => Some(coverage::man_goal(p, i, *man, *cushion)),
+        Job::Zone(z) => Some(coverage::zone_goal(p, z)),
+        Job::PlayBall => Some(if p.phase == Phase::Air {
+            play_ball_goal(p, i)
+        } else {
+            pursue_goal(p, i)
         }),
         Job::Pursue => Some(pursue_goal(p, i)),
         Job::Escort => escort_goal(p, i),
@@ -225,43 +226,24 @@ fn rush_goal(p: &Play, i: usize, lane: f32) -> Goal {
     Goal::through(target)
 }
 
-fn man_goal(p: &Play, man: usize, cushion: f32) -> Goal {
-    let (rp, rv) = (p.players.pos[man], p.players.vel[man]);
-    let t = p.tick as f32 * DT;
-    let inside = side_sign(p.ball_y() - rp.y);
-    let cushion_now = (cushion - 2.5 * t).max(0.8);
-    let spot = rp + rv * 0.25 + Vec2::new(cushion_now, inside * 0.7);
-    Goal::with_speed(spot, rv.length())
-}
-
-fn zone_goal(p: &Play, z: &crate::defense::Zone) -> Goal {
-    let deep = z.kind.is_deep();
-    let threat = OFFENSE
-        .filter(|&r| p.roles[r].is_eligible() && !matches!(p.job[r], Job::Block { .. }))
-        .filter(|&r| p.players.pos[r].distance(z.spot) < z.radius)
-        .min_by(|&a, &b| {
-            let key = |r: usize| {
-                let rp = p.players.pos[r];
-                if deep { -rp.x } else { rp.distance(z.spot) }
-            };
-            key(a).total_cmp(&key(b))
-        });
-    let Some(r) = threat else {
-        return Goal::arrive(z.spot);
-    };
-    let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
-    if deep {
-        // Stay on top of the deepest receiver in the zone.
-        let spot = Vec2::new((rp.x + 2.5).max(z.spot.x - 3.0), lerp(z.spot.y, rp.y, 0.65));
-        Goal::with_speed(spot, rv.length())
+/// Go meet the ball on its arc: in stride for a receiver who can, otherwise
+/// at the earliest point he can get his hands to, arriving as it does.
+fn play_ball_goal(p: &Play, i: usize) -> Goal {
+    let me = p.players.pos[i];
+    let speed = p.players.phys[i].speed * p.players.speed_scale[i];
+    let m = passing::meet_ball(
+        &p.ball,
+        me,
+        p.players.vel[i],
+        speed,
+        p.players.phys[i].cut,
+        &p.players.skills[i],
+        Side::of(i) == Side::Offense,
+    );
+    if m.in_stride {
+        Goal::with_speed(m.point, p.players.vel[i].length())
     } else {
-        let mut spot = z.spot.lerp(rp + rv * 0.3, 0.6);
-        let off = spot - z.spot;
-        let limit = z.radius * 0.8;
-        if off.length() > limit {
-            spot = z.spot + off.normalized_or_zero() * limit;
-        }
-        Goal::with_speed(spot, rv.length() * 0.8)
+        Goal::with_speed(m.point, me.distance(m.point) / m.at.max(DT))
     }
 }
 
@@ -366,109 +348,4 @@ fn steer(p: &Play, c: usize) -> Goal {
         }
     }
     Goal::through(me + best.1 * 5.0)
-}
-
-/// What the QB sees when he looks at a receiver: projected separation at the
-/// spot the ball would meet him.
-struct Look {
-    receiver: usize,
-    open: f32,
-    catch: Vec2,
-}
-
-fn look(p: &Play, r: usize) -> Option<Look> {
-    let Job::Route { route, next, .. } = &p.job[r] else {
-        return None;
-    };
-    let from = p.players.pos[p.qb];
-    let rp = p.players.pos[r];
-    let speed = p.players.phys[r].speed * 0.92;
-    let mut catch = rp;
-    let mut flight = 0.5;
-    for _ in 0..3 {
-        catch = route.predict(*next, rp, speed, flight + 0.1);
-        let d = from.distance(catch);
-        flight = trajectory_for(d).flight_time(d);
-    }
-    // A defender either keeps going the way he's moving (a trailing man
-    // defender) or breaks on the ball once he reads the throw.
-    let open = DEFENSE
-        .map(|d| {
-            let (dp, dv) = (p.players.pos[d], p.players.vel[d]);
-            let carry_on = (dp + dv * flight).distance(catch);
-            let break_on =
-                dp.distance(catch) - p.players.phys[d].speed * (flight - REACT_TO_THROW).max(0.0);
-            carry_on.min(break_on)
-        })
-        .fold(f32::INFINITY, f32::min);
-    Some(Look {
-        receiver: r,
-        open,
-        catch,
-    })
-}
-
-fn qb_read(p: &mut Play) {
-    let OffensePlay::Pass { concept } = p.setup.offense.play else {
-        return;
-    };
-    let concept = &PASS_CONCEPTS[concept];
-    let t = p.tick as f32 * DT;
-    let me = p.players.pos[p.qb];
-
-    let free_rusher = DEFENSE
-        .filter(|&d| p.engaged[d].is_none())
-        .min_by(|&a, &b| {
-            p.players.pos[a]
-                .distance(me)
-                .total_cmp(&p.players.pos[b].distance(me))
-        });
-    let pressure = free_rusher.map_or(f32::INFINITY, |d| p.players.pos[d].distance(me));
-    if let Some(d) = free_rusher
-        && pressure < 3.5
-    {
-        let away = (me - p.players.pos[d]).normalized_or_zero();
-        let mut spot = me + away * 1.5;
-        spot.x = spot.x.clamp(p.los_x() - 11.0, p.los_x() - 3.0);
-        spot.y = spot.y.clamp(p.ball_y() - 6.0, p.ball_y() + 6.0);
-        p.pocket = spot;
-    }
-    if t < concept.read_at {
-        return;
-    }
-    let held = t - concept.read_at;
-    if p.progression.is_empty() {
-        if held > 2.0 {
-            p.throw_away();
-        }
-        return;
-    }
-
-    let current = p.progression[p.read_index % p.progression.len()];
-    let need = (OPEN_EARLY - OPEN_DECAY * held).max(OPEN_LATE);
-    if let Some(l) = look(p, current)
-        && l.open >= need
-    {
-        p.throw(l.receiver, l.catch);
-        return;
-    }
-    if (p.tick - p.read_since) as f32 * DT >= 0.6 {
-        p.read_index = (p.read_index + 1) % p.progression.len();
-        p.read_since = p.tick;
-    }
-
-    let late = t > 4.5;
-    if pressure < 1.6 || late {
-        let best = p
-            .progression
-            .clone()
-            .into_iter()
-            .filter_map(|r| look(p, r))
-            .max_by(|a, b| a.open.total_cmp(&b.open));
-        match best {
-            Some(l) if l.open >= OPEN_DESPERATE => p.throw(l.receiver, l.catch),
-            _ if (late || pressure < 1.2) && p.rng.chance(0.5) => p.throw_away(),
-            _ => {}
-        }
-    }
 }

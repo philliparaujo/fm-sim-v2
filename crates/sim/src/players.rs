@@ -9,11 +9,16 @@
 //!   when he gets there. He never runs faster than the speed from which he can
 //!   still brake to that exit speed (v² = v_exit² + 2·cut·d), so arrivals and
 //!   route breaks don't overshoot.
-//! - Speeding up is limited by `accel`; braking and turning by the larger
-//!   `cut`, because players plant and redirect harder than they accelerate.
-//!   AGILITY will drive `cut` once ratings exist.
+//! - The change in velocity each tick is split along his heading and across
+//!   it. Speeding up along it is limited by `accel`; braking and turning
+//!   (across it) by the larger `cut`, because players plant and redirect
+//!   harder than they accelerate. AGILITY will drive `cut` once ratings
+//!   exist.
 //! - Blocks and stumbles scale top speed and acceleration through
 //!   `speed_scale` and `accel_scale`, which the play sets every tick.
+//! - A player can jump ([`Players::jump`]): he leaves the ground at his
+//!   `leap` speed and comes down under gravity. In the air he can't steer, so
+//!   he keeps the velocity he took off with.
 
 use core::ops::Range;
 
@@ -21,6 +26,8 @@ use serde::Serialize;
 
 use crate::math::Vec2;
 use crate::rng::Pcg32;
+use crate::skills::{Profile, Skills};
+use crate::units::GRAVITY;
 
 pub const OFFENSE: Range<usize> = 0..11;
 pub const DEFENSE: Range<usize> = 11..22;
@@ -182,8 +189,12 @@ impl Goal {
 pub struct Players {
     pub position: Vec<Position>,
     pub phys: Vec<Physical>,
+    pub skills: Vec<Skills>,
     pub pos: Vec<Vec2>,
     pub vel: Vec<Vec2>,
+    /// Height of the feet above the turf (0 unless jumping), and its rate.
+    pub z: Vec<f32>,
+    pub vz: Vec<f32>,
     /// What each player is trying to do this tick; `None` means pull up and stop.
     pub goal: Vec<Option<Goal>>,
     pub speed_scale: Vec<f32>,
@@ -199,19 +210,43 @@ impl Players {
         self.pos.is_empty()
     }
 
-    pub fn push(&mut self, position: Position, phys: Physical, pos: Vec2) {
+    pub fn push(&mut self, position: Position, profile: Profile, pos: Vec2) {
         self.position.push(position);
-        self.phys.push(phys);
+        self.phys.push(profile.phys);
+        self.skills.push(profile.skills);
         self.pos.push(pos);
         self.vel.push(Vec2::ZERO);
+        self.z.push(0.0);
+        self.vz.push(0.0);
         self.goal.push(None);
         self.speed_scale.push(1.0);
         self.accel_scale.push(1.0);
     }
 
+    pub fn airborne(&self, i: usize) -> bool {
+        self.z[i] > 0.0 || self.vz[i] > 0.0
+    }
+
+    /// Leaves the ground at full leap (no effect if already in the air).
+    pub fn jump(&mut self, i: usize) {
+        if !self.airborne(i) {
+            self.vz[i] = self.skills[i].leap;
+        }
+    }
+
     /// Moves every player one tick toward their goal (or to a stop).
     pub fn step(&mut self, dt: f32) {
         for i in 0..self.len() {
+            if self.airborne(i) {
+                self.pos[i] += self.vel[i] * dt;
+                self.z[i] += self.vz[i] * dt - 0.5 * GRAVITY * dt * dt;
+                self.vz[i] -= GRAVITY * dt;
+                if self.z[i] <= 0.0 {
+                    self.z[i] = 0.0;
+                    self.vz[i] = 0.0;
+                }
+                continue;
+            }
             let ph = self.phys[i];
             let top = ph.speed * self.speed_scale[i];
             let desired = match self.goal[i] {
@@ -224,9 +259,23 @@ impl Players {
                 }
                 None => Vec2::ZERO,
             };
-            let speeding_up = desired.length() > self.vel[i].length() + 0.25;
-            let limit = if speeding_up { ph.accel } else { ph.cut } * self.accel_scale[i];
-            let dv = (desired - self.vel[i]).clamp_length(limit * dt);
+            let scale = self.accel_scale[i];
+            let mut dv = desired - self.vel[i];
+            let heading = self.vel[i].normalized_or_zero();
+            if heading == Vec2::ZERO {
+                dv = dv.clamp_length(ph.accel * scale * dt);
+            } else {
+                // Elliptical limit: `accel` (or `cut` when braking) along the
+                // heading, `cut` across it.
+                let along = dv.dot(heading);
+                let across = (dv - heading * along).length();
+                let a_along = if along > 0.0 { ph.accel } else { ph.cut } * scale;
+                let a_across = ph.cut * scale;
+                let need = ((along / a_along).powi(2) + (across / a_across).powi(2)).sqrt();
+                if need > dt {
+                    dv = dv * (dt / need);
+                }
+            }
             self.vel[i] = (self.vel[i] + dv).clamp_length(ph.speed);
             self.pos[i] += self.vel[i] * dt;
         }
@@ -246,8 +295,30 @@ mod tests {
             cut: 12.0,
             mass: 200.0,
         };
-        p.push(Position::Wr, phys, Vec2::ZERO);
+        let skills = Skills::placeholder(Position::Wr, &mut Pcg32::new(1, 1));
+        p.push(Position::Wr, Profile { phys, skills }, Vec2::ZERO);
         p
+    }
+
+    #[test]
+    fn jumper_keeps_his_momentum_and_lands() {
+        let mut p = runner();
+        p.vel[0] = Vec2::new(6.0, 0.0);
+        p.goal[0] = Some(Goal::arrive(Vec2::new(0.0, 10.0)));
+        p.jump(0);
+        let apex = p.skills[0].jump_apex();
+        let mut top: f32 = 0.0;
+        let mut ticks = 0;
+        while ticks == 0 || p.airborne(0) {
+            p.step(DT);
+            top = top.max(p.z[0]);
+            ticks += 1;
+            if p.airborne(0) {
+                assert_eq!(p.vel[0], Vec2::new(6.0, 0.0), "can't steer in the air");
+            }
+        }
+        assert!((top - apex).abs() < 0.05, "peaked at {top}, apex {apex}");
+        assert!((20..30).contains(&ticks), "hang time {ticks} ticks");
     }
 
     #[test]

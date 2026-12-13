@@ -21,25 +21,71 @@ pub enum EventKind {
         from: u8,
         to: u8,
     },
+    /// A press jam at the snap; `won` is the defender's.
+    Jam {
+        defender: u8,
+        receiver: u8,
+        won: bool,
+    },
     Throw {
         passer: u8,
-        target: Option<u8>,
+        target: u8,
         /// Where the ball is aimed (yards; z is height).
         x: f32,
         y: f32,
         z: f32,
         trajectory: &'static str,
+        /// How the release compares with the aim: "on target", "high", "behind", ...
+        placement: &'static str,
+        /// How open the QB judged the throw: yards the nearest defender's
+        /// hands stay from the ball (negative: he can get a hand on it).
+        open: f32,
+        /// Actual release point and velocity, to draw the flight.
+        ox: f32,
+        oy: f32,
+        oz: f32,
+        vx: f32,
+        vy: f32,
+        vz: f32,
     },
     ThrowAway {
         passer: u8,
     },
+    /// The ball is in his hands; he still has to secure it.
     Catch {
         player: u8,
+        /// A defender's hands were in the window too.
+        contested: bool,
+        /// Yards to the nearest defender at the catch.
+        separation: f32,
     },
+    /// A clean ball, dropped.
     Drop {
         player: u8,
     },
+    /// Got a fingertip or a diving hand to it, but couldn't hold it.
+    Fingertips {
+        player: u8,
+    },
+    /// The ball popped up off him and is still live.
+    Tip {
+        player: u8,
+    },
     Breakup {
+        player: u8,
+    },
+    /// A defender knocked the ball out of a receiver's hands at the catch.
+    PunchOut {
+        player: u8,
+        receiver: u8,
+    },
+    /// A hard hit jarred a fresh catch loose.
+    KnockedLoose {
+        player: u8,
+        by: u8,
+    },
+    /// Caught, but his feet came down out of bounds.
+    CaughtOutOfBounds {
         player: u8,
     },
     Batted {

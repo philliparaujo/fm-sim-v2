@@ -25,11 +25,16 @@ use crate::units::{FIELD_WIDTH, HASH_INSET, yard_line_to_x};
 /// Header: ball x, y, z, ball state, player count, play index, stage
 /// (0 pre-snap, 1 live, 2 dead), event count, line of scrimmage x, first-down x.
 pub const SNAPSHOT_HEADER: usize = 10;
-/// Per-player record: x, y, vx, vy, flags ([`FLAG_CARRIER`] | [`FLAG_ENGAGED`] | [`FLAG_STUNNED`]).
-pub const SNAPSHOT_STRIDE: usize = 5;
+/// Per-player record: x, y, vx, vy, flags (`FLAG_*` bits), height of his
+/// feet off the turf (jumping).
+pub const SNAPSHOT_STRIDE: usize = 6;
 pub const FLAG_CARRIER: u8 = 1;
 pub const FLAG_ENGAGED: u8 = 2;
 pub const FLAG_STUNNED: u8 = 4;
+/// Watching the ball in the air.
+pub const FLAG_TRACKING: u8 = 8;
+/// The receiver the QB is looking at.
+pub const FLAG_READ: u8 = 16;
 
 /// Pause after the whistle, then the pre-snap look, in ticks.
 const DEAD_BALL_TICKS: u64 = 45;
@@ -236,7 +241,13 @@ impl World {
             if p.tick < p.stun_until[i] {
                 flags |= FLAG_STUNNED;
             }
-            out.extend_from_slice(&[pos.x, pos.y, vel.x, vel.y, f32::from(flags)]);
+            if p.phase == Phase::Air && p.tracking(i) {
+                flags |= FLAG_TRACKING;
+            }
+            if p.phase == Phase::Backfield && p.eyes == Some(i) {
+                flags |= FLAG_READ;
+            }
+            out.extend_from_slice(&[pos.x, pos.y, vel.x, vel.y, f32::from(flags), p.players.z[i]]);
         }
     }
 
@@ -248,7 +259,7 @@ impl World {
         let p = &self.play;
         for i in 0..p.players.len() {
             let (pos, vel) = (p.players.pos[i], p.players.vel[i]);
-            h.f32s(&[pos.x, pos.y, vel.x, vel.y]);
+            h.f32s(&[pos.x, pos.y, vel.x, vel.y, p.players.z[i]]);
         }
         let (b, bv) = (p.ball.pos, p.ball.vel);
         h.f32s(&[b.x, b.y, b.z, bv.x, bv.y, bv.z]);

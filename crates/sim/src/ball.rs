@@ -126,7 +126,8 @@ pub fn launch_velocity(from: Vec3, to: Vec3, t: f32) -> Vec3 {
     Vec3::new(d.x / t, d.y / t, (d.z + 0.5 * GRAVITY * t * t) / t)
 }
 
-/// How a pass is thrown: faster and flatter, or slower and higher.
+/// How a pass is thrown: faster and flatter, or slower and higher (named by
+/// `passing::classify` from the launch velocity).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trajectory {
     Bullet,
@@ -135,18 +136,12 @@ pub enum Trajectory {
 }
 
 impl Trajectory {
-    /// Average horizontal ball speed (yards/s) for this throw type.
-    pub fn horizontal_speed(self) -> f32 {
+    pub fn label(self) -> &'static str {
         match self {
-            Trajectory::Bullet => 24.0,
-            Trajectory::Touch => 19.0,
-            Trajectory::Lob => 14.0,
+            Trajectory::Bullet => "bullet",
+            Trajectory::Touch => "touch",
+            Trajectory::Lob => "lob",
         }
-    }
-
-    /// Flight time to cover `distance` horizontal yards (never shorter than 0.35 s).
-    pub fn flight_time(self, distance: f32) -> f32 {
-        (distance / self.horizontal_speed()).max(0.35)
     }
 }
 

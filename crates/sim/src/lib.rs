@@ -13,15 +13,19 @@
 mod agents;
 pub mod ball;
 mod collide;
+mod coverage;
 pub mod defense;
 pub mod events;
 pub mod formation;
 pub mod math;
+pub mod passing;
 pub mod personnel;
 pub mod play;
 pub mod playbook;
 pub mod players;
+mod qb;
 pub mod rng;
+pub mod skills;
 pub mod units;
 pub mod world;
 

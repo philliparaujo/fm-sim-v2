@@ -4,11 +4,15 @@
 //! - A route is a few waypoints relative to the receiver's alignment: yards
 //!   past the line of scrimmage, and yards toward his near sideline. At the
 //!   snap it becomes an absolute path ([`Route`]) the receiver runs and the
-//!   QB can sample to lead him. The receiver brakes for each break according
-//!   to how sharp it is.
+//!   QB can sample to lead him. The receiver brakes for each break to the
+//!   speed at which his body can make that turn within `BREAK_RADIUS`
+//!   ([`Route::break_speed`]), so a slant stem barely slows him and a
+//!   comeback nearly stops him.
 //! - A pass concept gives routes by receiver number (#1 = widest) on the
 //!   strong and weak sides, a route for the first back, a drop depth, when the
-//!   QB starts reading, and his progression.
+//!   QB starts reading, and his progression. Each route has a designed time
+//!   to be open ([`RouteKind::open_at`]); the QB reads a receiver when his
+//!   route gets there, not before.
 //! - A run concept gives an aiming point: lateral yards from the ball toward
 //!   the play side.
 //!
@@ -25,6 +29,9 @@ use crate::units::{FIELD_WIDTH, TOTAL_LENGTH};
 
 /// Routes stay this far inside the sidelines and the end line.
 const ROUTE_MARGIN: f32 = 1.5;
+/// How tightly (yards) a receiver turns at a break; good route runners
+/// take it at speed (`route` skill widens the allowance by up to half).
+const BREAK_RADIUS: f32 = 1.2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum RouteKind {
@@ -44,6 +51,10 @@ pub enum RouteKind {
     Drag,
     /// Crosser at about 3 yards.
     Shallow,
+    /// Square-in at about 6 yards.
+    In,
+    /// Deep crosser at about 14 yards.
+    Cross,
     Flat,
     Swing,
     Wheel,
@@ -70,6 +81,8 @@ impl RouteKind {
             RouteKind::Comeback => "comeback",
             RouteKind::Drag => "drag",
             RouteKind::Shallow => "shallow",
+            RouteKind::In => "in",
+            RouteKind::Cross => "cross",
             RouteKind::Flat => "flat",
             RouteKind::Swing => "swing",
             RouteKind::Wheel => "wheel",
@@ -96,6 +109,8 @@ impl RouteKind {
             RouteKind::Comeback => &[(15.0, 0.0), (12.5, 3.0)],
             RouteKind::Drag => &[(2.0, -2.0), (6.0, -12.0), (6.0, -45.0)],
             RouteKind::Shallow => &[(2.0, -2.0), (3.0, -10.0), (3.0, -45.0)],
+            RouteKind::In => &[(6.0, 0.0), (6.0, -25.0)],
+            RouteKind::Cross => &[(4.0, -2.0), (10.0, -8.0), (14.0, -40.0)],
             RouteKind::Flat => &[(1.0, 4.0), (3.0, 20.0)],
             RouteKind::Swing => &[(-2.0, 4.0), (0.0, 10.0), (4.0, 20.0)],
             RouteKind::Wheel => &[(0.0, 5.0), (3.0, 11.0), (45.0, 13.0)],
@@ -111,6 +126,28 @@ impl RouteKind {
             _ => 0.0,
         }
     }
+
+    /// Seconds after the snap when the route is designed to come open
+    /// (about when its break happens): when the QB gets to him.
+    pub fn open_at(self) -> f32 {
+        match self {
+            RouteKind::Slant => 0.8,
+            RouteKind::QuickOut | RouteKind::Flat => 1.0,
+            RouteKind::Swing => 1.1,
+            RouteKind::Hitch | RouteKind::Shallow => 1.2,
+            RouteKind::In => 1.4,
+            RouteKind::Drag => 1.6,
+            RouteKind::Out | RouteKind::Check => 1.7,
+            RouteKind::Curl => 1.9,
+            RouteKind::Seam => 2.0,
+            RouteKind::Dig => 2.1,
+            RouteKind::Fade => 2.2,
+            RouteKind::Comeback => 2.3,
+            RouteKind::Go | RouteKind::Post | RouteKind::Corner | RouteKind::Cross => 2.4,
+            RouteKind::Wheel => 2.6,
+            RouteKind::Block => f32::INFINITY,
+        }
+    }
 }
 
 /// A route as an absolute path, built at the snap.
@@ -119,9 +156,10 @@ pub struct Route {
     pub kind: RouteKind,
     pub start: Vec2,
     pub points: Vec<Vec2>,
-    /// Speed to carry through each waypoint, as a fraction of top speed
-    /// (0 at the last: the receiver settles there).
-    pub exit: Vec<f32>,
+    /// How sharp the turn at each waypoint is, as 1 − cos(turn angle): 0
+    /// straight on, 1 for a square break, 2 to reverse. The last waypoint
+    /// is where he settles (`f32::INFINITY`: stop).
+    pub turn: Vec<f32>,
 }
 
 impl Route {
@@ -137,22 +175,91 @@ impl Route {
                 )
             })
             .collect();
-        let mut exit = vec![0.0; points.len()];
+        let mut turn = vec![f32::INFINITY; points.len()];
         for k in 0..points.len().saturating_sub(1) {
             let before = if k == 0 { start } else { points[k - 1] };
             let d_in = (points[k] - before).normalized_or_zero();
             let d_out = (points[k + 1] - points[k]).normalized_or_zero();
-            // Carry speed by the cosine of half the turn angle: straight on keeps
-            // full speed, a 90° break about 70%, a comeback nearly stops.
-            let cos_turn = d_in.dot(d_out).clamp(-1.0, 1.0);
-            exit[k] = ((1.0 + cos_turn) / 2.0).sqrt().max(0.25);
+            turn[k] = 1.0 - d_in.dot(d_out).clamp(-1.0, 1.0);
         }
         Self {
             kind,
             start,
             points,
-            exit,
+            turn,
         }
+    }
+
+    /// Speed to carry through waypoint `k` for a receiver with top speed
+    /// `top`, turning grip `cut` and route skill `skill`: fast enough to
+    /// make the turn within the break radius, and no faster.
+    pub fn break_speed(&self, k: usize, top: f32, cut: f32, skill: f32) -> f32 {
+        let turn = self.turn[k];
+        if turn.is_infinite() {
+            return 0.0;
+        }
+        let radius = BREAK_RADIUS * (1.0 + 0.5 * skill);
+        // Overshoot of a turn at speed v is about (v²/cut)·(1 − cos θ).
+        (cut * radius / turn.max(1e-3)).sqrt().min(top)
+    }
+
+    /// Where a receiver at `pos`, heading for waypoint `next`, will be every
+    /// `step` seconds for `n` steps, running it as he really does: waiting
+    /// `wait` seconds to release, speeding up at his `accel` from `v0`, and
+    /// braking (at `cut`) to each break's speed, then stopping at the end.
+    #[allow(clippy::too_many_arguments)]
+    pub fn timeline(
+        &self,
+        next: usize,
+        pos: Vec2,
+        v0: f32,
+        runner: &crate::players::Physical,
+        skill: f32,
+        wait: f32,
+        step: f32,
+        n: usize,
+    ) -> Vec<Vec2> {
+        let mut out = Vec::with_capacity(n);
+        let (mut at, mut k, mut v) = (pos, next, v0);
+        let mut clock = 0.0;
+        for _ in 0..n {
+            out.push(at);
+            clock += step;
+            if clock <= wait {
+                continue;
+            }
+            let Some(&goal) = self.points.get(k) else {
+                continue;
+            };
+            let d = at.distance(goal);
+            let exit = self.break_speed(k, runner.speed, runner.cut, skill);
+            let cap = (exit * exit + 2.0 * runner.cut * d)
+                .sqrt()
+                .min(runner.speed);
+            v = if v < cap {
+                (v + runner.accel * step).min(cap)
+            } else {
+                (v - runner.cut * step).max(cap)
+            };
+            let mut left = v * step;
+            while left > 0.0 && k < self.points.len() {
+                let seg = self.points[k] - at;
+                let len = seg.length();
+                if len > left {
+                    at += seg * (left / len);
+                    break;
+                }
+                at = self.points[k];
+                left -= len;
+                if k + 1 < self.points.len() {
+                    k += 1;
+                } else {
+                    v = 0.0;
+                    break;
+                }
+            }
+        }
+        out
     }
 
     /// Where a receiver at `pos`, heading for waypoint `next` at `speed`, will be in `t` seconds.
@@ -270,6 +377,42 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 0.8,
         progression: &[Strong(0), Weak(0), Strong(1), Weak(1), Back],
     },
+    PassConcept {
+        name: "Stick",
+        strong: [Fade, Hitch, Flat],
+        weak: [Slant, Hitch, Flat],
+        back: Check,
+        drop: 5.0,
+        read_at: 0.9,
+        progression: &[Strong(1), Strong(2), Weak(0), Weak(1), Back],
+    },
+    PassConcept {
+        name: "Levels",
+        strong: [Dig, In, Seam],
+        weak: [Go, Curl, Hitch],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.2,
+        progression: &[Strong(1), Strong(0), Weak(1), Back],
+    },
+    PassConcept {
+        name: "Y-Cross",
+        strong: [Go, Cross, Flat],
+        weak: [Post, Drag, Hitch],
+        back: Check,
+        drop: 7.5,
+        read_at: 1.5,
+        progression: &[Strong(1), Strong(2), Weak(1), Back],
+    },
+    PassConcept {
+        name: "Drive",
+        strong: [Dig, Shallow, Flat],
+        weak: [Go, Curl, Hitch],
+        back: Check,
+        drop: 6.5,
+        read_at: 1.1,
+        progression: &[Strong(1), Strong(0), Back, Weak(1)],
+    },
 ];
 
 #[derive(Clone, Debug)]
@@ -306,19 +449,25 @@ pub enum Coverage {
     Cover1,
     /// Two deep halves, five underneath zones.
     Cover2,
+    /// Two deep halves, man underneath.
+    Cover2Man,
     /// Three deep thirds, four underneath zones.
     Cover3,
     /// Four deep quarters, three underneath zones.
     Cover4,
+    /// Quarters to the strength, Cover 2 to the weak side.
+    Cover6,
 }
 
 impl Coverage {
-    pub const ALL: [Coverage; 5] = [
+    pub const ALL: [Coverage; 7] = [
         Coverage::Cover0,
         Coverage::Cover1,
         Coverage::Cover2,
+        Coverage::Cover2Man,
         Coverage::Cover3,
         Coverage::Cover4,
+        Coverage::Cover6,
     ];
 
     pub fn label(self) -> &'static str {
@@ -326,13 +475,18 @@ impl Coverage {
             Coverage::Cover0 => "Cover 0",
             Coverage::Cover1 => "Cover 1",
             Coverage::Cover2 => "Cover 2",
+            Coverage::Cover2Man => "Cover 2 Man",
             Coverage::Cover3 => "Cover 3",
             Coverage::Cover4 => "Cover 4",
+            Coverage::Cover6 => "Cover 6",
         }
     }
 
     pub fn is_man(self) -> bool {
-        matches!(self, Coverage::Cover0 | Coverage::Cover1)
+        matches!(
+            self,
+            Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man
+        )
     }
 }
 
@@ -408,7 +562,7 @@ impl DefenseCall {
             OffPersonnel::P21 | OffPersonnel::P22 => DefPackage::Nickel,
         };
         // Cover 0 is a pressure call, so it comes up less often.
-        const WEIGHTS: [f32; 5] = [0.5, 1.5, 1.0, 1.5, 1.0];
+        const WEIGHTS: [f32; 7] = [0.5, 1.5, 1.0, 0.6, 1.5, 1.0, 0.7];
         let mut pick = rng.next_f32() * WEIGHTS.iter().sum::<f32>();
         let mut coverage = Coverage::Cover4;
         for (c, w) in Coverage::ALL.into_iter().zip(WEIGHTS) {
@@ -444,10 +598,40 @@ mod tests {
     fn sharp_breaks_slow_the_receiver_more() {
         let start = Vec2::new(30.0, 10.0);
         let hitch = Route::build(Hitch, start, -1.0, 31.0);
+        let out = Route::build(Out, start, -1.0, 31.0);
         let slant = Route::build(Slant, start, -1.0, 31.0);
-        assert!(hitch.exit[0] < 0.3, "comeback break nearly stops");
-        assert!(slant.exit[0] > 0.8, "slant stem barely bends");
-        assert_eq!(*hitch.exit.last().unwrap(), 0.0);
+        let speed = |r: &Route| r.break_speed(0, 10.0, 13.0, 0.5);
+        assert!(speed(&hitch) < 3.5, "comeback break nearly stops");
+        assert!((3.5..6.0).contains(&speed(&out)), "square break");
+        assert!(speed(&slant) > 8.0, "slant stem barely bends");
+        assert_eq!(
+            hitch.break_speed(hitch.points.len() - 1, 10.0, 13.0, 0.5),
+            0.0
+        );
+    }
+
+    #[test]
+    fn timeline_slows_for_the_break() {
+        let runner = crate::players::Physical {
+            speed: 10.0,
+            accel: 8.0,
+            cut: 12.0,
+            mass: 200.0,
+        };
+        let r = Route::build(QuickOut, Vec2::new(29.0, 20.0), -1.0, 30.0);
+        let line = r.timeline(0, r.start, 0.0, &runner, 0.5, 0.0, 0.1, 30);
+        // He gets to the break (5 yards past the line) and turns out.
+        let at_break = line
+            .iter()
+            .position(|p| p.x >= 34.9)
+            .expect("reaches the break");
+        let flat_out = r.predict(0, r.start, 10.0, at_break as f32 * 0.1);
+        assert!(
+            line[at_break].y > flat_out.y - 1e-3,
+            "no faster than flat out"
+        );
+        let end = line.last().unwrap();
+        assert!((end.x - 35.0).abs() < 0.3 && end.y < 15.0, "{end:?}");
     }
 
     #[test]

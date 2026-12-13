@@ -1,8 +1,12 @@
 //! Measurement harness.
 //!
 //! - `plays [n] [seed]`: runs `n` independent plays (random spot, Uniform calls)
-//!   and reports basic metrics plus speed.
+//!   and reports metrics plus speed: passing and rushing lines, how targeted
+//!   balls ended (the catch contest), throw types and placement, and splits
+//!   by coverage and concept.
 //! - `play [seed] [index]`: prints one scrimmage play's calls and event log.
+//! - `trace [seed] [index]`: replays that play and prints, every 0.1 s, the
+//!   ball, the pass target (or carrier) and the two defenders nearest him.
 //! - `bench [ticks]`: runs the scrimmage world headless and reports speed.
 //! - `determinism`: runs several seeds twice and fails if any run differs.
 //! - `schedule [seed]`: prints a Standard-league schedule.
@@ -16,7 +20,7 @@ use std::time::Instant;
 
 use league::{LeagueConfig, schedule};
 use sim::World;
-use sim::events::{Outcome, PlayKind, PlayResult};
+use sim::events::{EventKind, Outcome, PlayKind, PlayResult};
 use sim::personnel::Squad;
 use sim::play::{Play, PlaySetup};
 use sim::playbook::{Coverage, DefenseCall, OffenseCall, PASS_CONCEPTS};
@@ -34,6 +38,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("plays") => plays(arg_u64(1, 20_000), arg_u64(2, 1)),
         Some("play") => print_play(arg_u64(1, 1), arg_u64(2, 0)),
+        Some("trace") => trace(arg_u64(1, 1), arg_u64(2, 0)),
         Some("bench") => bench(arg_u64(1, 1_000_000)),
         Some("determinism") => determinism(),
         Some("schedule") => print_schedule(arg_u64(1, 1)),
@@ -47,7 +52,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: harness <plays [n] [seed] | play [seed] [index] | bench [ticks] | \
+                "usage: harness <plays [n] [seed] | play [seed] [index] | trace [seed] [index] | bench [ticks] | \
                  determinism | schedule [seed] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
@@ -161,6 +166,181 @@ impl Line {
     }
 }
 
+/// How targeted throws played out, from the event log.
+#[derive(Default)]
+struct Contest {
+    targets: u32,
+    /// First thing that happened to the ball after the throw.
+    first: std::collections::BTreeMap<&'static str, u32>,
+    contested_catches: u32,
+    catches: u32,
+    separation: f32,
+    /// Catches by separation: under 1 yard, 1–2, 2–3, 3–5, 5+.
+    sep_bins: [u32; 5],
+    open: f32,
+    /// (throws, completions) by trajectory.
+    kinds: std::collections::BTreeMap<&'static str, (u32, u32)>,
+    placement: std::collections::BTreeMap<&'static str, u32>,
+    jams: u32,
+    jams_won: u32,
+    /// By target position (WR, TE, RB): (targets, completions, separation sum, catches).
+    by_target: std::collections::BTreeMap<&'static str, (u32, u32, f32, u32)>,
+    /// By coverage: (separation sum, catches).
+    by_coverage: std::collections::BTreeMap<&'static str, (f32, u32)>,
+}
+
+impl Contest {
+    fn add(&mut self, play: &Play, r: &PlayResult) {
+        for e in &play.events {
+            if let EventKind::Jam { won, .. } = e.kind {
+                self.jams += 1;
+                self.jams_won += u32::from(won);
+            }
+        }
+        let Some(at) = play
+            .events
+            .iter()
+            .position(|e| matches!(e.kind, EventKind::Throw { .. }))
+        else {
+            return;
+        };
+        let EventKind::Throw {
+            trajectory,
+            placement,
+            open,
+            target,
+            ..
+        } = play.events[at].kind
+        else {
+            unreachable!()
+        };
+        let group = play.players.position[usize::from(target)].label();
+        let row = self.by_target.entry(group).or_default();
+        row.0 += 1;
+        row.1 += u32::from(r.is_completion());
+        self.targets += 1;
+        self.open += open.min(5.0);
+        let k = self.kinds.entry(trajectory).or_default();
+        k.0 += 1;
+        k.1 += u32::from(r.is_completion());
+        *self.placement.entry(placement).or_default() += 1;
+        let first = play.events[at + 1..]
+            .iter()
+            .find_map(|e| match e.kind {
+                EventKind::Catch { .. } => Some("catch"),
+                EventKind::Drop { .. } => Some("drop"),
+                EventKind::Fingertips { .. } => Some("fingertips"),
+                EventKind::Tip { player } if player < 11 => Some("tip (offense)"),
+                EventKind::Tip { .. } => Some("tip (defense)"),
+                EventKind::Breakup { .. } => Some("breakup"),
+                EventKind::PunchOut { .. } => Some("punch out"),
+                EventKind::Batted { .. } => Some("batted"),
+                EventKind::Interception { .. } => Some("interception"),
+                EventKind::Incomplete => Some("untouched"),
+                _ => None,
+            })
+            .unwrap_or("other");
+        *self.first.entry(first).or_default() += 1;
+        for e in &play.events[at + 1..] {
+            match e.kind {
+                EventKind::Catch {
+                    contested,
+                    separation,
+                    ..
+                } => {
+                    self.catches += 1;
+                    self.contested_catches += u32::from(contested);
+                    self.separation += separation.min(10.0);
+                    let bin = match separation {
+                        x if x < 1.0 => 0,
+                        x if x < 2.0 => 1,
+                        x if x < 3.0 => 2,
+                        x if x < 5.0 => 3,
+                        _ => 4,
+                    };
+                    self.sep_bins[bin] += 1;
+                    let row = self.by_target.entry(group).or_default();
+                    row.2 += separation.min(10.0);
+                    row.3 += 1;
+                    let cov = self
+                        .by_coverage
+                        .entry(play.setup.defense.coverage.label())
+                        .or_default();
+                    cov.0 += separation.min(10.0);
+                    cov.1 += 1;
+                }
+                EventKind::KnockedLoose { .. } => {
+                    *self.first.entry("(then knocked loose)").or_default() += 1;
+                }
+                EventKind::CaughtOutOfBounds { .. } => {
+                    *self.first.entry("(then out of bounds)").or_default() += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn report(&self) {
+        let pct = |n: u32| Line::pct(n, self.targets);
+        println!(
+            "targets {}: QB-judged open {:.2} yd avg; separation at catch {:.2} yd; \
+             contested catches {:.1}% of catches",
+            self.targets,
+            Line::per(self.open, self.targets),
+            Line::per(self.separation, self.catches),
+            Line::pct(self.contested_catches, self.catches),
+        );
+        let sep: Vec<String> = ["<1", "1-2", "2-3", "3-5", "5+"]
+            .iter()
+            .zip(self.sep_bins)
+            .map(|(k, n)| format!("{k} {:.0}%", Line::pct(n, self.catches)))
+            .collect();
+        println!("  separation at catch (yd): {}", sep.join(", "));
+        let first: Vec<String> = self
+            .first
+            .iter()
+            .map(|(k, n)| format!("{k} {:.1}%", pct(*n)))
+            .collect();
+        println!("  first touch: {}", first.join(", "));
+        let kinds: Vec<String> = self
+            .kinds
+            .iter()
+            .map(|(k, (n, c))| format!("{k} {:.0}% (comp {:.0}%)", pct(*n), Line::pct(*c, *n)))
+            .collect();
+        println!("  throws: {}", kinds.join(", "));
+        let placement: Vec<String> = self
+            .placement
+            .iter()
+            .map(|(k, n)| format!("{k} {:.1}%", pct(*n)))
+            .collect();
+        println!("  placement: {}", placement.join(", "));
+        let by: Vec<String> = self
+            .by_target
+            .iter()
+            .map(|(k, (n, c, sep, caught))| {
+                format!(
+                    "{k} {:.0}% of targets (comp {:.0}%, sep {:.1})",
+                    pct(*n),
+                    Line::pct(*c, *n),
+                    Line::per(*sep, *caught)
+                )
+            })
+            .collect();
+        println!("  targets: {}", by.join(", "));
+        let by: Vec<String> = self
+            .by_coverage
+            .iter()
+            .map(|(k, (sep, n))| format!("{k} {:.1}", Line::per(*sep, *n)))
+            .collect();
+        println!("  separation by coverage: {}", by.join(", "));
+        println!(
+            "  press: {} jams, {:.0}% won by the defender\n",
+            self.jams,
+            Line::pct(self.jams_won, self.jams)
+        );
+    }
+}
+
 fn plays(n: u64, seed: u64) -> ExitCode {
     let mut team_rng = Pcg32::derive(seed, u64::MAX);
     let squads = [
@@ -171,6 +351,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
     let mut by_coverage: Vec<Line> = Coverage::ALL.iter().map(|_| Line::default()).collect();
     let mut by_concept: Vec<Line> = PASS_CONCEPTS.iter().map(|_| Line::default()).collect();
     let mut outcomes = [0u32; 8];
+    let mut contest = Contest::default();
     let mut ticks = 0u64;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut event_counts: std::collections::BTreeMap<String, u32> = Default::default();
@@ -183,6 +364,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         hash = (hash ^ u64::from(r.ticks) ^ u64::from(r.yards.to_bits()))
             .wrapping_mul(0x0100_0000_01b3);
         all.add(&r);
+        contest.add(&play, &r);
         let coverage = Coverage::ALL
             .iter()
             .position(|&c| c == play.setup.defense.coverage)
@@ -242,6 +424,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         .map(|(name, c)| format!("{name} {:.2}", *c as f32 / n as f32))
         .collect();
     println!("events per play: {}\n", events.join(", "));
+    contest.report();
 
     println!("by coverage:");
     for (c, line) in Coverage::ALL.iter().zip(&by_coverage) {
@@ -277,6 +460,67 @@ fn print_play(seed: u64, index: u64) -> ExitCode {
     }
     println!("{}", play.summary().unwrap_or_default());
     println!("{:?}", play.result);
+    ExitCode::SUCCESS
+}
+
+fn trace(seed: u64, index: u64) -> ExitCode {
+    let world = World::new(seed);
+    let fresh = || scrimmage_play(seed, index, &Situation::new_drive(), &world.squads);
+    let mut probe = fresh();
+    let r = probe.run().clone();
+    let Some(focus) = r.target.or(r.carrier).map(usize::from) else {
+        eprintln!("no target or carrier to follow");
+        return ExitCode::FAILURE;
+    };
+    let mut play = fresh();
+    println!(
+        "{} {} vs {}; following {} ({})",
+        play.setup.offense.formation().name,
+        play.setup.offense.play_name(),
+        play.setup.defense.coverage.label(),
+        play.roles[focus].label(),
+        focus
+    );
+    let at = |p: sim::math::Vec2| format!("({:5.1},{:5.1})", p.x, p.y);
+    while !play.is_over() {
+        play.step();
+        if play.tick % 3 != 0 {
+            continue;
+        }
+        let me = play.players.pos[focus];
+        let mut near: Vec<usize> = (11..22).collect();
+        near.sort_by(|&a, &b| {
+            play.players.pos[a]
+                .distance(me)
+                .total_cmp(&play.players.pos[b].distance(me))
+        });
+        let b = play.ball.pos;
+        let mut line = format!(
+            "{:4.1}s ball ({:5.1},{:5.1},{:4.1})  {} {} v{:4.1}",
+            play.tick as f32 / TICK_HZ as f32,
+            b.x,
+            b.y,
+            b.z,
+            play.roles[focus].label(),
+            at(me),
+            play.players.vel[focus].length()
+        );
+        for &d in &near[..2] {
+            line += &format!(
+                "  {} {} {:4.1}yd",
+                play.roles[d].label(),
+                at(play.players.pos[d]),
+                play.players.pos[d].distance(me)
+            );
+        }
+        if play.eyes == Some(focus) {
+            line += "  <- QB eyes";
+        }
+        println!("{line}");
+    }
+    for e in &play.events {
+        println!("  {:>5.2}s  {:?}", e.tick as f32 / TICK_HZ as f32, e.kind);
+    }
     ExitCode::SUCCESS
 }
 

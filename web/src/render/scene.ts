@@ -6,10 +6,13 @@
 //
 // Layers: field, the line of scrimmage and line to gain (always on), debug
 // overlays drawn from the play's diagram (routes, zones, man matchups, run
-// path, throw target; toggleable), then tokens and the ball.
+// path, the pass's aim point and flight; toggleable), then tokens and the
+// ball. Tokens rise off the turf when a player leaps; rings show who has the
+// ball, who is blocked or stunned, who is tracking a pass, and whom the QB
+// is reading.
 
 import * as THREE from "three";
-import { H, type PlayInfo, type PlayLog, type SimMeta, type Vec2 } from "../lib/sim";
+import { H, P, type PlayEvent, type PlayInfo, type PlayLog, type SimMeta, type Vec2 } from "../lib/sim";
 import { paintField } from "./fieldTexture";
 
 export type CameraMode = "all22" | "broadcast";
@@ -19,6 +22,7 @@ const DEFENSE_COLOR = "#e04a3c";
 const ROUTE_COLOR = "#cfe3ff";
 const ZONE_COLOR = "#ff9a8a";
 const RUN_COLOR = "#ffd23f";
+const ARC_COLOR = "#ffffff";
 const LOS_COLOR = "#4aa3ff";
 const FIRST_DOWN_COLOR = "#f2d14b";
 const TOKEN_RADIUS = 0.55;
@@ -41,6 +45,8 @@ export class FieldScene {
   private readonly overlay = new THREE.Group();
   private readonly manLines: THREE.LineSegments;
   private readonly throwMarker: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  private readonly arc: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
+  private arcTick = -1;
   private readonly lookAt = new THREE.Vector3();
   private man: [number, number][] = [];
   private mode: CameraMode = "all22";
@@ -98,6 +104,18 @@ export class FieldScene {
     this.throwMarker.rotation.x = -Math.PI / 2;
     this.throwMarker.visible = false;
     this.scene.add(this.throwMarker);
+    this.arc = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineDashedMaterial({
+        color: ARC_COLOR,
+        transparent: true,
+        opacity: 0.6,
+        dashSize: 0.6,
+        gapSize: 0.4,
+      }),
+    );
+    this.arc.visible = false;
+    this.scene.add(this.arc);
 
     const tokenGeometry = new THREE.CylinderGeometry(TOKEN_RADIUS, TOKEN_RADIUS, TOKEN_HEIGHT, 28);
     tokenGeometry.translate(0, TOKEN_HEIGHT / 2, 0);
@@ -138,6 +156,7 @@ export class FieldScene {
     this.overlay.visible = on;
     this.manLines.visible = on;
     this.throwMarker.material.opacity = on ? 0.85 : 0;
+    this.arc.material.opacity = on ? 0.6 : 0;
   }
 
   /** A new play: relabel tokens, move the lines, redraw the play's diagram. */
@@ -147,6 +166,8 @@ export class FieldScene {
     this.firstDownLine.position.x = info.first_down_x;
     this.firstDownLine.visible = info.first_down_x < this.meta.field.length - this.meta.field.endzone;
     this.throwMarker.visible = false;
+    this.arc.visible = false;
+    this.arcTick = -1;
 
     clearGroup(this.overlay);
     const d = info.diagram;
@@ -174,12 +195,17 @@ export class FieldScene {
     );
   }
 
-  /** Events so far on the current play (marks where a pass is thrown). */
+  /** Events so far on the current play (marks where a pass is aimed and its flight). */
   setLog(log: PlayLog) {
     const thrown = [...log.events].reverse().find((e) => e.type === "Throw");
-    if (thrown) {
+    if (thrown && thrown.tick !== this.arcTick) {
+      this.arcTick = thrown.tick;
       this.throwMarker.position.set(Number(thrown.x), LAYER.rings, Number(thrown.y));
       this.throwMarker.visible = true;
+      this.arc.geometry.dispose();
+      this.arc.geometry = new THREE.BufferGeometry().setFromPoints(flight(thrown, this.meta.gravity));
+      this.arc.computeLineDistances();
+      this.arc.visible = true;
     }
   }
 
@@ -217,7 +243,7 @@ export class FieldScene {
     const count = Math.min(curr[H.players], this.tokens.length);
     for (let p = 0; p < count; p++) {
       const o = header + p * stride;
-      this.tokens[p].place(lerp(o), lerp(o + 1), curr[o + 4], flags);
+      this.tokens[p].place(lerp(o + P.x), lerp(o + P.y), lerp(o + P.z), curr[o + P.flags], flags);
     }
 
     const pos = this.manLines.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
@@ -265,7 +291,13 @@ export class FieldScene {
   }
 }
 
-const RING_COLORS = { carrier: "#ffd23f", engaged: "#ffffff", stunned: "#7d8a80" };
+const RING_COLORS = {
+  carrier: "#ffd23f",
+  engaged: "#ffffff",
+  stunned: "#7d8a80",
+  tracking: "#5fe3d0",
+  read: "#b98cff",
+};
 
 /** One player: a colored disc, a role label, and a ring showing his state. */
 class Token {
@@ -291,16 +323,11 @@ class Token {
     this.label.material = labelMaterial(text);
   }
 
-  place(x: number, y: number, flagBits: number, flags: SimMeta["flags"]) {
-    this.group.position.set(x, 0, y);
-    const state =
-      flagBits & flags.carrier
-        ? "carrier"
-        : flagBits & flags.engaged
-          ? "engaged"
-          : flagBits & flags.stunned
-            ? "stunned"
-            : null;
+  /** `z` is how high his feet are off the turf (when he leaps). */
+  place(x: number, y: number, z: number, flagBits: number, flags: SimMeta["flags"]) {
+    this.group.position.set(x, z, y);
+    const order = ["carrier", "engaged", "stunned", "tracking", "read"] as const;
+    const state = order.find((k) => flagBits & flags[k]) ?? null;
     this.ring.visible = state !== null;
     if (state) this.ring.material.color.set(RING_COLORS[state]);
   }
@@ -310,6 +337,21 @@ const TEAM = {
   offense: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
   defense: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
 };
+
+/** Points along a pass's flight from its release until it lands or passes its aim point. */
+function flight(e: PlayEvent, gravity: number): THREE.Vector3[] {
+  const [ox, oy, oz] = [Number(e.ox), Number(e.oy), Number(e.oz)];
+  const [vx, vy, vz] = [Number(e.vx), Number(e.vy), Number(e.vz)];
+  const along = Math.hypot(vx, vy) || 1;
+  const reach = Math.hypot(Number(e.x) - ox, Number(e.y) - oy) / along;
+  const points: THREE.Vector3[] = [];
+  for (let t = 0; t <= reach * 1.1 + 1e-6; t += 1 / 30) {
+    const z = oz + vz * t - 0.5 * gravity * t * t;
+    if (z < 0) break;
+    points.push(new THREE.Vector3(ox + vx * t, z, oy + vy * t));
+  }
+  return points;
+}
 
 /** A thin line across the field at x = 0 (move it with `position.x`). */
 function fieldLine(width: number, color: string): THREE.Mesh {

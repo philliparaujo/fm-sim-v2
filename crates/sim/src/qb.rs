@@ -1,0 +1,267 @@
+//! The quarterback on a pass play (plan §5.3, §5.4): his drop, his feel for
+//! the pocket, and his read.
+//!
+//! - Pocket: once his drop is done, he measures pressure as the time the
+//!   quickest defender needs to get to him (blocked or stumbling defenders
+//!   count slower). When that gets short he tries a few nearby spots (step
+//!   up, slide, drift) and moves to the safest. He prefers to stay inside the
+//!   tackle box, at a normal depth.
+//! - Read: he works the concept's progression in order. He gets to each
+//!   receiver when that route is designed to come open (a beat early, to
+//!   throw with anticipation). For the receiver he's on, he asks the
+//!   trajectory solver for the best throw, and lets it go if the throw is
+//!   open enough. The bar starts high and drops the longer he holds the ball,
+//!   and drops further when he's about to be hit. A receiver who is clearly
+//!   covered gets a quick glance; others get `READ_TIME`.
+//! - Hot: if a rusher comes free early, he goes straight to his quickest
+//!   route and takes what's there.
+//! - When he's late or about to be hit, he throws the best of all his reads.
+//!   If nothing is catchable, he throws it away.
+//! - Throwing takes `THROW_MOTION` from deciding to release. He re-aims at
+//!   release, but he's committed, and a rusher who gets there first sacks him.
+//! - He feels pressure he can see. A defender coming from behind his line of
+//!   sight (blind side) registers `BLIND` seconds late.
+//! - Where he looks (`Play::eyes`) is visible to zone defenders.
+//!
+//! Scrambling is Phase 3.
+
+use crate::math::Vec2;
+use crate::passing::{self, ThrowPlan};
+use crate::play::{Job, Play};
+use crate::playbook::{OffensePlay, PASS_CONCEPTS};
+use crate::players::DEFENSE;
+use crate::units::DT;
+
+/// Seconds to hit at which the QB starts moving in the pocket.
+const FEEL: f32 = 1.0;
+/// Pocket spots he considers, relative to where he stands.
+const MOVES: [(f32, f32); 8] = [
+    (1.5, 0.0),
+    (1.0, 1.5),
+    (1.0, -1.5),
+    (0.0, 2.0),
+    (0.0, -2.0),
+    (-1.2, 0.0),
+    (-1.0, 1.8),
+    (-1.0, -1.8),
+];
+/// Score cost per yard moved, and how much better a spot must be to move.
+const MOVE_COST: f32 = 0.12;
+const MOVE_GAIN: f32 = 0.1;
+/// Tackle box half-width, and the depth band he stays in (yards behind the line).
+const BOX: f32 = 4.5;
+const SHALLOWEST: f32 = 3.5;
+const DEEPEST: f32 = 11.0;
+/// Blocked and stumbling defenders count this much slower to get to him.
+const ENGAGED_DELAY: f32 = 0.8;
+const STUN_DELAY: f32 = 0.4;
+const TACKLE_REACH: f32 = 1.0;
+/// A defender more than this far behind the QB's line of sight (cosine of
+/// the angle off where he's looking) is on his blind side, felt `BLIND` late.
+const BLIND_COS: f32 = -0.35;
+const BLIND: f32 = 0.5;
+/// Seconds from deciding to throw to the ball leaving his hand.
+pub(crate) const THROW_MOTION: f32 = 0.25;
+
+/// He gets to a receiver this long before the route's designed open time.
+const ANTICIPATE: f32 = 0.2;
+/// Time on one read, or less if the receiver is clearly covered.
+const READ_TIME: f32 = 0.5;
+const GLANCE: f32 = 0.2;
+const COVERED: f32 = -1.0;
+/// The QB leads a receiver along the path he'll really run (speeding up,
+/// braking for breaks), sampled this often and this far ahead.
+const LEAD_STEP: f32 = 0.1;
+const LEAD_STEPS: usize = 40;
+/// How open a throw must be (yards a defender's hands stay from the ball):
+/// high at first, lowering as he holds it; lower still when hot or about to
+/// be hit; whatever is catchable when it's time to get rid of it.
+const OPEN_EARLY: f32 = 0.9;
+const OPEN_DECAY: f32 = 0.5;
+const OPEN_LATE: f32 = 0.0;
+const OPEN_PRESSURED: f32 = -0.3;
+const OPEN_DESPERATE: f32 = -0.8;
+/// Seconds to hit that count as pressured, and as about to be hit.
+const UNDER_FIRE: f32 = 0.8;
+const PANIC: f32 = 0.35;
+/// He checks for a free rusher at this time, and gets the ball out by `LATE`.
+const HOT_CHECK: f32 = 0.5;
+const LATE: f32 = 4.0;
+
+pub(crate) fn think(p: &mut Play) {
+    let OffensePlay::Pass { concept } = p.setup.offense.play else {
+        return;
+    };
+    if p.windup.is_some() {
+        return;
+    }
+    let concept = &PASS_CONCEPTS[concept];
+    let t = p.tick as f32 * DT;
+    let me = p.players.pos[p.qb];
+    let hit = time_to_hit(p, me);
+    if t >= concept.read_at * 0.8 && hit < FEEL {
+        move_in_pocket(p, me, hit);
+    }
+    if p.progression.is_empty() {
+        if t > concept.read_at + 2.0 {
+            p.start_throw(None);
+        }
+        return;
+    }
+    if t < concept.read_at {
+        p.eyes = Some(p.progression[p.read_index]);
+        return;
+    }
+
+    if !p.hot && t >= HOT_CHECK && free_rusher(p, me) {
+        p.hot = true;
+        let quickest = (0..p.progression.len())
+            .min_by(|&a, &b| open_at(p, p.progression[a]).total_cmp(&open_at(p, p.progression[b])));
+        if let Some(k) = quickest {
+            p.read_index = k;
+            p.read_since = p.tick;
+        }
+    }
+
+    let held = t - concept.read_at;
+    let mut need = (OPEN_EARLY - OPEN_DECAY * held).max(OPEN_LATE);
+    if p.hot {
+        need = need.min(OPEN_LATE);
+    }
+    if hit < UNDER_FIRE {
+        need = need.min(OPEN_PRESSURED);
+    }
+
+    let r = p.progression[p.read_index];
+    p.eyes = Some(r);
+    if t >= open_at(p, r) - ANTICIPATE {
+        let plan = plan_for(p, r);
+        if let Some(plan) = plan
+            && plan.open >= need
+        {
+            p.start_throw(Some(plan.target));
+            return;
+        }
+        let on = (p.tick - p.read_since) as f32 * DT;
+        let covered = plan.is_none_or(|pl| pl.open < COVERED);
+        if on >= READ_TIME || (covered && on >= GLANCE) {
+            p.read_index = (p.read_index + 1) % p.progression.len();
+            p.read_since = p.tick;
+        }
+    }
+
+    if hit < PANIC || t > LATE {
+        let best = p
+            .progression
+            .clone()
+            .into_iter()
+            .filter_map(|r| plan_for(p, r))
+            .max_by(|a, b| a.open.total_cmp(&b.open));
+        match best {
+            Some(plan) if plan.open >= OPEN_DESPERATE => p.start_throw(Some(plan.target)),
+            _ if hit < PANIC * 0.7 || t > LATE + 1.0 => p.start_throw(None),
+            _ => {}
+        }
+    }
+}
+
+/// The best throw to receiver `r` right now, if he's running a route.
+pub(crate) fn plan_for(p: &Play, r: usize) -> Option<ThrowPlan> {
+    let Job::Route { route, next, start } = &p.job[r] else {
+        return None;
+    };
+    let rp = p.players.pos[r];
+    let ph = p.players.phys[r];
+    // His speed along the path, as he runs it now.
+    let heading = route
+        .points
+        .get(*next)
+        .map_or(Vec2::ZERO, |&g| (g - rp).normalized_or_zero());
+    let v0 = p.players.vel[r].dot(heading).max(0.0);
+    let wait = start.saturating_sub(p.tick) as f32 * DT;
+    let path = route.timeline(
+        *next,
+        rp,
+        v0,
+        &ph,
+        p.players.skills[r].route,
+        wait,
+        LEAD_STEP,
+        LEAD_STEPS,
+    );
+    let lead = |s: f32| {
+        let x = s / LEAD_STEP;
+        let k = (x as usize).min(LEAD_STEPS - 2);
+        path[k].lerp(path[k + 1], (x - k as f32).min(1.0))
+    };
+    passing::solve(&p.players, &p.engaged, p.qb, r, DEFENSE, lead)
+}
+
+fn open_at(p: &Play, r: usize) -> f32 {
+    match &p.job[r] {
+        Job::Route { route, .. } => route.kind.open_at(),
+        _ => f32::INFINITY,
+    }
+}
+
+/// Seconds until the quickest defender could get to `spot`, as the QB
+/// feels it (blind-side rushers late).
+pub(crate) fn time_to_hit(p: &Play, spot: Vec2) -> f32 {
+    let me = p.players.pos[p.qb];
+    let facing = p.eyes.map_or(Vec2::new(1.0, 0.0), |r| {
+        (p.players.pos[r] - me).normalized_or_zero()
+    });
+    DEFENSE
+        .map(|d| {
+            let dp = p.players.pos[d];
+            let mut t = (dp.distance(spot) - TACKLE_REACH).max(0.0) / p.players.phys[d].speed;
+            if p.engaged[d].is_some() {
+                t += ENGAGED_DELAY;
+            }
+            if p.tick < p.stun_until[d] {
+                t += STUN_DELAY;
+            }
+            if (dp - me).normalized_or_zero().dot(facing) < BLIND_COS {
+                t += BLIND;
+            }
+            t
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
+    let (los, ball_y) = (p.los_x(), p.ball_y());
+    let penalty = |c: Vec2| {
+        ((c.y - ball_y).abs() - BOX).max(0.0) * 0.4
+            + (c.x - (los - SHALLOWEST)).max(0.0) * 0.6
+            + ((los - DEEPEST) - c.x).max(0.0) * 0.3
+    };
+    let best = MOVES
+        .iter()
+        .map(|&(dx, dy)| {
+            let c = me + Vec2::new(dx, dy);
+            (
+                time_to_hit(p, c) - MOVE_COST * me.distance(c) - penalty(c),
+                c,
+            )
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((score, spot)) = best
+        && score > hit - penalty(me) + MOVE_GAIN
+    {
+        p.pocket = spot;
+    }
+}
+
+/// A rusher nobody is blocking, close enough to matter.
+fn free_rusher(p: &Play, me: Vec2) -> bool {
+    DEFENSE.clone().any(|d| {
+        matches!(p.job[d], Job::Rush { .. })
+            && p.engaged[d].is_none()
+            && p.players.pos[d].distance(me) < 7.0
+            && !p
+                .job
+                .iter()
+                .any(|j| matches!(j, Job::Block { target: Some(t), .. } if *t == d))
+    })
+}

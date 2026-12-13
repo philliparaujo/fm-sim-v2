@@ -3,8 +3,11 @@
 //! the `sim` and `league` crates.
 
 use sim::World;
-use sim::units::{ENDZONE_DEPTH, FIELD_WIDTH, HASH_INSET, TICK_HZ, TOTAL_LENGTH};
-use sim::world::{FLAG_CARRIER, FLAG_ENGAGED, FLAG_STUNNED, SNAPSHOT_HEADER, SNAPSHOT_STRIDE};
+use sim::units::{ENDZONE_DEPTH, FIELD_WIDTH, GRAVITY, HASH_INSET, TICK_HZ, TOTAL_LENGTH};
+use sim::world::{
+    FLAG_CARRIER, FLAG_ENGAGED, FLAG_READ, FLAG_STUNNED, FLAG_TRACKING, SNAPSHOT_HEADER,
+    SNAPSHOT_STRIDE,
+};
 use wasm_bindgen::prelude::*;
 
 /// A running scrimmage the page can step and read from.
@@ -76,16 +79,28 @@ pub fn snapshot_layout() -> Vec<u32> {
     vec![SNAPSHOT_HEADER as u32, SNAPSHOT_STRIDE as u32]
 }
 
-/// Per-player flag bits: [carrier, engaged, stunned].
+/// Per-player flag bits: [carrier, engaged, stunned, tracking, read].
 #[wasm_bindgen(js_name = snapshotFlags)]
 pub fn snapshot_flags() -> Vec<u8> {
-    vec![FLAG_CARRIER, FLAG_ENGAGED, FLAG_STUNNED]
+    vec![
+        FLAG_CARRIER,
+        FLAG_ENGAGED,
+        FLAG_STUNNED,
+        FLAG_TRACKING,
+        FLAG_READ,
+    ]
 }
 
 /// [total length, width, end zone depth, hash inset] in yards.
 #[wasm_bindgen(js_name = fieldDims)]
 pub fn field_dims() -> Vec<f32> {
     vec![TOTAL_LENGTH, FIELD_WIDTH, ENDZONE_DEPTH, HASH_INSET]
+}
+
+/// Gravity in yards/s², to draw a pass's flight from its release.
+#[wasm_bindgen]
+pub fn gravity() -> f32 {
+    GRAVITY
 }
 
 /// Number of regular-season games in the Standard league preset.
