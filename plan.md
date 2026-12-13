@@ -401,4 +401,26 @@ Phase 2 done (passing game).
   - Players don't box out for position yet.
   - Contested catches are rare (3% of catches).
 
+Phase 3 done (trenches and run game).
+- **Trench skills.** Placeholder trench skills (power, finesse, pass block, run block, shed, vision, diagnose, scramble) sit beside the Phase 2 skills.
+- **Blocks are contests** (`trench`). Each rep (10 Hz) moves the defender's `edge` by his move's skill against the blocker's, a physical edge (acceleration, cut, force), and noise. At 1 he is past the blocker's hip, which his path has been working him toward all along, so nothing teleports. The blocker's punch sets the start.
+- **Pass rush.** Rushers use speed rush, bull rush, rip, swim and spin. Each starts with the move that suits his build and alignment and switches to a counter when it stalls. Every engaged rusher pushes the pocket back, a bull rusher faster. Blockers set at depth, mirror, absorb, and give up a shoulder as they lose.
+- **Protection.** Free linemen double, and backs on a Check route pick up a free rusher or chip on the way out. Four-man fronts run an end–tackle stunt some of the time. A beaten blocker rarely recovers.
+- **Run game** (`run_game`). Gaps come from the actual line. Inside and Outside Zone step play side and climb, Power pulls the back-side guard with a fullback or tight end kicking out, and Counter pulls guard and tackle. The draw pass-sets, rides the rush upfield and fools the line for a while. Front defenders own gaps (closest-first, plus-ones, contain on the outermost) and fill or flow; the secondary comes up after its read. Run blockers fire off the ball and drive defenders when they win; defenders shed faster near the ball. The back scores lanes with vision error and a scheme-set pull toward the design.
+- **Tackling placeholder** (Phase 4 replaces it). A defender his blocker controls can't reach the runner, and grabs and broken tackles cost the runner speed. A tackled runner falls with the pile's momentum.
+- **QB.** He scrambles when pressured with clear ground ahead, and still looks to throw until he nears the line.
+- **Harness.** It reports pass-rush win rate per rusher (within 2.5 s), pass-block win rate per dropback, pressure and time to pressure, sacks per pressure, scrambles, rush wins by move, the run-yardage distribution, run tacklers by position, and each concept's YPC, stuffs, 10+ and yards before contact. A new `field` command prints all 22 players' spots, jobs and block states through a play.
+- **Metrics** (20,000 Uniform plays):
+  - Pass rush: 11.9% win rate per rusher, 57.5% pass-block win rate, pressure on 24.5% of dropbacks (at 2.2 s), 5.9% sacks (24% of pressures), 5.3% scrambles.
+  - Runs: 4.2 YPC, 15% stuffed, 11.6% going 10+. By concept: Inside Zone 4.4, Outside Zone 4.8, Power 4.2, Counter 3.8, Draw 3.6 YPC.
+  - Run tackles: DL 29%, LB 29%, CB 25%, S 17%.
+  - About 340 µs per play, ~45 ms per 130-play game.
+- **Known gaps.**
+  - Run yardage bunches at 0–2 yd (41%), with 3–5 yd at only 19%. Tackling is still the Phase 1 chance-on-contact, and Phase 4's duels should spread it.
+  - Draws are stuffed 33% of the time: rushers still meet the back behind the line (yards before contact −2.3).
+  - Y/A is 10.8 and YAC is 9 yd per catch, both from the Phase 1 tackle placeholder (Phase 4).
+  - Time to throw is 2.1 s, short of the NFL's ~2.7.
+  - Pressure counts only an unblocked defender within 2.5 yd, which is stricter than charted pressure (hurries).
+  - Bull rush wins are a third of all wins, with spins and swims rare.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

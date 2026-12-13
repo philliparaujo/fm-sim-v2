@@ -9,34 +9,63 @@
 //!   along each leg as a line ([`crate::playbook::Route::goal`]). Anyone
 //!   tracking a thrown ball goes to where he can meet it on its arc (in
 //!   stride if he can).
-//! - Blockers stay between their man and the QB (pass) or drive their man
-//!   away from the run's aiming point (run), picking up free rushers.
-//! - Rushers attack the QB, working around a blocker toward their lane.
+//! - Blocks are contests (`trench`): pass blockers set between their man
+//!   and the QB and give ground as he wins; rushers work around their
+//!   blocker on their move's side; free blockers help a neighbor; a back
+//!   checking for the blitz picks up a free rusher or chips on his way out.
+//!   Run blockers drive their man away from the aiming point; whoever has
+//!   nobody climbs to the nearest free defender ahead; pullers
+//!   (`run_game`) cross to the hole and take whoever shows. On a draw the
+//!   free linemen just show pass.
+//! - Rushers attack the QB (a looping end on a stunt goes inside first; a
+//!   rusher fooled by a draw stays after the QB); run defenders fit their
+//!   gaps (`run_game`).
+//! - The designed ball carrier heads for the mesh until he has the ball.
 //! - Pursuers take intercept angles; the ball carrier picks the heading
 //!   (of 17) that gains the most ground without running into a tackler who
-//!   can get there first.
+//!   can get there first, misjudged by his `vision`. A scrambling QB runs
+//!   the same way.
 //!
-//! Still Phase 1 placeholders: blocking and shedding (Phase 3) and the ball
-//! carrier (Phase 4).
+//! Still a Phase 1 placeholder: the ball carrier's moves (Phase 4).
 
 use crate::coverage;
 use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
 use crate::play::{BlockKind, Job, Phase, Play};
-use crate::playbook::OffensePlay;
+use crate::playbook::{OffensePlay, RouteKind, RunScheme};
 use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Side};
 use crate::qb;
+use crate::run_game;
+use crate::trench;
 use crate::units::{DT, FIELD_WIDTH};
 
-/// Odds a blocked defender sheds his block, per decision (0.1 s), at equal force.
-const SHED_PASS_RUSH: f32 = 0.03;
-const SHED_RUN: f32 = 0.04;
+/// A back checking for the blitz picks up a free rusher this close to him
+/// or the QB, and chips an engaged one this close.
+const PICKUP_RANGE: f32 = 4.0;
+const PICKUP_QB_RANGE: f32 = 5.0;
+const CHIP_RANGE: f32 = 1.8;
+/// A free pass blocker goes to help on a rusher this close.
+const HELP_RANGE: f32 = 3.0;
 
 pub(crate) fn think(p: &mut Play) {
     promote_pending(p);
     advance_routes(p);
     retarget_blocks(p);
-    shed_blocks(p);
+    check_release(p);
+    trench::help(p);
+    for d in trench::reps(p) {
+        if let Some(b) = p.engaged[d] {
+            p.shed(d, b);
+        }
+    }
+    if let Some(h) = p.holder
+        && Side::of(h) == Side::Offense
+    {
+        let err = run_game::VISION_ERROR * (1.0 - p.players.skills[h].vision);
+        for k in 0..p.vision_noise.len() {
+            p.vision_noise[k] = err * p.rng.normal();
+        }
+    }
     for i in 0..ON_FIELD {
         p.players.goal[i] = decide(p, i);
     }
@@ -61,7 +90,7 @@ fn promote_pending(p: &mut Play) {
                 && matches!(p.job[man], Job::Block { .. })
             {
                 let lane = side_sign(p.players.pos[d].y - p.ball_y());
-                p.job[d] = Job::Rush { lane };
+                p.job[d] = Job::Rush { lane, via: None };
             }
         }
     }
@@ -80,7 +109,12 @@ fn advance_routes(p: &mut Play) {
 
 fn retarget_blocks(p: &mut Play) {
     for b in OFFENSE {
-        let Job::Block { kind, target, .. } = p.job[b] else {
+        let Job::Block {
+            kind,
+            target,
+            anchor,
+        } = p.job[b]
+        else {
             continue;
         };
         if p.engaged[b].is_some() || p.tick < p.stun_until[b] {
@@ -89,14 +123,21 @@ fn retarget_blocks(p: &mut Play) {
         if target.is_some_and(|d| p.engaged[d].is_none()) {
             continue;
         }
+        if kind == BlockKind::Pull {
+            let pick = run_game::pull_target(p, b, anchor);
+            if let Job::Block { target, .. } = &mut p.job[b] {
+                *target = pick;
+            }
+            continue;
+        }
         let me = p.players.pos[b];
         let range = match kind {
             BlockKind::Pass => 4.5,
-            BlockKind::Run => 7.0,
+            BlockKind::Run | BlockKind::Pull => 9.0,
         };
         let threat = |d: usize| match kind {
             BlockKind::Pass => matches!(p.job[d], Job::Rush { .. }),
-            BlockKind::Run => p.players.pos[d].x - me.x > -1.5,
+            BlockKind::Run | BlockKind::Pull => p.players.pos[d].x - me.x > -1.5,
         };
         let pick = DEFENSE
             .filter(|&d| {
@@ -113,14 +154,48 @@ fn retarget_blocks(p: &mut Play) {
     }
 }
 
-fn shed_blocks(p: &mut Play) {
-    let pass_rush = p.is_pass() && matches!(p.phase, Phase::Snap { .. } | Phase::Backfield);
-    let base = if pass_rush { SHED_PASS_RUSH } else { SHED_RUN };
-    for d in DEFENSE {
-        if let Some(b) = p.engaged[d] {
-            let ratio = p.players.phys[d].force() / p.players.phys[b].force();
-            if p.rng.chance(base * ratio) {
-                p.shed(d, b);
+/// A back checking for the blitz before he releases: he picks up a free
+/// rusher bearing down, or chips an edge rusher on his way out.
+fn check_release(p: &mut Play) {
+    if !matches!(p.phase, Phase::Snap { .. } | Phase::Backfield) {
+        return;
+    }
+    let qb_at = p.players.pos[p.qb];
+    for o in OFFENSE {
+        let Job::Route { route, start, .. } = &p.job[o] else {
+            continue;
+        };
+        if route.kind != RouteKind::Check || p.tick >= *start {
+            continue;
+        }
+        let me = p.players.pos[o];
+        let free = DEFENSE.clone().find(|&d| {
+            matches!(p.job[d], Job::Rush { .. })
+                && p.engaged[d].is_none()
+                && (p.players.pos[d].distance(me) < PICKUP_RANGE
+                    || p.players.pos[d].distance(qb_at) < PICKUP_QB_RANGE)
+                && !p
+                    .job
+                    .iter()
+                    .any(|j| matches!(j, Job::Block { target: Some(t), .. } if *t == d))
+        });
+        if let Some(d) = free {
+            p.job[o] = Job::Block {
+                kind: BlockKind::Pass,
+                target: Some(d),
+                anchor: me,
+            };
+            continue;
+        }
+        for d in DEFENSE {
+            if let Some(mut c) = p.contest[d]
+                && c.pass
+                && !c.chipped
+                && p.players.pos[d].distance(me) < CHIP_RANGE
+            {
+                c.edge -= trench::CHIP;
+                c.chipped = true;
+                p.contest[d] = Some(c);
             }
         }
     }
@@ -136,6 +211,7 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             Phase::Snap { .. } => Some(Goal::arrive(me)),
             // Feet set while he throws.
             Phase::Backfield if p.windup.is_some() => Some(Goal::arrive(me)),
+            Phase::Backfield if p.scramble => Some(steer(p, i)),
             Phase::Backfield if p.is_pass() => Some(Goal::arrive(p.pocket)),
             Phase::Backfield => Some(Goal::arrive(p.qb_mesh)),
             _ => None,
@@ -150,13 +226,18 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             kind,
             target,
             anchor,
-        } => Some(block_goal(p, *kind, *target, *anchor)),
-        Job::Carrier => Some(if me.distance(p.mesh) > 0.8 {
+        } => Some(block_goal(p, i, *kind, *target, *anchor)),
+        Job::Carrier if p.tick < p.carrier_start => Some(Goal::arrive(me)),
+        // To the mesh until he has the ball, then for the hole.
+        Job::Carrier => Some(if p.holder != Some(i) {
             Goal::with_speed(p.mesh, 5.0)
         } else {
             Goal::through(p.aim.unwrap_or(p.mesh))
         }),
-        Job::Rush { lane } => Some(rush_goal(p, i, *lane)),
+        Job::Rush { via, .. } => Some(rush_goal(p, i, *via)),
+        Job::Fit { gap, contain } => {
+            Some(run_game::fit_goal(p, i, *gap, *contain).unwrap_or_else(|| pursue_goal(p, i)))
+        }
         Job::Man { man, cushion } => Some(coverage::man_goal(p, i, *man, *cushion)),
         Job::Zone(z) => Some(coverage::zone_goal(p, i, z)),
         Job::PlayBall => Some(if p.phase == Phase::Air {
@@ -170,27 +251,42 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
     }
 }
 
+/// Where the passer is: what rushers go after (a rusher fooled by a draw
+/// keeps after him) and what pass blockers protect.
 fn qb_spot(p: &Play) -> Vec2 {
-    p.players.pos[p.holder.unwrap_or(p.qb)]
+    p.players.pos[p.qb]
 }
 
-fn block_goal(p: &Play, kind: BlockKind, target: Option<usize>, anchor: Vec2) -> Goal {
+fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor: Vec2) -> Goal {
     let Some(d) = target else {
         return match kind {
-            BlockKind::Pass => Goal::arrive(anchor),
+            // On a draw the free linemen just show pass, ready to climb.
+            BlockKind::Pass if p.scheme == Some(RunScheme::Draw) => Goal::arrive(anchor),
+            BlockKind::Pass => {
+                // Nobody coming: help on the nearest rusher in a block.
+                let me = p.players.pos[b];
+                let help = DEFENSE
+                    .filter(|&d| p.contest[d].is_some_and(|c| c.pass))
+                    .filter(|&d| p.players.pos[d].distance(me) < HELP_RANGE)
+                    .min_by(|&a, &c| {
+                        p.players.pos[a]
+                            .distance(me)
+                            .total_cmp(&p.players.pos[c].distance(me))
+                    });
+                match help {
+                    Some(r) => trench::pass_set(p, b, r, qb_spot(p)),
+                    None => Goal::arrive(anchor),
+                }
+            }
             // Nobody to block nearby: climb to the second level.
             BlockKind::Run => Goal::arrive(Vec2::new(anchor.x + 3.0, anchor.y)),
+            BlockKind::Pull => run_game::pull_goal(p, b, anchor),
         };
     };
     let them = p.players.pos[d];
     match kind {
-        BlockKind::Pass => {
-            let to_qb = (qb_spot(p) - them).normalized_or_zero();
-            let mut spot = them + to_qb * 0.7;
-            spot.x = spot.x.min(p.los_x() - 0.3);
-            Goal::arrive(spot)
-        }
-        BlockKind::Run => {
+        BlockKind::Pass => trench::pass_set(p, b, d, qb_spot(p)),
+        BlockKind::Run | BlockKind::Pull => {
             let lane_y = p.aim.map_or(p.ball_y(), |a| a.y);
             let away = side_sign(them.y - lane_y);
             let drive = Vec2::new(1.0, away * 0.8).normalized_or_zero();
@@ -199,17 +295,21 @@ fn block_goal(p: &Play, kind: BlockKind, target: Option<usize>, anchor: Vec2) ->
     }
 }
 
-fn rush_goal(p: &Play, i: usize, lane: f32) -> Goal {
+fn rush_goal(p: &Play, i: usize, via: Option<(Vec2, u32)>) -> Goal {
     let me = p.players.pos[i];
     let target = qb_spot(p);
-    let side_step = Vec2::new(0.0, lane);
     if p.tick < p.slip_until[i] {
-        // Just beat a block: rip past it toward the lane side.
-        let dir = (target - me).normalized_or_zero();
-        return Goal::through(me + dir * 2.0 + side_step * 1.5);
+        // Just beat a block: flatten to the QB past the blocker's hip.
+        return Goal::through(target);
     }
-    if p.engaged[i].is_some() {
-        return Goal::through(target + side_step * 1.5);
+    if let Some(c) = p.contest[i] {
+        return trench::rush_goal(p, &c, target);
+    }
+    if let Some((point, until)) = via
+        && p.tick < until
+        && me.distance(point) > 0.6
+    {
+        return Goal::through(point);
     }
     Goal::through(target)
 }
@@ -280,10 +380,17 @@ fn escort_goal(p: &Play, i: usize) -> Option<Goal> {
     })
 }
 
-/// Picks the ball carrier's heading: of 17 headings within 80° of straight
-/// ahead, the one that gains the most ground before a tackler can meet him
-/// there, with a little credit for open space and for keeping his line.
+/// Runs the ball carrier `c` along his best lane.
 fn steer(p: &Play, c: usize) -> Goal {
+    let (heading, _) = lane(p, c);
+    Goal::through(p.players.pos[c] + heading * 5.0)
+}
+
+/// Picks a runner's heading: of 17 headings within 80° of straight ahead,
+/// the one that gains the most ground before a tackler can meet him there,
+/// with a little credit for open space and for keeping his line. Returns it
+/// and the ground (yards) it gains.
+pub(crate) fn lane(p: &Play, c: usize) -> (Vec2, f32) {
     const SAMPLES: [f32; 6] = [0.2, 0.4, 0.6, 0.85, 1.1, 1.4];
     let side = Side::of(c);
     let dir = side.attack_dir();
@@ -294,6 +401,8 @@ fn steer(p: &Play, c: usize) -> Goal {
         OffensePlay::Run { .. } if side == Side::Offense && me.x < p.los_x() + 1.5 => p.aim,
         _ => None,
     };
+    let pull = p.scheme.map_or(0.4, run_game::design_pull);
+    let misjudge = side == Side::Offense;
     // How long each tackler needs to reach a point.
     let reach = |d: usize, q: Vec2| {
         let mut t = p.players.pos[d].distance(q) / p.players.phys[d].speed;
@@ -303,10 +412,14 @@ fn steer(p: &Play, c: usize) -> Goal {
         if p.tick < p.stun_until[d] {
             t += 0.5;
         }
+        // Still in coverage: he has to see the runner first.
+        if matches!(p.job[d], Job::Man { .. } | Job::Zone(_)) {
+            t += p.players.skills[d].diagnose;
+        }
         t
     };
-    let mut best = (f32::NEG_INFINITY, Vec2::new(dir, 0.0));
-    for k in 0..17 {
+    let mut best = (f32::NEG_INFINITY, Vec2::new(dir, 0.0), 0.0);
+    for (k, noise) in p.vision_noise.iter().enumerate() {
         let angle = (-80.0 + 10.0 * k as f32).to_radians();
         let heading = Vec2::new(dir * cos(angle), sin(angle));
         let mut gained = 0.0;
@@ -327,13 +440,16 @@ fn steer(p: &Play, c: usize) -> Goal {
             space = margin.min(1.0);
         }
         let mut score = gained + space + 0.4 * heading.dot(heading_now);
+        if misjudge {
+            score += noise;
+        }
         if let Some(aim) = design {
             let q = me + heading * speed * 0.6;
-            score -= (q.y - aim.y).abs() * 0.4;
+            score -= (q.y - aim.y).abs() * pull;
         }
         if score > best.0 {
-            best = (score, heading);
+            best = (score, heading, gained);
         }
     }
-    Goal::through(me + best.1 * 5.0)
+    (best.1, best.2)
 }

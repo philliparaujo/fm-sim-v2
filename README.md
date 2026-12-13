@@ -32,6 +32,7 @@ cargo run --release -p harness -- bench
 cargo run --release -p harness -- plays 20000   # metrics over random plays
 cargo run --release -p harness -- play 1 4      # one play's calls and event log
 cargo run --release -p harness -- trace 1 4     # that play every 0.1 s: ball, target, nearest defenders
+cargo run --release -p harness -- field 1 4 3   # all 22 players' spots, jobs and blocks every 0.3 s
 
 # Web (from web/)
 npm install

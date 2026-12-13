@@ -126,6 +126,12 @@
           return `Intercepted by ${who("player")}`;
         case "Shed":
           return `${who("player")} sheds ${who("blocker")}`;
+        case "BeatBlock":
+          return `${who("rusher")} beats ${who("blocker")} with a ${String(e.using)}`;
+        case "Pressure":
+          return `Pressure from ${who("by")}`;
+        case "Scramble":
+          return `${who("passer")} scrambles`;
         case "MissedTackle":
           return `${who("defender")} misses the tackle`;
         case "Tackle":
@@ -206,7 +212,7 @@
   <header>
     <div class="brand">
       <span class="name">FM SIM</span>
-      <span class="sub">v2 · scrimmage viewer (phase 2)</span>
+      <span class="sub">v2 · scrimmage viewer (phase 3)</span>
     </div>
     <div class="controls">
       <div class="group" role="group" aria-label="Camera">

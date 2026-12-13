@@ -23,8 +23,13 @@
 //!   sight (blind side) registers `BLIND` seconds late.
 //! - Where he looks (`Play::eyes`) is visible to zone defenders.
 //!
-//! Scrambling is Phase 3.
+//! - Scramble: once he's reading and feels pressure, if a lane gives him
+//!   `SCRAMBLE_GAIN` of clear ground upfield, he takes off with his `scramble`
+//!   odds per decision. He runs it like a ball carrier, still looking to
+//!   throw (to anyone open enough) until he nears the line.
 
+use crate::agents;
+use crate::events::EventKind;
 use crate::math::Vec2;
 use crate::passing::{self, ThrowPlan};
 use crate::play::{Job, Play};
@@ -87,6 +92,11 @@ const PANIC: f32 = 0.35;
 /// He checks for a free rusher at this time, and gets the ball out by `LATE`.
 const HOT_CHECK: f32 = 0.5;
 const LATE: f32 = 4.0;
+/// A scramble lane must give him this much clear ground (yards upfield
+/// before anyone can get to him).
+const SCRAMBLE_GAIN: f32 = 6.0;
+/// A scrambler stops looking to throw this close to the line.
+const SCRAMBLE_LAST_LOOK: f32 = 1.0;
 
 pub(crate) fn think(p: &mut Play) {
     let OffensePlay::Pass { concept } = p.setup.offense.play else {
@@ -99,7 +109,17 @@ pub(crate) fn think(p: &mut Play) {
     let t = p.tick as f32 * DT;
     let me = p.players.pos[p.qb];
     let hit = time_to_hit(p, me);
-    if t >= concept.read_at * 0.8 && hit < FEEL {
+    if !p.scramble && t >= concept.read_at && hit < UNDER_FIRE {
+        let (_, gained) = agents::lane(p, p.qb);
+        if gained >= SCRAMBLE_GAIN && p.rng.chance(p.players.skills[p.qb].scramble) {
+            p.scramble = true;
+            p.event(EventKind::Scramble { passer: p.qb as u8 });
+        }
+    }
+    if p.scramble && me.x > p.los_x() - SCRAMBLE_LAST_LOOK {
+        return;
+    }
+    if !p.scramble && t >= concept.read_at * 0.8 && hit < FEEL {
         move_in_pocket(p, me, hit);
     }
     if p.progression.is_empty() {
@@ -130,6 +150,9 @@ pub(crate) fn think(p: &mut Play) {
     }
     if hit < UNDER_FIRE {
         need = need.min(OPEN_PRESSURED);
+    }
+    if p.scramble {
+        need = need.max(OPEN_LATE);
     }
 
     let r = p.progression[p.read_index];

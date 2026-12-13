@@ -453,6 +453,11 @@ mod tests {
             carrier: Some(1),
             throwaway: false,
             defensive_td: false,
+            pass_rushers: 0,
+            rush_wins: 0,
+            pressure: None,
+            scramble: false,
+            contact_x: None,
         };
         let next = s.after(&short);
         assert_eq!((next.down, next.distance.round() as i32), (2, 7));

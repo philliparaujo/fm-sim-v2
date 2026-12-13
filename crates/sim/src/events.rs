@@ -95,9 +95,24 @@ pub enum EventKind {
         player: u8,
     },
     Incomplete,
+    /// A run defender gets off his block.
     Shed {
         player: u8,
         blocker: u8,
+    },
+    /// A pass rusher beats his block.
+    BeatBlock {
+        rusher: u8,
+        blocker: u8,
+        using: &'static str,
+    },
+    /// First unblocked defender close to the passer.
+    Pressure {
+        by: u8,
+    },
+    /// The QB leaves the pocket to run.
+    Scramble {
+        passer: u8,
     },
     MissedTackle {
         carrier: u8,
@@ -165,6 +180,16 @@ pub struct PlayResult {
     pub throwaway: bool,
     /// An interception returned for a touchdown.
     pub defensive_td: bool,
+    /// Pass rush: rushers who engaged a blocker, and how many of them beat
+    /// it within 2.5 s of the snap.
+    pub pass_rushers: u8,
+    pub rush_wins: u8,
+    /// Seconds after the snap an unblocked defender first got close to the
+    /// passer, if one did before the ball was out.
+    pub pressure: Option<f32>,
+    pub scramble: bool,
+    /// Runs: yards past the line where a defender first got to the runner.
+    pub contact_x: Option<f32>,
 }
 
 impl PlayResult {

@@ -16,8 +16,9 @@
 //!   QB starts reading, and his progression. Each route has a designed time
 //!   to be open ([`RouteKind::open_at`]); the QB reads a receiver when his
 //!   route gets there, not before.
-//! - A run concept gives an aiming point: lateral yards from the ball toward
-//!   the play side.
+//! - A run concept names the gap it is designed to hit on the play side and
+//!   how it is blocked ([`RunScheme`]); `run_game` turns that into blocks,
+//!   pulls and the back's aiming point.
 //!
 //! Calls here are Uniform mode (random among legal calls). Smart and
 //! Tendency modes arrive with game flow in Phase 5.
@@ -460,29 +461,78 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
     },
 ];
 
+/// Gaps along the line, counted out from the center on one side: A between
+/// center and guard, B guard–tackle, C outside the tackle, D outside the
+/// tight end (or where he would be).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Gap {
+    A,
+    B,
+    C,
+    D,
+}
+
+impl Gap {
+    /// 0 for A up to 3 for D.
+    pub fn depth(self) -> usize {
+        match self {
+            Gap::A => 0,
+            Gap::B => 1,
+            Gap::C => 2,
+            Gap::D => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum RunScheme {
+    /// Everyone steps play side and blocks the man in his play-side gap;
+    /// uncovered linemen double, then climb. The back reads it: press,
+    /// cut back or bounce.
+    Zone,
+    /// Down blocks on the play side, the back-side guard pulls through the
+    /// hole, a back or tight end kicks out the end man.
+    Power,
+    /// Power with both back-side guard and tackle pulling, after a counter
+    /// step by the back.
+    Counter,
+    /// The line sets as if to pass, the QB drops, and the back takes a late
+    /// handoff into the rush lanes that opened.
+    Draw,
+}
+
 #[derive(Clone, Debug)]
 pub struct RunConcept {
     pub name: &'static str,
-    /// Lateral yards from the ball toward the play side where the back aims.
-    pub aim: f32,
+    pub gap: Gap,
+    pub scheme: RunScheme,
 }
 
 pub const RUN_CONCEPTS: &[RunConcept] = &[
     RunConcept {
         name: "Inside Zone",
-        aim: 2.0,
+        gap: Gap::B,
+        scheme: RunScheme::Zone,
     },
     RunConcept {
         name: "Outside Zone",
-        aim: 7.0,
+        gap: Gap::D,
+        scheme: RunScheme::Zone,
     },
     RunConcept {
         name: "Power",
-        aim: 3.6,
+        gap: Gap::B,
+        scheme: RunScheme::Power,
     },
     RunConcept {
-        name: "Dive",
-        aim: 0.8,
+        name: "Counter",
+        gap: Gap::C,
+        scheme: RunScheme::Counter,
+    },
+    RunConcept {
+        name: "Draw",
+        gap: Gap::A,
+        scheme: RunScheme::Draw,
     },
 ];
 

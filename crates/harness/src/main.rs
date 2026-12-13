@@ -1,12 +1,14 @@
 //! Measurement harness.
 //!
 //! - `plays [n] [seed]`: runs `n` independent plays (random spot, Uniform calls)
-//!   and reports metrics plus speed: passing and rushing lines, how targeted
-//!   balls ended (the catch contest), throw types and placement, and splits
-//!   by coverage and concept.
+//!   and reports metrics plus speed: passing and rushing lines, the pass
+//!   rush and run game by concept, how targeted balls ended (the catch
+//!   contest), throw types and placement, and splits by coverage and concept.
 //! - `play [seed] [index]`: prints one scrimmage play's calls and event log.
 //! - `trace [seed] [index]`: replays that play and prints, every 0.1 s, the
 //!   ball, the pass target (or carrier) and the two defenders nearest him.
+//! - `field [seed] [index] [every]`: replays that play and prints all 22
+//!   players' spots, jobs and blocks every `every` decisions (0.1 s each).
 //! - `bench [ticks]`: runs the scrimmage world headless and reports speed.
 //! - `determinism`: runs several seeds twice and fails if any run differs.
 //! - `schedule [seed]`: prints a Standard-league schedule.
@@ -24,7 +26,7 @@ use sim::events::{EventKind, Outcome, PlayKind, PlayResult};
 use sim::math::Vec3;
 use sim::personnel::Squad;
 use sim::play::{Play, PlaySetup};
-use sim::playbook::{Coverage, DefenseCall, OffenseCall, PASS_CONCEPTS};
+use sim::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS};
 use sim::rng::Pcg32;
 use sim::units::{FIELD_WIDTH, HASH_INSET, TICK_HZ, yard_line_to_x};
 use sim::world::{Situation, scrimmage_play};
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
         Some("plays") => plays(arg_u64(1, 20_000), arg_u64(2, 1)),
         Some("play") => print_play(arg_u64(1, 1), arg_u64(2, 0)),
         Some("trace") => trace(arg_u64(1, 1), arg_u64(2, 0)),
+        Some("field") => field(arg_u64(1, 1), arg_u64(2, 0), arg_u64(3, 3)),
         Some("bench") => bench(arg_u64(1, 1_000_000)),
         Some("determinism") => determinism(),
         Some("schedule") => print_schedule(arg_u64(1, 1)),
@@ -430,6 +433,157 @@ impl Contest {
     }
 }
 
+/// The line of scrimmage: pass rush, pressure, scrambles and how runs got
+/// their yards.
+#[derive(Default)]
+struct Trench {
+    dropbacks: u32,
+    /// Rushers who engaged a blocker, and how many beat him within 2.5 s.
+    rushers: u32,
+    rush_wins: u32,
+    /// Dropbacks where no rusher won within 2.5 s.
+    held_up: u32,
+    pressures: u32,
+    pressure_time: f32,
+    sacks: u32,
+    scrambles: u32,
+    scramble_yards: f32,
+    /// Pass-rush wins by move.
+    moves: std::collections::BTreeMap<&'static str, u32>,
+    sheds: u32,
+    /// Runs by concept, and yards before first contact per concept.
+    by_concept: Vec<(Line, f32, u32)>,
+    /// Runs by yards gained: lost, 0-2, 3-5, 6-9, 10-19, 20+.
+    bins: [u32; 6],
+    /// Run tackles by the tackler's position group: (tackles, yards).
+    tacklers: std::collections::BTreeMap<&'static str, (u32, f32)>,
+}
+
+impl Trench {
+    fn add(&mut self, play: &Play, r: &PlayResult) {
+        for e in &play.events {
+            match e.kind {
+                EventKind::BeatBlock { using, .. } => *self.moves.entry(using).or_default() += 1,
+                EventKind::Shed { .. } => self.sheds += 1,
+                _ => {}
+            }
+        }
+        match play.setup.offense.play {
+            OffensePlay::Pass { .. } => {
+                self.dropbacks += 1;
+                self.rushers += u32::from(r.pass_rushers);
+                self.rush_wins += u32::from(r.rush_wins);
+                self.held_up += u32::from(r.rush_wins == 0);
+                if let Some(t) = r.pressure {
+                    self.pressures += 1;
+                    self.pressure_time += t;
+                }
+                self.sacks += u32::from(r.outcome == Outcome::Sack);
+                if r.scramble {
+                    self.scrambles += 1;
+                    self.scramble_yards += r.yards;
+                }
+            }
+            OffensePlay::Run { concept, .. } => {
+                if self.by_concept.is_empty() {
+                    self.by_concept = RUN_CONCEPTS
+                        .iter()
+                        .map(|_| (Line::default(), 0.0, 0))
+                        .collect();
+                }
+                let row = &mut self.by_concept[concept];
+                row.0.add(r);
+                if let Some(x) = r.contact_x {
+                    row.1 += x;
+                    row.2 += 1;
+                }
+                let bin = match r.yards {
+                    y if y < 0.0 => 0,
+                    y if y < 3.0 => 1,
+                    y if y < 6.0 => 2,
+                    y if y < 10.0 => 3,
+                    y if y < 20.0 => 4,
+                    _ => 5,
+                };
+                self.bins[bin] += 1;
+                let tackler = play.events.iter().find_map(|e| match e.kind {
+                    EventKind::Tackle { tackler, .. } => Some(tackler),
+                    _ => None,
+                });
+                if let Some(t) = tackler {
+                    let row = self
+                        .tacklers
+                        .entry(play.players.position[usize::from(t)].label())
+                        .or_default();
+                    row.0 += 1;
+                    row.1 += r.yards;
+                }
+            }
+        }
+    }
+
+    fn report(&self) {
+        println!(
+            "pass rush: {:.1} rushers engaged per dropback, win rate {:.1}% per rusher \
+             (within 2.5 s); pass-block win rate {:.1}%",
+            Line::per(self.rushers as f32, self.dropbacks),
+            Line::pct(self.rush_wins, self.rushers),
+            Line::pct(self.held_up, self.dropbacks),
+        );
+        println!(
+            "  pressure {:.1}% of dropbacks (at {:.2} s avg), sacks {:.1}% ({:.0}% of pressures), \
+             scrambles {:.1}% ({:.1} yd avg)",
+            Line::pct(self.pressures, self.dropbacks),
+            Line::per(self.pressure_time, self.pressures),
+            Line::pct(self.sacks, self.dropbacks),
+            Line::pct(self.sacks, self.pressures),
+            Line::pct(self.scrambles, self.dropbacks),
+            Line::per(self.scramble_yards, self.scrambles),
+        );
+        let total: u32 = self.moves.values().sum();
+        let moves: Vec<String> = self
+            .moves
+            .iter()
+            .map(|(k, n)| format!("{k} {:.0}%", Line::pct(*n, total)))
+            .collect();
+        println!("  rush wins by move: {}", moves.join(", "));
+        let carries: u32 = self.bins.iter().sum();
+        let bins: Vec<String> = ["<0", "0-2", "3-5", "6-9", "10-19", "20+"]
+            .iter()
+            .zip(self.bins)
+            .map(|(k, n)| format!("{k} {:.0}%", Line::pct(n, carries)))
+            .collect();
+        println!(
+            "run: yards {}; run-defense sheds {:.2} per run",
+            bins.join(", "),
+            Line::per(self.sheds as f32, carries)
+        );
+        let tackles: u32 = self.tacklers.values().map(|t| t.0).sum();
+        let by: Vec<String> = self
+            .tacklers
+            .iter()
+            .map(|(k, (n, y))| {
+                format!(
+                    "{k} {:.0}% (at {:.1} yd)",
+                    Line::pct(*n, tackles),
+                    Line::per(*y, *n)
+                )
+            })
+            .collect();
+        println!("  run tackles by: {}", by.join(", "));
+        for (c, (line, contact, n)) in RUN_CONCEPTS.iter().zip(&self.by_concept) {
+            println!(
+                "  {:<13} {:>5} runs  {}  before contact {:>4.1}",
+                c.name,
+                line.carries,
+                line.rushing(),
+                Line::per(*contact, *n)
+            );
+        }
+        println!();
+    }
+}
+
 fn plays(n: u64, seed: u64) -> ExitCode {
     let mut team_rng = Pcg32::derive(seed, u64::MAX);
     let squads = [
@@ -441,6 +595,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
     let mut by_concept: Vec<Line> = PASS_CONCEPTS.iter().map(|_| Line::default()).collect();
     let mut outcomes = [0u32; 8];
     let mut contest = Contest::default();
+    let mut trench = Trench::default();
     let mut ticks = 0u64;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut event_counts: std::collections::BTreeMap<String, u32> = Default::default();
@@ -454,12 +609,13 @@ fn plays(n: u64, seed: u64) -> ExitCode {
             .wrapping_mul(0x0100_0000_01b3);
         all.add(&r);
         contest.add(&play, &r);
+        trench.add(&play, &r);
         let coverage = Coverage::ALL
             .iter()
             .position(|&c| c == play.setup.defense.coverage)
             .expect("known coverage");
         by_coverage[coverage].add(&r);
-        if let sim::playbook::OffensePlay::Pass { concept } = play.setup.offense.play {
+        if let OffensePlay::Pass { concept } = play.setup.offense.play {
             by_concept[concept].add(&r);
         }
         outcomes[r.outcome as usize] += 1;
@@ -513,6 +669,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         .map(|(name, c)| format!("{name} {:.2}", *c as f32 / n as f32))
         .collect();
     println!("events per play: {}\n", events.join(", "));
+    trench.report();
     contest.report();
 
     println!("by coverage:");
@@ -625,6 +782,52 @@ fn trace(seed: u64, index: u64) -> ExitCode {
     for e in &play.events {
         println!("  {:>5.2}s  {:?}", e.tick as f32 / TICK_HZ as f32, e.kind);
     }
+    ExitCode::SUCCESS
+}
+
+/// Every player's spot and job, every `every` decisions (0.1 s each).
+fn field(seed: u64, index: u64, every: u64) -> ExitCode {
+    let world = World::new(seed);
+    let mut play = scrimmage_play(seed, index, &Situation::new_drive(), &world.squads);
+    println!(
+        "{} {} vs {} {}; LOS {:.1}",
+        play.setup.offense.formation().name,
+        play.setup.offense.play_name(),
+        play.setup.defense.package.label(),
+        play.setup.defense.coverage.label(),
+        play.setup.los_x
+    );
+    let period = 3 * every.max(1) as u32;
+    let show = |play: &Play| {
+        println!(
+            "{:.1}s  ball ({:5.1},{:5.1}) held by {:?}",
+            play.tick as f32 / TICK_HZ as f32,
+            play.ball.pos.x,
+            play.ball.pos.y,
+            play.holder
+        );
+        for i in 0..22 {
+            let p = play.players.pos[i];
+            println!(
+                "  {i:>2} {:<4} ({:5.1},{:5.1}) {}",
+                play.roles[i].label(),
+                p.x,
+                p.y,
+                play.debug_job(i)
+            );
+        }
+    };
+    show(&play);
+    while !play.is_over() {
+        play.step();
+        if play.tick.is_multiple_of(period) {
+            show(&play);
+        }
+    }
+    for e in &play.events {
+        println!("  {:>5.2}s  {:?}", e.tick as f32 / TICK_HZ as f32, e.kind);
+    }
+    println!("{}", play.summary().unwrap_or_default());
     ExitCode::SUCCESS
 }
 
