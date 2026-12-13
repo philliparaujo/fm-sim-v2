@@ -40,9 +40,9 @@ impl ZoneKind {
     /// (landmark depth past the line of scrimmage, patrol radius).
     fn geometry(self) -> (f32, f32) {
         match self {
-            ZoneKind::DeepHalf => (15.0, 13.0),
-            ZoneKind::DeepThird => (14.0, 10.0),
-            ZoneKind::DeepQuarter => (12.0, 8.0),
+            ZoneKind::DeepHalf => (18.0, 13.0),
+            ZoneKind::DeepThird => (16.0, 10.0),
+            ZoneKind::DeepQuarter => (15.0, 8.0),
             ZoneKind::Flat => (4.0, 8.0),
             ZoneKind::CurlFlat => (7.0, 8.0),
             ZoneKind::Hook => (7.0, 7.0),

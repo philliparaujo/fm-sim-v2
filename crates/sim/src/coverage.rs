@@ -14,7 +14,9 @@
 //!   receiver in his area. Underneath, that's the nearest one within the
 //!   zone's radius. Deep, it's the deepest receiver in his lateral band who
 //!   is past `DEEP_ALERT`, however deep he goes, and the defender stays on
-//!   top of him. Every zone defender also drifts toward where the QB is
+//!   top of him, with more cushion the faster he is running. With no one
+//!   threatening him, a deep defender bails to his landmark at a backpedal
+//!   (`BAIL_STEP`), so he can still come up on a run. Every zone defender also drifts toward where the QB is
 //!   looking (`EYES_*`), so looking a defender off works.
 
 use crate::defense::Zone;
@@ -31,7 +33,7 @@ const CLOSE_RATE: f32 = 4.0;
 const TRAIL_NO_HELP: f32 = 0.9;
 const TRAIL_HELP: f32 = 0.3;
 /// Inside leverage, yards.
-const LEVERAGE: f32 = 0.7;
+const LEVERAGE: f32 = 1.0;
 /// A defender this close to his man at the snap presses him.
 const PRESS_RANGE: f32 = 2.5;
 /// Jam odds at equal force, and how much a force edge moves them.
@@ -51,8 +53,14 @@ const EYES_RANGE: f32 = 6.0;
 const ZONE_SQUEEZE: f32 = 0.75;
 /// Deep defenders pick up receivers this far past the line of scrimmage.
 const DEEP_ALERT: f32 = 6.0;
-/// Depth a deep defender keeps over his receiver.
+/// Depth a deep defender keeps over his receiver: a base cushion plus
+/// `OVER_THE_TOP_PER_SPEED` yards for each yard/s the receiver is running
+/// downfield. He never comes up past his landmark before the throw.
 const OVER_THE_TOP: f32 = 2.5;
+const OVER_THE_TOP_PER_SPEED: f32 = 0.2;
+/// A deep defender's goal stays this far (yards) ahead of him on his way
+/// back to his landmark, so he gets there at a backpedal (about 5 yards/s).
+const BAIL_STEP: f32 = 1.0;
 
 pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32) -> Goal {
     let lag = p.players.skills[d].mirror;
@@ -71,8 +79,16 @@ pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32) -> Goal {
     Goal::with_speed(spot, rv.length())
 }
 
-pub(crate) fn zone_goal(p: &Play, z: &Zone) -> Goal {
+pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
     let deep = z.kind.is_deep();
+    // A deep defender bails toward his landmark at a backpedal while he
+    // reads the play, rather than sprinting there at the snap.
+    let me = p.players.pos[d];
+    let landmark = if deep {
+        Vec2::new(z.spot.x.min(me.x.max(p.los_x()) + BAIL_STEP), z.spot.y)
+    } else {
+        z.spot
+    };
     let in_area = |r: usize| {
         let rp = p.players.pos[r];
         if deep {
@@ -92,15 +108,13 @@ pub(crate) fn zone_goal(p: &Play, z: &Zone) -> Goal {
             key(a).total_cmp(&key(b))
         });
     let (mut spot, speed) = match threat {
-        None => (z.spot, 0.0),
+        None => (landmark, 0.0),
         Some(r) => {
             let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
             if deep {
                 // Stay on top of the deepest receiver in the zone.
-                let spot = Vec2::new(
-                    (rp.x + OVER_THE_TOP).max(z.spot.x - 3.0),
-                    lerp(z.spot.y, rp.y, 0.65),
-                );
+                let cushion = OVER_THE_TOP + OVER_THE_TOP_PER_SPEED * rv.x.max(0.0);
+                let spot = Vec2::new((rp.x + cushion).max(landmark.x), lerp(z.spot.y, rp.y, 0.65));
                 (spot, rv.length())
             } else {
                 (z.spot.lerp(rp + rv * 0.3, ZONE_SQUEEZE), rv.length() * 0.9)

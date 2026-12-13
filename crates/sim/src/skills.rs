@@ -42,9 +42,9 @@ impl Skills {
         // (hands, reach, height, leap, reaction, mirror, route)
         let (hands, reach, height, leap, reaction, mirror, route) = match position {
             Qb => (0.75, 0.85, 2.62, 3.2, 0.35, 0.45, 0.3),
-            Rb => (0.86, 0.85, 2.52, 3.6, 0.3, 0.45, 0.45),
-            Wr => (0.92, 0.95, 2.66, 3.9, 0.25, 0.4, 0.6),
-            Te => (0.89, 0.95, 2.78, 3.4, 0.3, 0.45, 0.45),
+            Rb => (0.955, 0.85, 2.52, 3.6, 0.3, 0.45, 0.45),
+            Wr => (0.975, 0.95, 2.66, 3.9, 0.25, 0.4, 0.6),
+            Te => (0.965, 0.95, 2.78, 3.4, 0.3, 0.45, 0.45),
             Ol => (0.3, 0.9, 2.76, 2.6, 0.5, 0.6, 0.0),
             Dl => (0.4, 1.0, 2.8, 3.2, 0.35, 0.5, 0.0),
             Lb => (0.55, 0.92, 2.7, 3.5, 0.3, 0.32, 0.0),
@@ -52,14 +52,14 @@ impl Skills {
             S => (0.62, 0.92, 2.65, 3.8, 0.22, 0.28, 0.0),
         };
         let (arm, accuracy) = match position {
-            Qb => (26.5, 0.022),
+            Qb => (26.5, 0.03),
             _ => (19.0, 0.08),
         };
         let mut n = |sd: f32| rng.normal() * sd;
         Self {
             arm: arm + n(1.2),
             accuracy: (accuracy + n(0.004)).max(0.012),
-            hands: (hands + n(0.03)).clamp(0.1, 0.99),
+            hands: (hands + n(0.015)).clamp(0.1, 0.995),
             reach: reach + n(0.04),
             height: height + n(0.06),
             leap: leap + n(0.2),

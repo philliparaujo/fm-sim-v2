@@ -89,8 +89,8 @@ const DEFENDER_HANDS: f32 = 0.6;
 /// A defender playing a ball that comes over his shoulder.
 const FROM_BEHIND: f32 = 0.45;
 /// Balls arriving faster than this (yards/s) get harder to hold, per yard/s.
-const FAST_BALL: f32 = 22.0;
-const FAST_PENALTY: f32 = 0.03;
+const FAST_BALL: f32 = 25.0;
+const FAST_PENALTY: f32 = 0.02;
 
 /// A planned throw.
 #[derive(Clone, Copy, Debug)]
@@ -489,7 +489,7 @@ pub fn catch_odds(hands: f32, touch: &Touch, a: &Attempt) -> f32 {
         p *= LEAPING;
     }
     if a.ball_speed > FAST_BALL {
-        p *= (1.0 - (a.ball_speed - FAST_BALL) * FAST_PENALTY).max(0.6);
+        p *= (1.0 - (a.ball_speed - FAST_BALL) * FAST_PENALTY).max(0.8);
     }
     if a.rival {
         p *= if a.defender {

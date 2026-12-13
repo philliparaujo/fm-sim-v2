@@ -172,17 +172,11 @@ pub(crate) fn plan_for(p: &Play, r: usize) -> Option<ThrowPlan> {
     };
     let rp = p.players.pos[r];
     let ph = p.players.phys[r];
-    // His speed along the path, as he runs it now.
-    let heading = route
-        .points
-        .get(*next)
-        .map_or(Vec2::ZERO, |&g| (g - rp).normalized_or_zero());
-    let v0 = p.players.vel[r].dot(heading).max(0.0);
     let wait = start.saturating_sub(p.tick) as f32 * DT;
     let path = route.timeline(
         *next,
         rp,
-        v0,
+        p.players.vel[r],
         &ph,
         p.players.skills[r].route,
         wait,

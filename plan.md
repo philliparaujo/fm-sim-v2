@@ -383,20 +383,22 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 Phase 2 done (passing game).
 - **Skills.** Placeholder technique skills in real units (arm, accuracy, hands, reach, height, leap, reaction, mirror, route) sit beside the physical profile. Phase 6 derives both from ratings.
 - **The QB.** A timed progression with an openness bar that drops as the play ages or he is pressured, plus a hot read. He moves in the pocket away from his estimated time to be hit, with a blind side he perceives late. A 0.25 s throwing motion re-plans at release, and he throws away when nothing is open.
-- **The throw.** The trajectory solver picks the speed and loft that lead the receiver along his real speed profile through breaks, within the passer's arm, while scoring how well underneath and trailing defenders threaten the lane. Accuracy perturbs the release; each miss is labeled (high, behind, wide, and so on).
+- **The throw.** The trajectory solver picks the speed and loft that lead the receiver along his predicted path, within the passer's arm, while scoring how well underneath and trailing defenders threaten the lane. The prediction runs the receiver's route with the same goals and movement model the play uses, so it matches how he really rounds each break. Receivers follow each route leg as a line, so a rounded break comes back onto the route. Accuracy perturbs the release; each miss is labeled (high, behind, wide, and so on).
 - **The catch.** A per-tick 3D first-touch sweep over hand zones, at the ball's closest approach. Catch odds depend on fingertips, diving, leaping, ball speed, a rival's hands and the defender's angle. Outcomes include drops, fingertip and tipped balls (tips stay live), breakups, punch-outs, a securing window (big hits can knock the ball loose) and feet in bounds. Jumps are ballistic.
-- **Coverage.** Lagged man mirroring, press jams, zones with eyes, deep zones carrying vertical threats, and two new shells (Cover 2 Man, Cover 6).
+- **Coverage.** Lagged man mirroring with inside leverage, press jams, zones with eyes, and two new shells (Cover 2 Man, Cover 6). Deep zones have landmarks at 15–18 yd. Deep defenders bail there at a backpedal and carry vertical threats with a cushion that grows with the receiver's speed.
 - **Concepts.** In and Cross routes and four new concepts (12 in all).
-- **Harness.** It reports catch-contest shares, separation, placement and trajectory mix. The new `trace` command follows one play's target every 0.1 s.
+- **Harness.** It reports catch-contest shares, separation (overall and by coverage), placement and trajectory mix. It also reports results by throw depth (completion, the receiver's failure rate on balls he touched, distance from the aim) and by the target's route against man and zone. The new `trace` command follows one play's target every 0.1 s, with his route's waypoints.
 - **Metrics** (20,000 Uniform plays):
-  - 57.8% completions, 2.3% INT, aDOT 11.6, 2.1 s to throw.
-  - First touches on targets: catch 60%, breakup 11%, drop 7%, fingertips 6%, tipped 5%, untouched 7%, INT 2%.
-  - Separation at the catch is 4.2 yd (3.5 against Cover 1, 4.9 against Cover 3).
-  - About 200 µs per play, ~26 ms per 130-play game.
+  - 64.2% completions, 2.3% INT, aDOT 9.3, 2.1 s to throw.
+  - Completion by depth: 76% under 10 yd, 68% at 10–20, 39% at 20+.
+  - First touches on targets: catch 66%, breakup 13%, drop 3%, fingertips 5%, tipped 4%, untouched 6%, INT 2%.
+  - Separation at the catch is 3.8 yd (3.4 against Cover 1, 4.3 against Cover 3).
+  - About 280 µs per play, ~37 ms per 130-play game. Predicting receivers' paths is the main cost.
 - **Known gaps.**
-  - Y/A is 15.5 because YAC is 15 yd per catch. Phase 1 already had 10.8, from tackling that Phase 4 replaces. TDs are 15% of plays for the same reason.
+  - Y/A is 14.8 because YAC is 14 yd per catch. Phase 1 already had 10.8, from tackling that Phase 4 replaces. TDs are 14% of plays for the same reason.
+  - Runs gain 5.0 YPC with 21% going 10+. Deeper safeties leave more room behind the second level (Cover 3 is worst), which Phases 3–4 (run fits, tackling) must absorb.
   - Sacks are 1.1%, because pressure is Phase 3.
   - Players don't box out for position yet.
-  - Contested catches are rare (2–3% of catches).
+  - Contested catches are rare (3% of catches).
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

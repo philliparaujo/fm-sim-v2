@@ -7,7 +7,10 @@
 //!   QB can sample to lead him. The receiver brakes for each break to the
 //!   speed at which his body can make that turn within `BREAK_RADIUS`
 //!   ([`Route::break_speed`]), so a slant stem barely slows him and a
-//!   comeback nearly stops him.
+//!   comeback nearly stops him. He steers along each leg as a line
+//!   ([`Route::goal`], aiming `LOOK_AHEAD` down it), so a rounded break
+//!   comes back onto the route. [`Route::timeline`] predicts his path by
+//!   running exactly that with the real movement model.
 //! - A pass concept gives routes by receiver number (#1 = widest) on the
 //!   strong and weak sides, a route for the first back, a drop depth, when the
 //!   QB starts reading, and his progression. Each route has a designed time
@@ -24,14 +27,20 @@ use serde::Serialize;
 use crate::formation::{FORMATIONS, Formation};
 use crate::math::Vec2;
 use crate::personnel::{DefPackage, OffPersonnel};
+use crate::players::{Goal, Physical, next_velocity};
 use crate::rng::Pcg32;
-use crate::units::{FIELD_WIDTH, TOTAL_LENGTH};
+use crate::units::{DECISION_INTERVAL, DT, FIELD_WIDTH, TOTAL_LENGTH};
 
 /// Routes stay this far inside the sidelines and the end line.
 const ROUTE_MARGIN: f32 = 1.5;
 /// How tightly (yards) a receiver turns at a break; good route runners
 /// take it at speed (`route` skill widens the allowance by up to half).
 const BREAK_RADIUS: f32 = 1.2;
+/// How far down his route's current leg a receiver aims, yards.
+const LOOK_AHEAD: f32 = 2.0;
+/// He moves on to the next waypoint within this distance of one (or once
+/// he is past it).
+const WAYPOINT_REACHED: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum RouteKind {
@@ -203,60 +212,96 @@ impl Route {
         (cut * radius / turn.max(1e-3)).sqrt().min(top)
     }
 
-    /// Where a receiver at `pos`, heading for waypoint `next`, will be every
-    /// `step` seconds for `n` steps, running it as he really does: waiting
-    /// `wait` seconds to release, speeding up at his `accel` from `v0`, and
-    /// braking (at `cut`) to each break's speed, then stopping at the end.
+    /// The waypoint a receiver at `pos` should head for, given he was
+    /// heading for `next`: he moves on once he's close to it or past it.
+    pub fn advance(&self, mut next: usize, pos: Vec2) -> usize {
+        while next + 1 < self.points.len() {
+            let at = self.points[next];
+            let from = if next == 0 {
+                self.start
+            } else {
+                self.points[next - 1]
+            };
+            let passed = (pos - at).dot(at - from) > 0.0;
+            if pos.distance(at) >= WAYPOINT_REACHED && !passed {
+                break;
+            }
+            next += 1;
+        }
+        next
+    }
+
+    /// Movement goal for a receiver at `pos` running toward waypoint `next`.
+    /// He aims `LOOK_AHEAD` down the leg from the closest point on it, so
+    /// after rounding a break he steers back onto the line instead of
+    /// drifting toward a waypoint far away; braking still targets the
+    /// waypoint, arriving at its break speed.
+    pub fn goal(&self, next: usize, pos: Vec2, runner: &Physical, skill: f32) -> Goal {
+        let exit = self.break_speed(next, runner.speed, runner.cut, skill);
+        let to = self.points[next];
+        let from = if next == 0 {
+            self.start
+        } else {
+            self.points[next - 1]
+        };
+        let leg = to - from;
+        let len = leg.length();
+        if len < 1e-3 {
+            return Goal::with_speed(to, exit);
+        }
+        let dir = leg / len;
+        let along = (pos - from).dot(dir).clamp(0.0, len);
+        let left = len - along;
+        if left <= LOOK_AHEAD {
+            return Goal::with_speed(to, exit);
+        }
+        let aim = from + dir * (along + LOOK_AHEAD);
+        // Braking toward `aim` must still end at `exit` at the waypoint.
+        let gap = (left - pos.distance(aim)).max(0.0);
+        Goal::with_speed(aim, (exit * exit + 2.0 * runner.cut * gap).sqrt())
+    }
+
+    /// Where a receiver at `pos` moving at `vel`, heading for waypoint
+    /// `next`, will be every `step` seconds for `n` steps. It runs him with
+    /// the same goals, decision rate and movement model as the play does,
+    /// after waiting `wait` seconds to release, so the lead matches how he
+    /// really rounds each break (unless someone gets in his way).
     #[allow(clippy::too_many_arguments)]
     pub fn timeline(
         &self,
         next: usize,
         pos: Vec2,
-        v0: f32,
-        runner: &crate::players::Physical,
+        vel: Vec2,
+        runner: &Physical,
         skill: f32,
         wait: f32,
         step: f32,
         n: usize,
     ) -> Vec<Vec2> {
         let mut out = Vec::with_capacity(n);
-        let (mut at, mut k, mut v) = (pos, next, v0);
-        let mut clock = 0.0;
-        for _ in 0..n {
-            out.push(at);
-            clock += step;
-            if clock <= wait {
-                continue;
+        let (mut at, mut v, mut k) = (pos, vel, next);
+        let mut goal = None;
+        let per_step = (step / DT).round().max(1.0) as u32;
+        let mut tick = 0u32;
+        out.push(at);
+        while out.len() < n {
+            if tick as f32 * DT >= wait && !self.points.is_empty() {
+                if tick.is_multiple_of(DECISION_INTERVAL) || goal.is_none() {
+                    k = self.advance(k, at);
+                    goal = Some(self.goal(k, at, runner, skill));
+                }
+                v = next_velocity(runner, at, v, goal, 1.0, 1.0, DT);
+                at += v * DT;
+                // Settled at the end of the route: he stays there.
+                let end = self.points.len() - 1;
+                if k == end && v.length() < 0.05 && at.distance(self.points[end]) < 0.1 {
+                    out.resize(n, at);
+                    break;
+                }
             }
-            let Some(&goal) = self.points.get(k) else {
-                continue;
-            };
-            let d = at.distance(goal);
-            let exit = self.break_speed(k, runner.speed, runner.cut, skill);
-            let cap = (exit * exit + 2.0 * runner.cut * d)
-                .sqrt()
-                .min(runner.speed);
-            v = if v < cap {
-                (v + runner.accel * step).min(cap)
-            } else {
-                (v - runner.cut * step).max(cap)
-            };
-            let mut left = v * step;
-            while left > 0.0 && k < self.points.len() {
-                let seg = self.points[k] - at;
-                let len = seg.length();
-                if len > left {
-                    at += seg * (left / len);
-                    break;
-                }
-                at = self.points[k];
-                left -= len;
-                if k + 1 < self.points.len() {
-                    k += 1;
-                } else {
-                    v = 0.0;
-                    break;
-                }
+            tick += 1;
+            if tick.is_multiple_of(per_step) {
+                out.push(at);
             }
         }
         out
@@ -619,7 +664,7 @@ mod tests {
             mass: 200.0,
         };
         let r = Route::build(QuickOut, Vec2::new(29.0, 20.0), -1.0, 30.0);
-        let line = r.timeline(0, r.start, 0.0, &runner, 0.5, 0.0, 0.1, 30);
+        let line = r.timeline(0, r.start, Vec2::ZERO, &runner, 0.5, 0.0, 0.1, 30);
         // He gets to the break (5 yards past the line) and turns out.
         let at_break = line
             .iter()

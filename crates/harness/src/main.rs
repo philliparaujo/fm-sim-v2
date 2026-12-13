@@ -21,6 +21,7 @@ use std::time::Instant;
 use league::{LeagueConfig, schedule};
 use sim::World;
 use sim::events::{EventKind, Outcome, PlayKind, PlayResult};
+use sim::math::Vec3;
 use sim::personnel::Squad;
 use sim::play::{Play, PlaySetup};
 use sim::playbook::{Coverage, DefenseCall, OffenseCall, PASS_CONCEPTS};
@@ -187,6 +188,13 @@ struct Contest {
     by_target: std::collections::BTreeMap<&'static str, (u32, u32, f32, u32)>,
     /// By coverage: (separation sum, catches).
     by_coverage: std::collections::BTreeMap<&'static str, (f32, u32)>,
+    /// By the target's route, against man (true) or zone: (targets,
+    /// completions, separation sum, catches).
+    by_route: std::collections::BTreeMap<(&'static str, bool), (u32, u32, f32, u32)>,
+    /// By throw depth past the line (under 10, 10–20, 20+): targets,
+    /// completions, the receiver got a hand on it, he failed to hold it,
+    /// and summed distance from the aim spot where the ball passes it.
+    by_depth: [(u32, u32, u32, u32, f32); 3],
 }
 
 impl Contest {
@@ -209,11 +217,63 @@ impl Contest {
             placement,
             open,
             target,
+            x,
+            y,
+            z,
+            ox,
+            oy,
+            oz,
+            vx,
+            vy,
+            vz,
             ..
         } = play.events[at].kind
         else {
             unreachable!()
         };
+        let complete = r.is_completion();
+        let man = play.setup.defense.coverage.is_man();
+        let route = play
+            .diagram
+            .routes
+            .iter()
+            .find(|l| l.player == target)
+            .map_or("(none)", |l| l.kind);
+        let route_row = self.by_route.entry((route, man)).or_default();
+        route_row.0 += 1;
+        route_row.1 += u32::from(complete);
+        // How far from the aim spot the ball is when it passes it.
+        let (from, vel, aim) = (
+            Vec3::new(ox, oy, oz),
+            Vec3::new(vx, vy, vz),
+            Vec3::new(x, y, z),
+        );
+        let h = vel.xy();
+        let s = ((aim.xy() - from.xy()).dot(h) / h.length_sq().max(1e-6)).max(0.0);
+        let miss = (sim::passing::ball_at(from, vel, s) - aim).length();
+        let air = x - play.setup.los_x;
+        let depth = if air < 10.0 {
+            0
+        } else if air < 20.0 {
+            1
+        } else {
+            2
+        };
+        let by_depth = &mut self.by_depth[depth];
+        by_depth.0 += 1;
+        by_depth.1 += u32::from(complete);
+        by_depth.4 += miss;
+        let receiver_touch = play.events[at + 1..].iter().find_map(|e| match e.kind {
+            EventKind::Catch { player, .. } => Some(player == target),
+            EventKind::Drop { player }
+            | EventKind::Fingertips { player }
+            | EventKind::Tip { player } => (player == target).then_some(false),
+            _ => None,
+        });
+        if let Some(caught) = receiver_touch {
+            by_depth.2 += 1;
+            by_depth.3 += u32::from(!caught);
+        }
         let group = play.players.position[usize::from(target)].label();
         let row = self.by_target.entry(group).or_default();
         row.0 += 1;
@@ -268,6 +328,9 @@ impl Contest {
                         .or_default();
                     cov.0 += separation.min(10.0);
                     cov.1 += 1;
+                    let route_row = self.by_route.entry((route, man)).or_default();
+                    route_row.2 += separation.min(10.0);
+                    route_row.3 += 1;
                 }
                 EventKind::KnockedLoose { .. } => {
                     *self.first.entry("(then knocked loose)").or_default() += 1;
@@ -333,6 +396,32 @@ impl Contest {
             .map(|(k, (sep, n))| format!("{k} {:.1}", Line::per(*sep, *n)))
             .collect();
         println!("  separation by coverage: {}", by.join(", "));
+        for (k, label) in ["under 10", "10-20", "20+"].iter().enumerate() {
+            let (n, comp, touched, failed, miss) = self.by_depth[k];
+            println!(
+                "  thrown {label:<8} yd: {:>4.1}% of targets, comp {:>4.1}%, \
+                 receiver failed to hold {:>4.1}% of the balls he touched, \
+                 ball passes {:.2} yd from the aim",
+                pct(n),
+                Line::pct(comp, n),
+                Line::pct(failed, touched),
+                Line::per(miss, n)
+            );
+        }
+        println!("  by route (man | zone): targets, comp, separation at catch");
+        let routes: std::collections::BTreeSet<&str> =
+            self.by_route.keys().map(|&(r, _)| r).collect();
+        for r in routes {
+            let cell = |man: bool| {
+                let (n, c, sep, caught) = self.by_route.get(&(r, man)).copied().unwrap_or_default();
+                format!(
+                    "{n:>5} {:>4.0}% {:>4.1}",
+                    Line::pct(c, n),
+                    Line::per(sep, caught)
+                )
+            };
+            println!("    {r:<10} {}  |  {}", cell(true), cell(false));
+        }
         println!(
             "  press: {} jams, {:.0}% won by the defender\n",
             self.jams,
@@ -473,15 +562,30 @@ fn trace(seed: u64, index: u64) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let mut play = fresh();
+    let at = |p: sim::math::Vec2| format!("({:5.1},{:5.1})", p.x, p.y);
+    let route = play
+        .diagram
+        .routes
+        .iter()
+        .find(|l| usize::from(l.player) == focus)
+        .map_or("no route", |l| l.kind);
+    if let Some(l) = play
+        .diagram
+        .routes
+        .iter()
+        .find(|l| usize::from(l.player) == focus)
+    {
+        let points: Vec<String> = l.points.iter().map(|&p| at(p)).collect();
+        println!("route {}", points.join(" -> "));
+    }
     println!(
-        "{} {} vs {}; following {} ({})",
+        "{} {} vs {}; following {} ({}, {route})",
         play.setup.offense.formation().name,
         play.setup.offense.play_name(),
         play.setup.defense.coverage.label(),
         play.roles[focus].label(),
         focus
     );
-    let at = |p: sim::math::Vec2| format!("({:5.1},{:5.1})", p.x, p.y);
     while !play.is_over() {
         play.step();
         if play.tick % 3 != 0 {

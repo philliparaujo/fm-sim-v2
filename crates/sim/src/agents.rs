@@ -5,8 +5,10 @@
 //! read in `qb`, coverage technique in `coverage`, and the ball in the air
 //! in `passing`. What's here:
 //! - Receivers run their route paths, carrying through each break the speed
-//!   their body can turn at (more for better route runners). Anyone tracking a thrown ball goes to
-//!   where he can meet it on its arc (in stride if he can).
+//!   their body can turn at (more for better route runners), steering
+//!   along each leg as a line ([`crate::playbook::Route::goal`]). Anyone
+//!   tracking a thrown ball goes to where he can meet it on its arc (in
+//!   stride if he can).
 //! - Blockers stay between their man and the QB (pass) or drive their man
 //!   away from the run's aiming point (run), picking up free rushers.
 //! - Rushers attack the QB, working around a blocker toward their lane.
@@ -71,19 +73,7 @@ fn advance_routes(p: &mut Play) {
     for i in OFFENSE {
         let pos = p.players.pos[i];
         if let Job::Route { route, next, .. } = &mut p.job[i] {
-            while *next + 1 < route.points.len() {
-                let at = route.points[*next];
-                let from = if *next == 0 {
-                    route.start
-                } else {
-                    route.points[*next - 1]
-                };
-                let passed = (pos - at).dot(at - from) > 0.0;
-                if pos.distance(at) >= 0.5 && !passed {
-                    break;
-                }
-                *next += 1;
-            }
+            *next = route.advance(*next, pos);
         }
     }
 }
@@ -154,9 +144,7 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             if p.tick < *start {
                 return Some(Goal::arrive(route.start));
             }
-            let ph = p.players.phys[i];
-            let exit = route.break_speed(*next, ph.speed, ph.cut, p.players.skills[i].route);
-            Some(Goal::with_speed(route.points[*next], exit))
+            Some(route.goal(*next, me, &p.players.phys[i], p.players.skills[i].route))
         }
         Job::Block {
             kind,
@@ -170,7 +158,7 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
         }),
         Job::Rush { lane } => Some(rush_goal(p, i, *lane)),
         Job::Man { man, cushion } => Some(coverage::man_goal(p, i, *man, *cushion)),
-        Job::Zone(z) => Some(coverage::zone_goal(p, z)),
+        Job::Zone(z) => Some(coverage::zone_goal(p, i, z)),
         Job::PlayBall => Some(if p.phase == Phase::Air {
             play_ball_goal(p, i)
         } else {

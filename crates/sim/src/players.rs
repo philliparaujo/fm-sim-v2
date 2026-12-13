@@ -247,39 +247,59 @@ impl Players {
                 }
                 continue;
             }
-            let ph = self.phys[i];
-            let top = ph.speed * self.speed_scale[i];
-            let desired = match self.goal[i] {
-                Some(goal) => {
-                    let to_goal = goal.point - self.pos[i];
-                    let brake_cap = (goal.exit_speed * goal.exit_speed
-                        + 2.0 * ph.cut * to_goal.length())
-                    .sqrt();
-                    to_goal.normalized_or_zero() * top.min(brake_cap)
-                }
-                None => Vec2::ZERO,
-            };
-            let scale = self.accel_scale[i];
-            let mut dv = desired - self.vel[i];
-            let heading = self.vel[i].normalized_or_zero();
-            if heading == Vec2::ZERO {
-                dv = dv.clamp_length(ph.accel * scale * dt);
-            } else {
-                // Elliptical limit: `accel` (or `cut` when braking) along the
-                // heading, `cut` across it.
-                let along = dv.dot(heading);
-                let across = (dv - heading * along).length();
-                let a_along = if along > 0.0 { ph.accel } else { ph.cut } * scale;
-                let a_across = ph.cut * scale;
-                let need = ((along / a_along).powi(2) + (across / a_across).powi(2)).sqrt();
-                if need > dt {
-                    dv = dv * (dt / need);
-                }
-            }
-            self.vel[i] = (self.vel[i] + dv).clamp_length(ph.speed);
+            self.vel[i] = next_velocity(
+                &self.phys[i],
+                self.pos[i],
+                self.vel[i],
+                self.goal[i],
+                self.speed_scale[i],
+                self.accel_scale[i],
+                dt,
+            );
             self.pos[i] += self.vel[i] * dt;
         }
     }
+}
+
+/// A grounded player's velocity after `dt` seconds of moving toward `goal`
+/// (the movement model in the module header). Shared with anything that
+/// predicts where a player will run, so predictions match the real thing.
+pub fn next_velocity(
+    ph: &Physical,
+    pos: Vec2,
+    vel: Vec2,
+    goal: Option<Goal>,
+    speed_scale: f32,
+    accel_scale: f32,
+    dt: f32,
+) -> Vec2 {
+    let top = ph.speed * speed_scale;
+    let desired = match goal {
+        Some(goal) => {
+            let to_goal = goal.point - pos;
+            let brake_cap =
+                (goal.exit_speed * goal.exit_speed + 2.0 * ph.cut * to_goal.length()).sqrt();
+            to_goal.normalized_or_zero() * top.min(brake_cap)
+        }
+        None => Vec2::ZERO,
+    };
+    let mut dv = desired - vel;
+    let heading = vel.normalized_or_zero();
+    if heading == Vec2::ZERO {
+        dv = dv.clamp_length(ph.accel * accel_scale * dt);
+    } else {
+        // Elliptical limit: `accel` (or `cut` when braking) along the
+        // heading, `cut` across it.
+        let along = dv.dot(heading);
+        let across = (dv - heading * along).length();
+        let a_along = if along > 0.0 { ph.accel } else { ph.cut } * accel_scale;
+        let a_across = ph.cut * accel_scale;
+        let need = ((along / a_along).powi(2) + (across / a_across).powi(2)).sqrt();
+        if need > dt {
+            dv = dv * (dt / need);
+        }
+    }
+    (vel + dv).clamp_length(ph.speed)
 }
 
 #[cfg(test)]
