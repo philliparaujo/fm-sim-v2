@@ -10,9 +10,16 @@
 //!
 //! World units are yards and seconds. Pixels only exist in the renderer.
 
+mod agents;
 pub mod ball;
-pub mod drill;
+mod collide;
+pub mod defense;
+pub mod events;
+pub mod formation;
 pub mod math;
+pub mod personnel;
+pub mod play;
+pub mod playbook;
 pub mod players;
 pub mod rng;
 pub mod units;

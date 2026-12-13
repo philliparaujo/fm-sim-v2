@@ -3,36 +3,52 @@
 // The camera is renderer-only state: it reads interpolated snapshots and never
 // feeds anything back into the sim. Sim coordinates (x, y, z = height) map to
 // Three.js as (x, z, y): Three is y-up, and the turf is the XZ plane.
+//
+// Layers: field, the line of scrimmage and line to gain (always on), debug
+// overlays drawn from the play's diagram (routes, zones, man matchups, run
+// path, throw target; toggleable), then tokens and the ball.
 
 import * as THREE from "three";
-import type { SimMeta } from "../lib/sim";
+import { H, type PlayInfo, type PlayLog, type SimMeta, type Vec2 } from "../lib/sim";
 import { paintField } from "./fieldTexture";
 
 export type CameraMode = "all22" | "broadcast";
 
 const OFFENSE_COLOR = "#2f7de1";
 const DEFENSE_COLOR = "#e04a3c";
+const ROUTE_COLOR = "#cfe3ff";
+const ZONE_COLOR = "#ff9a8a";
+const RUN_COLOR = "#ffd23f";
+const LOS_COLOR = "#4aa3ff";
+const FIRST_DOWN_COLOR = "#f2d14b";
 const TOKEN_RADIUS = 0.55;
 const TOKEN_HEIGHT = 0.45;
 /** The real ball is ~0.3 yd long; drawn larger so it reads from the All-22 view. */
 const BALL_SCALE = 2.2;
+/** Heights (yards) that keep flat overlays stacked above the turf without z-fighting. */
+const LAYER = { lines: 0.02, zones: 0.03, routes: 0.04, rings: 0.05 };
 
 export class FieldScene {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly all22: THREE.OrthographicCamera;
   private readonly broadcast: THREE.PerspectiveCamera;
-  private readonly tokens: THREE.Group[] = [];
+  private readonly tokens: Token[] = [];
   private readonly ball: THREE.Mesh;
   private readonly shadow: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
+  private readonly losLine: THREE.Mesh;
+  private readonly firstDownLine: THREE.Mesh;
+  private readonly overlay = new THREE.Group();
+  private readonly manLines: THREE.LineSegments;
+  private readonly throwMarker: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   private readonly lookAt = new THREE.Vector3();
+  private man: [number, number][] = [];
   private mode: CameraMode = "all22";
   private aspect = 1;
 
   constructor(
     canvas: HTMLCanvasElement,
     private readonly meta: SimMeta,
-    slots: Uint8Array,
   ) {
     const { field } = meta;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -65,19 +81,30 @@ export class FieldScene {
     turf.position.set(field.length / 2, 0, field.width / 2);
     this.scene.add(turf);
 
+    this.losLine = fieldLine(field.width, LOS_COLOR);
+    this.firstDownLine = fieldLine(field.width, FIRST_DOWN_COLOR);
+    this.scene.add(this.losLine, this.firstDownLine);
+
+    this.scene.add(this.overlay);
+    this.manLines = new THREE.LineSegments(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: ZONE_COLOR, transparent: true, opacity: 0.7 }),
+    );
+    this.scene.add(this.manLines);
+    this.throwMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.5, 0.75, 24),
+      new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.85 }),
+    );
+    this.throwMarker.rotation.x = -Math.PI / 2;
+    this.throwMarker.visible = false;
+    this.scene.add(this.throwMarker);
+
     const tokenGeometry = new THREE.CylinderGeometry(TOKEN_RADIUS, TOKEN_RADIUS, TOKEN_HEIGHT, 28);
     tokenGeometry.translate(0, TOKEN_HEIGHT / 2, 0);
-    const materials = {
-      offense: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
-      defense: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
-    };
-    for (const slot of slots) {
-      const group = new THREE.Group();
-      const offense = meta.slotIsOffense(slot);
-      group.add(new THREE.Mesh(tokenGeometry, offense ? materials.offense : materials.defense));
-      group.add(labelSprite(meta.slotLabel(slot)));
-      this.scene.add(group);
-      this.tokens.push(group);
+    const ringGeometry = new THREE.RingGeometry(TOKEN_RADIUS + 0.12, TOKEN_RADIUS + 0.32, 28);
+    for (let i = 0; i < 22; i++) {
+      this.tokens.push(new Token(i < 11, tokenGeometry, ringGeometry));
+      this.scene.add(this.tokens[i].group);
     }
 
     this.ball = new THREE.Mesh(
@@ -107,6 +134,55 @@ export class FieldScene {
     this.mode = mode;
   }
 
+  setOverlays(on: boolean) {
+    this.overlay.visible = on;
+    this.manLines.visible = on;
+    this.throwMarker.material.opacity = on ? 0.85 : 0;
+  }
+
+  /** A new play: relabel tokens, move the lines, redraw the play's diagram. */
+  setPlay(info: PlayInfo) {
+    info.players.forEach((p, i) => this.tokens[i]?.setLabel(p.label));
+    this.losLine.position.x = info.los_x;
+    this.firstDownLine.position.x = info.first_down_x;
+    this.firstDownLine.visible = info.first_down_x < this.meta.field.length - this.meta.field.endzone;
+    this.throwMarker.visible = false;
+
+    clearGroup(this.overlay);
+    const d = info.diagram;
+    const routeMaterial = new THREE.MeshBasicMaterial({ color: ROUTE_COLOR, transparent: true, opacity: 0.55 });
+    for (const r of d.routes) {
+      this.overlay.add(ribbon(r.points, 0.22, routeMaterial, LAYER.routes));
+      this.overlay.add(dot(r.points[r.points.length - 1], 0.35, routeMaterial, LAYER.routes));
+    }
+    const zoneMaterial = new THREE.MeshBasicMaterial({ color: ZONE_COLOR, transparent: true, opacity: 0.35 });
+    for (const z of d.zones) {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(z.radius - 0.2, z.radius, 48), zoneMaterial);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(z.spot.x, LAYER.zones, z.spot.y);
+      this.overlay.add(ring, dot(z.spot, 0.4, zoneMaterial, LAYER.zones));
+    }
+    if (d.run) {
+      const runMaterial = new THREE.MeshBasicMaterial({ color: RUN_COLOR, transparent: true, opacity: 0.6 });
+      this.overlay.add(ribbon([d.run.mesh, d.run.aim], 0.3, runMaterial, LAYER.routes));
+      this.overlay.add(dot(d.run.aim, 0.45, runMaterial, LAYER.routes));
+    }
+    this.man = d.man;
+    this.manLines.geometry.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array(this.man.length * 6), 3),
+    );
+  }
+
+  /** Events so far on the current play (marks where a pass is thrown). */
+  setLog(log: PlayLog) {
+    const thrown = [...log.events].reverse().find((e) => e.type === "Throw");
+    if (thrown) {
+      this.throwMarker.position.set(Number(thrown.x), LAYER.rings, Number(thrown.y));
+      this.throwMarker.visible = true;
+    }
+  }
+
   resize(width: number, height: number) {
     this.renderer.setSize(width, height, false);
     this.aspect = width / Math.max(height, 1);
@@ -133,18 +209,32 @@ export class FieldScene {
    */
   update(prev: Float32Array, curr: Float32Array, alpha: number, frameSeconds: number) {
     const { header, stride } = this.meta.layout;
+    const { flags } = this.meta;
+    // Players are re-spotted between plays: don't slide them across the field.
+    if (prev[H.playIndex] !== curr[H.playIndex]) alpha = 1;
     const lerp = (i: number) => prev[i] + (curr[i] - prev[i]) * alpha;
 
-    const count = Math.min(curr[4], this.tokens.length);
+    const count = Math.min(curr[H.players], this.tokens.length);
     for (let p = 0; p < count; p++) {
       const o = header + p * stride;
-      this.tokens[p].position.set(lerp(o), 0, lerp(o + 1));
+      this.tokens[p].place(lerp(o), lerp(o + 1), curr[o + 4], flags);
     }
 
-    const [bx, by, bz] = [lerp(0), lerp(1), lerp(2)];
+    const pos = this.manLines.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
+    if (pos && this.manLines.visible) {
+      this.man.forEach(([d, r], k) => {
+        const a = this.tokens[d].group.position;
+        const b = this.tokens[r].group.position;
+        pos.setXYZ(k * 2, a.x, LAYER.rings, a.z);
+        pos.setXYZ(k * 2 + 1, b.x, LAYER.rings, b.z);
+      });
+      pos.needsUpdate = true;
+    }
+
+    const [bx, by, bz] = [lerp(H.ballX), lerp(H.ballY), lerp(H.ballZ)];
     this.ball.position.set(bx, bz, by);
-    const vx = curr[0] - prev[0];
-    const vy = curr[1] - prev[1];
+    const vx = curr[H.ballX] - prev[H.ballX];
+    const vy = curr[H.ballY] - prev[H.ballY];
     if (vx * vx + vy * vy > 1e-6) this.ball.rotation.y = -Math.atan2(vy, vx);
     this.shadow.position.set(bx, 0.03, by);
     this.shadow.scale.setScalar(1 + bz * 0.12);
@@ -158,6 +248,7 @@ export class FieldScene {
   }
 
   dispose() {
+    clearGroup(this.overlay);
     this.renderer.dispose();
   }
 
@@ -174,9 +265,107 @@ export class FieldScene {
   }
 }
 
+const RING_COLORS = { carrier: "#ffd23f", engaged: "#ffffff", stunned: "#7d8a80" };
+
+/** One player: a colored disc, a role label, and a ring showing his state. */
+class Token {
+  readonly group = new THREE.Group();
+  private readonly label: THREE.Sprite;
+  private readonly ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+
+  constructor(offense: boolean, body: THREE.BufferGeometry, ring: THREE.RingGeometry) {
+    this.group.add(new THREE.Mesh(body, offense ? TEAM.offense : TEAM.defense));
+    this.label = new THREE.Sprite(labelMaterial("?"));
+    this.label.scale.set(1.6, 0.8, 1);
+    this.label.position.y = TOKEN_HEIGHT + 0.6;
+    this.label.renderOrder = 10;
+    this.group.add(this.label);
+    this.ring = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9 }));
+    this.ring.rotation.x = -Math.PI / 2;
+    this.ring.position.y = LAYER.rings;
+    this.ring.visible = false;
+    this.group.add(this.ring);
+  }
+
+  setLabel(text: string) {
+    this.label.material = labelMaterial(text);
+  }
+
+  place(x: number, y: number, flagBits: number, flags: SimMeta["flags"]) {
+    this.group.position.set(x, 0, y);
+    const state =
+      flagBits & flags.carrier
+        ? "carrier"
+        : flagBits & flags.engaged
+          ? "engaged"
+          : flagBits & flags.stunned
+            ? "stunned"
+            : null;
+    this.ring.visible = state !== null;
+    if (state) this.ring.material.color.set(RING_COLORS[state]);
+  }
+}
+
+const TEAM = {
+  offense: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
+  defense: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
+};
+
+/** A thin line across the field at x = 0 (move it with `position.x`). */
+function fieldLine(width: number, color: string): THREE.Mesh {
+  const line = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.25, width),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 }),
+  );
+  line.rotation.x = -Math.PI / 2;
+  line.position.set(0, LAYER.lines, width / 2);
+  return line;
+}
+
+/** A flat strip of constant width along a polyline on the turf. */
+function ribbon(points: Vec2[], width: number, material: THREE.Material, height: number): THREE.Mesh {
+  const half = width / 2;
+  const vertices: number[] = [];
+  const index: number[] = [];
+  points.forEach((p, k) => {
+    const a = points[Math.max(k - 1, 0)];
+    const b = points[Math.min(k + 1, points.length - 1)];
+    let nx = -(b.y - a.y);
+    let ny = b.x - a.x;
+    const len = Math.hypot(nx, ny) || 1;
+    nx = (nx / len) * half;
+    ny = (ny / len) * half;
+    vertices.push(p.x + nx, height, p.y + ny, p.x - nx, height, p.y - ny);
+    if (k > 0) {
+      const i = k * 2;
+      index.push(i - 2, i - 1, i, i - 1, i + 1, i);
+    }
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setIndex(index);
+  const mesh = new THREE.Mesh(geometry, material);
+  material.side = THREE.DoubleSide;
+  return mesh;
+}
+
+function dot(at: Vec2, radius: number, material: THREE.Material, height: number): THREE.Mesh {
+  const mesh = new THREE.Mesh(new THREE.CircleGeometry(radius, 16), material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(at.x, height, at.y);
+  return mesh;
+}
+
+function clearGroup(group: THREE.Group) {
+  for (const child of [...group.children]) {
+    group.remove(child);
+    if (child instanceof THREE.Mesh) child.geometry.dispose();
+  }
+}
+
 const labelCache = new Map<string, THREE.SpriteMaterial>();
 
-function labelSprite(text: string): THREE.Sprite {
+function labelMaterial(text: string): THREE.SpriteMaterial {
   let material = labelCache.get(text);
   if (!material) {
     const canvas = document.createElement("canvas");
@@ -198,9 +387,5 @@ function labelSprite(text: string): THREE.Sprite {
     material = new THREE.SpriteMaterial({ map: texture, depthTest: false });
     labelCache.set(text, material);
   }
-  const sprite = new THREE.Sprite(material);
-  sprite.scale.set(1.6, 0.8, 1);
-  sprite.position.y = TOKEN_HEIGHT + 0.6;
-  sprite.renderOrder = 10;
-  return sprite;
+  return material;
 }

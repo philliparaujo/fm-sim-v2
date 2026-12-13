@@ -1,0 +1,431 @@
+//! Defensive alignment and assignments, worked out at the snap from the
+//! offense's actual alignment (plan §5.2): corners go to the widest receivers,
+//! the nickel and dime to the slots, the front sets to the strength, and man
+//! matchups are paired by where players stand, not by their labels.
+//!
+//! Each defender gets one [`Assignment`]: rush, a man, or a zone. A zone is a
+//! landmark plus the radius he patrols. The coverage shell decides who plays
+//! deep; underneath zones go to the remaining defenders left to right.
+
+use serde::Serialize;
+
+use crate::formation::OffenseRead;
+use crate::math::{Vec2, lerp, side_sign};
+use crate::personnel::{DefPackage, Role};
+use crate::playbook::{Coverage, DefenseCall};
+use crate::rng::Pcg32;
+use crate::units::{FIELD_WIDTH, TOTAL_LENGTH};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ZoneKind {
+    DeepHalf,
+    DeepThird,
+    DeepQuarter,
+    Flat,
+    CurlFlat,
+    Hook,
+    Middle,
+}
+
+impl ZoneKind {
+    pub fn is_deep(self) -> bool {
+        matches!(
+            self,
+            ZoneKind::DeepHalf | ZoneKind::DeepThird | ZoneKind::DeepQuarter
+        )
+    }
+
+    /// (landmark depth past the line of scrimmage, patrol radius).
+    fn geometry(self) -> (f32, f32) {
+        match self {
+            ZoneKind::DeepHalf => (15.0, 13.0),
+            ZoneKind::DeepThird => (14.0, 10.0),
+            ZoneKind::DeepQuarter => (12.0, 8.0),
+            ZoneKind::Flat => (4.0, 7.0),
+            ZoneKind::CurlFlat => (7.0, 7.0),
+            ZoneKind::Hook => (7.0, 6.0),
+            ZoneKind::Middle => (9.0, 7.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Zone {
+    pub kind: ZoneKind,
+    pub spot: Vec2,
+    pub radius: f32,
+}
+
+impl Zone {
+    fn new(kind: ZoneKind, y: f32, los_x: f32) -> Self {
+        let (depth, radius) = kind.geometry();
+        Self {
+            kind,
+            spot: Vec2::new(
+                (los_x + depth).min(TOTAL_LENGTH - 1.0),
+                y.clamp(2.0, FIELD_WIDTH - 2.0),
+            ),
+            radius,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Assignment {
+    Rush,
+    /// Cover this offensive player (an index into the offense, `0..11`).
+    Man(usize),
+    Zone(Zone),
+}
+
+#[derive(Clone, Debug)]
+pub struct DefenseAlignment {
+    pub roles: [Role; 11],
+    pub spots: [Vec2; 11],
+    pub jobs: [Assignment; 11],
+}
+
+/// Lines the defense up against the offense and hands out assignments.
+pub fn align(
+    call: &DefenseCall,
+    off_roles: &[Role; 11],
+    off_spots: &[Vec2; 11],
+    los_x: f32,
+    ball_y: f32,
+    rng: &mut Pcg32,
+) -> DefenseAlignment {
+    let read = OffenseRead::new(off_roles, off_spots, los_x, ball_y);
+    let roles = call.package.roles();
+    let coverage = call.coverage;
+    let s = read.strong;
+    let press = coverage.is_man() && rng.chance(0.5);
+    let at = |depth: f32, y: f32| Vec2::new(los_x + depth, y);
+
+    // Slot defenders take the inside receivers: strong #2, weak #2, strong #3, weak #3.
+    let strong = read.strong_index();
+    let slot_targets: Vec<usize> = [(strong, 1), (1 - strong, 1), (strong, 2), (1 - strong, 2)]
+        .into_iter()
+        .filter_map(|(side, n)| read.sides[side].get(n).copied())
+        .collect();
+    let mut slots = slot_targets.iter();
+
+    let mut spots = [Vec2::ZERO; 11];
+    for (k, &role) in roles.iter().enumerate() {
+        let jitter = rng.range(-0.3, 0.3);
+        spots[k] = match role {
+            Role::DeL => at(1.0, read.line_ends[0] - 1.3),
+            Role::DeR => at(1.0, read.line_ends[1] + 1.3),
+            Role::DtL => at(1.0, ball_y - if s > 0.0 { 0.6 } else { 2.0 }),
+            Role::DtR => at(1.0, ball_y + if s > 0.0 { 2.0 } else { 0.6 }),
+            Role::Slb => at(4.5, ball_y + s * 4.0 + jitter),
+            Role::Mlb => {
+                let shade = if call.package == DefPackage::Nickel {
+                    1.8
+                } else {
+                    0.5
+                };
+                at(4.5, ball_y + s * shade + jitter)
+            }
+            Role::Wlb => {
+                let shade = if call.package == DefPackage::Nickel {
+                    2.2
+                } else {
+                    3.5
+                };
+                at(4.5, ball_y - s * shade + jitter)
+            }
+            Role::Cb1 | Role::Cb2 => {
+                let side = usize::from(role == Role::Cb2);
+                let rec = read.sides[side].first().map_or_else(
+                    || Vec2::new(los_x, if side == 0 { 12.0 } else { FIELD_WIDTH - 12.0 }),
+                    |&r| off_spots[r],
+                );
+                corner_spot(rec, ball_y, los_x, coverage, press)
+            }
+            Role::Nb | Role::Db => match slots.next() {
+                Some(&r) => {
+                    let rec = off_spots[r];
+                    let inside = side_sign(ball_y - rec.y);
+                    at(if press { 1.5 } else { 5.0 }, rec.y + inside * 1.0)
+                }
+                None => at(5.0, ball_y + s * 6.0),
+            },
+            Role::Fs | Role::Ss => safety_spot(role, coverage, s, los_x, ball_y),
+            _ => unreachable!("offensive role in a defensive package"),
+        };
+    }
+
+    let jobs = if coverage.is_man() {
+        man_jobs(
+            coverage, &roles, &mut spots, off_roles, off_spots, &read, los_x, ball_y, press,
+        )
+    } else {
+        zone_jobs(coverage, &roles, &spots, los_x, ball_y)
+    };
+    DefenseAlignment { roles, spots, jobs }
+}
+
+fn corner_spot(rec: Vec2, ball_y: f32, los_x: f32, coverage: Coverage, press: bool) -> Vec2 {
+    let inside = side_sign(ball_y - rec.y);
+    let (depth, leverage) = match coverage {
+        Coverage::Cover0 | Coverage::Cover1 => (if press { 1.0 } else { 5.5 }, 0.8),
+        Coverage::Cover2 => (5.0, -1.2),
+        Coverage::Cover3 => (7.0, -0.8),
+        Coverage::Cover4 => (7.0, 0.5),
+    };
+    Vec2::new(los_x + depth, rec.y + inside * leverage)
+}
+
+fn safety_spot(role: Role, coverage: Coverage, s: f32, los_x: f32, ball_y: f32) -> Vec2 {
+    let at = |depth: f32, y: f32| Vec2::new((los_x + depth).min(TOTAL_LENGTH - 1.0), y);
+    let strong_side = role == Role::Ss;
+    match coverage {
+        Coverage::Cover2 | Coverage::Cover4 => {
+            // Two high: the strong safety takes the strong half.
+            let side = if strong_side { s } else { -s };
+            let landmark = if side > 0.0 {
+                FIELD_WIDTH * 0.78
+            } else {
+                FIELD_WIDTH * 0.22
+            };
+            at(12.0, lerp(ball_y, landmark, 0.65))
+        }
+        Coverage::Cover1 | Coverage::Cover3 if !strong_side => {
+            at(13.0, lerp(ball_y, FIELD_WIDTH / 2.0, 0.5))
+        }
+        Coverage::Cover0 if !strong_side => at(7.0, ball_y - s * 5.0),
+        _ => at(7.0, ball_y + s * 6.5),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn man_jobs(
+    coverage: Coverage,
+    roles: &[Role; 11],
+    spots: &mut [Vec2; 11],
+    off_roles: &[Role; 11],
+    off_spots: &[Vec2; 11],
+    read: &OffenseRead,
+    los_x: f32,
+    ball_y: f32,
+    press: bool,
+) -> [Assignment; 11] {
+    let mut jobs = [Assignment::Rush; 11];
+    let mut pool: Vec<usize> = (0..11).filter(|&k| !roles[k].is_d_line()).collect();
+    if coverage == Coverage::Cover1 {
+        let fs = roles
+            .iter()
+            .position(|&r| r == Role::Fs)
+            .expect("every package has a FS");
+        jobs[fs] = Assignment::Zone(Zone {
+            radius: 18.0,
+            ..Zone::new(ZoneKind::DeepThird, FIELD_WIDTH / 2.0, los_x)
+        });
+        pool.retain(|&k| k != fs);
+    }
+
+    // Widest receivers first, backs last.
+    let mut receivers: Vec<usize> = read.sides.iter().flatten().copied().collect();
+    receivers.sort_by(|&a, &b| {
+        (off_spots[b].y - ball_y)
+            .abs()
+            .total_cmp(&(off_spots[a].y - ball_y).abs())
+    });
+    receivers.extend(&read.backs);
+
+    for &r in &receivers {
+        let wide = matches!(off_roles[r], Role::X | Role::Z | Role::H | Role::A);
+        let cost = |k: usize| {
+            let penalty = match roles[k].position() {
+                crate::players::Position::Lb if wide => 15.0,
+                crate::players::Position::S if wide => 5.0,
+                crate::players::Position::Cb if off_roles[r].is_back() => 6.0,
+                _ => 0.0,
+            };
+            spots[k].distance(off_spots[r]) + penalty
+        };
+        let Some((at, &k)) = pool
+            .iter()
+            .enumerate()
+            .min_by(|a, b| cost(*a.1).total_cmp(&cost(*b.1)))
+        else {
+            break;
+        };
+        pool.remove(at);
+        jobs[k] = Assignment::Man(r);
+        // Defensive backs walk out over their man; linebackers keep their spot.
+        let rec = off_spots[r];
+        let inside = side_sign(ball_y - rec.y);
+        match roles[k] {
+            Role::Cb1 | Role::Cb2 | Role::Nb | Role::Db => {
+                let depth = if press { 1.0 } else { 5.0 };
+                spots[k] = Vec2::new(los_x + depth, rec.y + inside * 0.8);
+            }
+            Role::Fs | Role::Ss if !off_roles[r].is_back() => {
+                spots[k] = Vec2::new(los_x + 5.0, rec.y + inside * 1.0);
+            }
+            _ => {}
+        }
+    }
+
+    // Leftovers: Cover 1 keeps one as a robber in the middle; the rest blitz.
+    if coverage == Coverage::Cover1
+        && let Some(&k) = pool.first()
+    {
+        jobs[k] = Assignment::Zone(Zone::new(ZoneKind::Middle, ball_y, los_x));
+    }
+    jobs
+}
+
+fn zone_jobs(
+    coverage: Coverage,
+    roles: &[Role; 11],
+    spots: &[Vec2; 11],
+    los_x: f32,
+    ball_y: f32,
+) -> [Assignment; 11] {
+    use ZoneKind::*;
+    let w = FIELD_WIDTH;
+    let mut jobs = [Assignment::Rush; 11];
+    let find = |role: Role| {
+        roles
+            .iter()
+            .position(|&r| r == role)
+            .expect("role in package")
+    };
+    let (cb1, cb2, fs, ss) = (
+        find(Role::Cb1),
+        find(Role::Cb2),
+        find(Role::Fs),
+        find(Role::Ss),
+    );
+    // Safeties ordered left to right.
+    let (s_left, s_right) = if spots[fs].y <= spots[ss].y {
+        (fs, ss)
+    } else {
+        (ss, fs)
+    };
+    let zone = |kind: ZoneKind, y: f32| Assignment::Zone(Zone::new(kind, y, los_x));
+
+    let mut deep = Vec::new();
+    let under: &[(ZoneKind, f32)] = match coverage {
+        Coverage::Cover2 => {
+            deep.extend([
+                (cb1, zone(Flat, 8.0)),
+                (cb2, zone(Flat, w - 8.0)),
+                (s_left, zone(DeepHalf, w * 0.25)),
+                (s_right, zone(DeepHalf, w * 0.75)),
+            ]);
+            &[(Hook, ball_y - 5.0), (Middle, ball_y), (Hook, ball_y + 5.0)]
+        }
+        Coverage::Cover3 => {
+            deep.extend([
+                (cb1, zone(DeepThird, w / 6.0)),
+                (cb2, zone(DeepThird, w * 5.0 / 6.0)),
+                (fs, zone(DeepThird, w / 2.0)),
+            ]);
+            &[
+                (CurlFlat, ball_y / 2.0),
+                (Hook, ball_y - 5.0),
+                (Hook, ball_y + 5.0),
+                (CurlFlat, (ball_y + w) / 2.0),
+            ]
+        }
+        _ => {
+            deep.extend([
+                (cb1, zone(DeepQuarter, w / 8.0)),
+                (s_left, zone(DeepQuarter, w * 3.0 / 8.0)),
+                (s_right, zone(DeepQuarter, w * 5.0 / 8.0)),
+                (cb2, zone(DeepQuarter, w * 7.0 / 8.0)),
+            ]);
+            &[(Flat, 8.0), (Middle, ball_y), (Flat, w - 8.0)]
+        }
+    };
+    for &(k, job) in &deep {
+        jobs[k] = job;
+    }
+    let mut rest: Vec<usize> = (0..11)
+        .filter(|&k| !roles[k].is_d_line() && !deep.iter().any(|&(d, _)| d == k))
+        .collect();
+    rest.sort_by(|&a, &b| spots[a].y.total_cmp(&spots[b].y));
+    for (&k, &(kind, y)) in rest.iter().zip(under) {
+        jobs[k] = zone(kind, y);
+    }
+    jobs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formation::FORMATIONS;
+    use crate::personnel::DefPackage;
+    use crate::units::{HASH_INSET, yard_line_to_x};
+
+    fn every_alignment(mut check: impl FnMut(&DefenseAlignment, &[Role; 11], f32)) {
+        let los = yard_line_to_x(35.0);
+        let mut rng = Pcg32::new(3, 3);
+        for f in FORMATIONS {
+            for ball_y in [HASH_INSET, FIELD_WIDTH - HASH_INSET] {
+                for package in DefPackage::ALL {
+                    for coverage in Coverage::ALL {
+                        let call = DefenseCall { package, coverage };
+                        let roles = f.roles();
+                        let d = align(&call, &roles, &f.align(los, ball_y), los, ball_y, &mut rng);
+                        check(&d, &roles, los);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn defense_lines_up_onside_and_in_bounds() {
+        every_alignment(|d, _, los| {
+            for p in &d.spots {
+                assert!(p.x > los, "offside: {p:?}");
+                assert!((0.0..=FIELD_WIDTH).contains(&p.y), "out of bounds: {p:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn every_eligible_receiver_is_covered_in_man() {
+        every_alignment(|d, off_roles, _| {
+            let men: Vec<usize> = d
+                .jobs
+                .iter()
+                .filter_map(|j| {
+                    if let Assignment::Man(r) = j {
+                        Some(*r)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if men.is_empty() {
+                return;
+            }
+            let eligible = off_roles.iter().filter(|r| r.is_eligible()).count();
+            assert_eq!(men.len(), eligible);
+            let mut unique = men.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), men.len(), "someone is doubled by accident");
+        });
+    }
+
+    #[test]
+    fn zone_shells_use_seven_in_coverage() {
+        every_alignment(|d, _, _| {
+            let zones = d
+                .jobs
+                .iter()
+                .filter(|j| matches!(j, Assignment::Zone(_)))
+                .count();
+            let rush = d.jobs.iter().filter(|j| **j == Assignment::Rush).count();
+            if zones >= 7 {
+                assert_eq!((zones, rush), (7, 4));
+            }
+        });
+    }
+}

@@ -32,6 +32,8 @@ jobs:
       - run: cargo clippy -p fm-sim-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --workspace
       - run: cargo run --release -p harness -- determinism
+      # Reported, not enforced: target bands are checked in Phase 8.
+      - run: cargo run --release -p harness -- plays 5000
 
   web:
     name: Web (WASM build, type check, cross-platform determinism)

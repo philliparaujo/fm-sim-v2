@@ -13,6 +13,8 @@ crate-type = ["cdylib", "rlib"]
 sim.workspace = true
 league.workspace = true
 wasm-bindgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

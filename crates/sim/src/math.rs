@@ -6,13 +6,15 @@
 
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Vec2 {
     pub x: f32,
     pub y: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Vec3 {
     pub x: f32,
     pub y: f32,
@@ -63,6 +65,28 @@ impl Vec2 {
     pub const fn extend(self, z: f32) -> Vec3 {
         Vec3::new(self.x, self.y, z)
     }
+
+    pub fn distance(self, o: Self) -> f32 {
+        (self - o).length()
+    }
+
+    /// Rotated a quarter turn counterclockwise (+x becomes +y).
+    pub const fn perp(self) -> Self {
+        Self::new(-self.y, self.x)
+    }
+
+    pub fn lerp(self, o: Self, t: f32) -> Self {
+        self + (o - self) * t
+    }
+}
+
+/// +1 or −1 by the sign of `v` (+1 for zero), for picking sides of the field.
+pub fn side_sign(v: f32) -> f32 {
+    if v < 0.0 { -1.0 } else { 1.0 }
+}
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 impl Vec3 {

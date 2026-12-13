@@ -1,11 +1,12 @@
 <script lang="ts">
-  // Phase 0 sim viewer: runs the WASM world at a fixed 30 Hz, interpolates
-  // between ticks for smooth rendering, and offers camera and speed controls.
+  // Sim viewer: runs the WASM scrimmage at a fixed 30 Hz, interpolates between
+  // ticks for smooth rendering, and shows each play's calls, events and result.
   import { onMount } from "svelte";
-  import { Sim, loadSim, type SimMeta } from "./lib/sim";
+  import { H, Sim, loadSim, type PlayEvent, type PlayInfo, type PlayLog, type SimMeta } from "./lib/sim";
   import { FieldScene, type CameraMode } from "./render/scene";
 
-  // Optional URL overrides for debugging and sharing views: ?cam=broadcast&seed=7&speed=4
+  // Optional URL overrides for debugging and sharing views:
+  // ?cam=broadcast&seed=7&speed=4&overlays=0
   const params = new URLSearchParams(window.location.search);
 
   let canvas = $state<HTMLCanvasElement>();
@@ -13,10 +14,15 @@
   let status = $state("Loading simulation…");
   let mode = $state<CameraMode>(params.get("cam") === "broadcast" ? "broadcast" : "all22");
   let speed = $state(Number(params.get("speed")) || 1);
+  let paused = $state(false);
+  let overlays = $state(params.get("overlays") !== "0");
   let seed = $state(Number(params.get("seed")) || 1);
   let tick = $state(0);
   let hash = $state("");
   let tickHz = $state(30);
+  let info = $state<PlayInfo | null>(null);
+  let feed = $state<string[]>([]);
+  let summary = $state("");
 
   let meta: SimMeta | null = null;
   let sim: Sim | null = null;
@@ -24,6 +30,8 @@
   let prev: Float32Array = new Float32Array();
   let curr: Float32Array = new Float32Array();
   let accumulator = 0;
+  let seenPlay = -1;
+  let seenEvents = -1;
 
   function restart() {
     if (!meta || !canvas || !stage) return;
@@ -34,14 +42,96 @@
     prev = curr;
     accumulator = 0;
     hash = "";
-    scene = new FieldScene(canvas, meta, sim.rosterSlots());
+    summary = "";
+    seenPlay = -1;
+    seenEvents = -1;
+    scene = new FieldScene(canvas, meta);
     scene.setMode(mode);
+    scene.setOverlays(overlays);
     scene.resize(stage.clientWidth, stage.clientHeight);
+    syncPlay();
   }
 
-  $effect(() => {
-    scene?.setMode(mode);
-  });
+  function setCamera(next: CameraMode) {
+    mode = next;
+    scene?.setMode(next);
+  }
+
+  function toggleOverlays() {
+    overlays = !overlays;
+    scene?.setOverlays(overlays);
+  }
+
+  /** Pulls per-play facts from the sim when the play or its event count changes. */
+  function syncPlay() {
+    if (!sim || !scene) return;
+    const playIndex = curr[H.playIndex];
+    if (playIndex !== seenPlay) {
+      seenPlay = playIndex;
+      seenEvents = -1;
+      info = JSON.parse(sim.playInfo()) as PlayInfo;
+      scene.setPlay(info);
+      feed = [];
+    }
+    const events = curr[H.events];
+    if (events !== seenEvents && info) {
+      seenEvents = events;
+      const log = JSON.parse(sim.playLog()) as PlayLog;
+      scene.setLog(log);
+      const labels = info.players.map((p) => p.label);
+      feed = log.events
+        .map((e) => describe(e, labels))
+        .filter((line): line is string => line !== null)
+        .slice(-6);
+      if (log.summary) summary = log.summary;
+    }
+  }
+
+  function describe(e: PlayEvent, labels: string[]): string | null {
+    const who = (key: string) => labels[Number(e[key])] ?? "?";
+    const at = `${(e.tick / tickHz).toFixed(1)}s`;
+    const text = (() => {
+      switch (e.type) {
+        case "Snap":
+          return "Snap";
+        case "Handoff":
+          return `Handoff to ${who("to")}`;
+        case "Throw":
+          return `${who("passer")} throws to ${who("target")} (${String(e.trajectory)})`;
+        case "ThrowAway":
+          return "Thrown away";
+        case "Catch":
+          return `Caught by ${who("player")}`;
+        case "Drop":
+          return `Dropped by ${who("player")}`;
+        case "Breakup":
+          return `Broken up by ${who("player")}`;
+        case "Batted":
+          return `Batted down by ${who("player")}`;
+        case "Interception":
+          return `Intercepted by ${who("player")}`;
+        case "Shed":
+          return `${who("player")} sheds ${who("blocker")}`;
+        case "MissedTackle":
+          return `${who("defender")} misses the tackle`;
+        case "Tackle":
+          return `Tackled by ${who("tackler")}`;
+        case "Sack":
+          return `Sacked by ${who("by")}`;
+        case "OutOfBounds":
+          return "Out of bounds";
+        case "Touchdown":
+          return "Touchdown";
+        case "Safety":
+          return "Safety";
+        case "Incomplete":
+          return "Incomplete";
+        default:
+          return null;
+      }
+    })();
+    return text && `${at}  ${text}`;
+  }
 
   onMount(() => {
     let raf = 0;
@@ -53,7 +143,7 @@
       last = now;
       if (sim && scene && meta) {
         const dt = 1 / meta.tickHz;
-        accumulator += elapsed * speed;
+        if (!paused) accumulator += elapsed * speed;
         let steps = 0;
         while (accumulator >= dt && steps < 240) {
           sim.step(1);
@@ -61,6 +151,7 @@
           curr = sim.snapshot();
           accumulator -= dt;
           steps++;
+          syncPlay();
         }
         scene.update(prev, curr, Math.min(accumulator / dt, 1), elapsed);
         scene.render();
@@ -101,20 +192,26 @@
   <header>
     <div class="brand">
       <span class="name">FM SIM</span>
-      <span class="sub">v2 · sim viewer (phase 0)</span>
+      <span class="sub">v2 · scrimmage viewer (phase 1)</span>
     </div>
     <div class="controls">
       <div class="group" role="group" aria-label="Camera">
-        <button class:active={mode === "all22"} onclick={() => (mode = "all22")}>All-22</button>
-        <button class:active={mode === "broadcast"} onclick={() => (mode = "broadcast")}>
+        <button class:active={mode === "all22"} onclick={() => setCamera("all22")}>All-22</button>
+        <button class:active={mode === "broadcast"} onclick={() => setCamera("broadcast")}>
           Broadcast
         </button>
       </div>
       <div class="group" role="group" aria-label="Speed">
+        <button class:active={paused} onclick={() => (paused = !paused)}>
+          {paused ? "Play" : "Pause"}
+        </button>
         {#each [0.25, 1, 4] as s (s)}
-          <button class:active={speed === s} onclick={() => (speed = s)}>{s}×</button>
+          <button class:active={!paused && speed === s} onclick={() => ((speed = s), (paused = false))}>
+            {s}×
+          </button>
         {/each}
       </div>
+      <button class:active={overlays} onclick={toggleOverlays}>Overlays</button>
       <label class="seed">
         Seed
         <input type="number" min="0" bind:value={seed} onchange={restart} />
@@ -127,6 +224,19 @@
   </header>
   <div class="stage" bind:this={stage}>
     <canvas bind:this={canvas}></canvas>
+    {#if info}
+      <aside class="hud">
+        <div class="situation">Play {info.index + 1} · {info.situation}</div>
+        <div class="call"><span class="off">OFF</span> {info.formation} ({info.personnel}) · {info.play}</div>
+        <div class="call"><span class="def">DEF</span> {info.package} · {info.coverage}</div>
+        {#if feed.length}
+          <ol class="feed">
+            {#each feed as line, k (k)}<li>{line}</li>{/each}
+          </ol>
+        {/if}
+        {#if summary}<div class="summary">{summary}</div>{/if}
+      </aside>
+    {/if}
     {#if status}<p class="status">{status}</p>{/if}
   </div>
 </main>
@@ -216,6 +326,52 @@
     display: block;
     width: 100%;
     height: 100%;
+  }
+  .hud {
+    position: absolute;
+    top: 0.6rem;
+    left: 0.6rem;
+    max-width: min(26rem, calc(100% - 1.2rem));
+    padding: 0.55rem 0.7rem;
+    background: rgba(10, 14, 11, 0.82);
+    border-left: 3px solid #e8c547;
+    font-size: 0.8rem;
+    line-height: 1.35;
+    pointer-events: none;
+  }
+  .situation {
+    font-weight: 800;
+    font-size: 0.95rem;
+    letter-spacing: 0.02em;
+    margin-bottom: 0.2rem;
+  }
+  .call {
+    color: #cfd8d1;
+  }
+  .off,
+  .def {
+    display: inline-block;
+    width: 2.2rem;
+    font-weight: 700;
+    font-size: 0.7rem;
+  }
+  .off {
+    color: #6aa8ff;
+  }
+  .def {
+    color: #ff8576;
+  }
+  .feed {
+    margin: 0.35rem 0 0;
+    padding: 0;
+    list-style: none;
+    color: #9aa79d;
+    font-variant-numeric: tabular-nums;
+  }
+  .summary {
+    margin-top: 0.35rem;
+    font-weight: 700;
+    color: #e8c547;
   }
   .status {
     position: absolute;

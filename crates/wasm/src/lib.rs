@@ -1,13 +1,13 @@
-//! Browser API. Kept thin: it owns sim objects and copies state out in flat
-//! arrays; all logic lives in the `sim` and `league` crates.
+//! Browser API. Kept thin: it owns sim objects and copies state out as flat
+//! arrays (per-tick snapshots) or JSON (per-play facts); all logic lives in
+//! the `sim` and `league` crates.
 
 use sim::World;
-use sim::players::Slot;
 use sim::units::{ENDZONE_DEPTH, FIELD_WIDTH, HASH_INSET, TICK_HZ, TOTAL_LENGTH};
-use sim::world::{SNAPSHOT_HEADER, SNAPSHOT_STRIDE};
+use sim::world::{FLAG_CARRIER, FLAG_ENGAGED, FLAG_STUNNED, SNAPSHOT_HEADER, SNAPSHOT_STRIDE};
 use wasm_bindgen::prelude::*;
 
-/// A running simulation the page can step and read snapshots from.
+/// A running scrimmage the page can step and read from.
 #[wasm_bindgen]
 pub struct Sim {
     world: World,
@@ -42,10 +42,16 @@ impl Sim {
         self.buf.clone()
     }
 
-    /// One slot index per player, in snapshot order (see `slotLabel`).
-    #[wasm_bindgen(js_name = rosterSlots)]
-    pub fn roster_slots(&self) -> Vec<u8> {
-        self.world.players.slot.iter().map(|&s| s as u8).collect()
+    /// JSON: the current play's situation, calls, player labels and diagram.
+    #[wasm_bindgen(js_name = playInfo)]
+    pub fn play_info(&self) -> String {
+        to_json(&self.world.play_info())
+    }
+
+    /// JSON: the current play's events so far, and its result once it's over.
+    #[wasm_bindgen(js_name = playLog)]
+    pub fn play_log(&self) -> String {
+        to_json(&self.world.play_log())
     }
 
     /// Hex hash of the full state, for checking determinism from the page.
@@ -55,15 +61,8 @@ impl Sim {
     }
 }
 
-#[wasm_bindgen(js_name = slotLabel)]
-pub fn slot_label(slot: u8) -> String {
-    Slot::from_index(slot).map_or("?", Slot::label).to_string()
-}
-
-/// True if the slot plays offense.
-#[wasm_bindgen(js_name = slotIsOffense)]
-pub fn slot_is_offense(slot: u8) -> bool {
-    Slot::from_index(slot).is_some_and(|s| s.side() == sim::players::Side::Offense)
+fn to_json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
 
 #[wasm_bindgen(js_name = tickHz)]
@@ -75,6 +74,12 @@ pub fn tick_hz() -> u32 {
 #[wasm_bindgen(js_name = snapshotLayout)]
 pub fn snapshot_layout() -> Vec<u32> {
     vec![SNAPSHOT_HEADER as u32, SNAPSHOT_STRIDE as u32]
+}
+
+/// Per-player flag bits: [carrier, engaged, stunned].
+#[wasm_bindgen(js_name = snapshotFlags)]
+pub fn snapshot_flags() -> Vec<u8> {
+    vec![FLAG_CARRIER, FLAG_ENGAGED, FLAG_STUNNED]
 }
 
 /// [total length, width, end zone depth, hash inset] in yards.

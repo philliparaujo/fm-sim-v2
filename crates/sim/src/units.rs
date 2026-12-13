@@ -10,6 +10,8 @@
 pub const TICK_HZ: u32 = 30;
 /// Seconds per tick.
 pub const DT: f32 = 1.0 / TICK_HZ as f32;
+/// Ticks between decision updates (decisions run at 10 Hz, physics at 30 Hz).
+pub const DECISION_INTERVAL: u32 = TICK_HZ / 10;
 
 pub const YARDS_PER_METER: f32 = 1.093_613_3;
 /// Gravity in yards/s² (9.80665 m/s²).

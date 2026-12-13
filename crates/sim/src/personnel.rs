@@ -1,0 +1,286 @@
+//! Personnel: who is on the field.
+//!
+//! - [`Role`]: the label a formation or defensive package gives a player on
+//!   one play (X, Y, MLB, NB, ...). His roster [`Position`] is separate.
+//! - [`OffPersonnel`] and [`DefPackage`]: the groupings (offense 10, 11, 12,
+//!   21, 22; defense 4-3, 4-2-5, 4-1-6).
+//! - [`Squad`]: a placeholder roster with random physical profiles, until the
+//!   league layer (Phase 6) supplies real players and ratings.
+
+use serde::Serialize;
+
+use crate::players::{Physical, Position};
+use crate::rng::Pcg32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Role {
+    Lt,
+    Lg,
+    C,
+    Rg,
+    Rt,
+    Qb,
+    /// Tailback.
+    Rb,
+    /// Second back: a depth-chart slot filled by an RB (decision O4).
+    Fb,
+    /// Split end, usually on the line, wide.
+    X,
+    /// Flanker, usually off the line, wide.
+    Z,
+    /// Slot receiver.
+    H,
+    /// Second slot receiver (10 personnel).
+    A,
+    /// Primary tight end.
+    Y,
+    /// Second tight end.
+    U,
+    /// Defensive end over the offense's left side (−y).
+    DeL,
+    DtL,
+    DtR,
+    /// Defensive end over the offense's right side (+y).
+    DeR,
+    Slb,
+    Mlb,
+    Wlb,
+    /// Corner on the offense's left side.
+    Cb1,
+    /// Corner on the offense's right side.
+    Cb2,
+    /// Nickel back (third corner).
+    Nb,
+    /// Dime back (fourth corner).
+    Db,
+    Fs,
+    Ss,
+}
+
+impl Role {
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Lt => "LT",
+            Role::Lg => "LG",
+            Role::C => "C",
+            Role::Rg => "RG",
+            Role::Rt => "RT",
+            Role::Qb => "QB",
+            Role::Rb => "RB",
+            Role::Fb => "FB",
+            Role::X => "X",
+            Role::Z => "Z",
+            Role::H => "H",
+            Role::A => "A",
+            Role::Y => "Y",
+            Role::U => "U",
+            Role::DeL | Role::DeR => "DE",
+            Role::DtL | Role::DtR => "DT",
+            Role::Slb => "SLB",
+            Role::Mlb => "MLB",
+            Role::Wlb => "WLB",
+            Role::Cb1 | Role::Cb2 => "CB",
+            Role::Nb => "NB",
+            Role::Db => "DB",
+            Role::Fs => "FS",
+            Role::Ss => "SS",
+        }
+    }
+
+    /// The roster position that fills this role.
+    pub fn position(self) -> Position {
+        match self {
+            Role::Lt | Role::Lg | Role::C | Role::Rg | Role::Rt => Position::Ol,
+            Role::Qb => Position::Qb,
+            Role::Rb | Role::Fb => Position::Rb,
+            Role::X | Role::Z | Role::H | Role::A => Position::Wr,
+            Role::Y | Role::U => Position::Te,
+            Role::DeL | Role::DtL | Role::DtR | Role::DeR => Position::Dl,
+            Role::Slb | Role::Mlb | Role::Wlb => Position::Lb,
+            Role::Cb1 | Role::Cb2 | Role::Nb | Role::Db => Position::Cb,
+            Role::Fs | Role::Ss => Position::S,
+        }
+    }
+
+    pub fn is_lineman(self) -> bool {
+        matches!(self, Role::Lt | Role::Lg | Role::C | Role::Rg | Role::Rt)
+    }
+
+    /// Offensive players who may catch a pass: everyone but the line and the passer.
+    pub fn is_eligible(self) -> bool {
+        matches!(
+            self,
+            Role::Rb | Role::Fb | Role::X | Role::Z | Role::H | Role::A | Role::Y | Role::U
+        )
+    }
+
+    pub fn is_back(self) -> bool {
+        matches!(self, Role::Rb | Role::Fb)
+    }
+
+    pub fn is_tight_end(self) -> bool {
+        matches!(self, Role::Y | Role::U)
+    }
+
+    pub fn is_d_line(self) -> bool {
+        self.position() == Position::Dl
+    }
+}
+
+/// Offensive personnel, named by (backs, tight ends): "21" = 2 backs, 1 TE, 2 WRs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum OffPersonnel {
+    P10,
+    P11,
+    P12,
+    P21,
+    P22,
+}
+
+impl OffPersonnel {
+    pub const ALL: [OffPersonnel; 5] = [
+        OffPersonnel::P10,
+        OffPersonnel::P11,
+        OffPersonnel::P12,
+        OffPersonnel::P21,
+        OffPersonnel::P22,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OffPersonnel::P10 => "10",
+            OffPersonnel::P11 => "11",
+            OffPersonnel::P12 => "12",
+            OffPersonnel::P21 => "21",
+            OffPersonnel::P22 => "22",
+        }
+    }
+
+    /// (backs, tight ends, wide receivers).
+    pub fn counts(self) -> (usize, usize, usize) {
+        match self {
+            OffPersonnel::P10 => (1, 0, 4),
+            OffPersonnel::P11 => (1, 1, 3),
+            OffPersonnel::P12 => (1, 2, 2),
+            OffPersonnel::P21 => (2, 1, 2),
+            OffPersonnel::P22 => (2, 2, 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum DefPackage {
+    /// 4-3: four linemen, three linebackers, two corners, two safeties.
+    Base,
+    /// 4-2-5: a nickel back replaces a linebacker.
+    Nickel,
+    /// 4-1-6: nickel and dime backs replace two linebackers.
+    Dime,
+}
+
+impl DefPackage {
+    pub const ALL: [DefPackage; 3] = [DefPackage::Base, DefPackage::Nickel, DefPackage::Dime];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DefPackage::Base => "4-3 Base",
+            DefPackage::Nickel => "4-2-5 Nickel",
+            DefPackage::Dime => "4-1-6 Dime",
+        }
+    }
+
+    /// On-field order for this package.
+    pub fn roles(self) -> [Role; 11] {
+        use Role::*;
+        match self {
+            DefPackage::Base => [DeL, DtL, DtR, DeR, Slb, Mlb, Wlb, Cb1, Cb2, Fs, Ss],
+            DefPackage::Nickel => [DeL, DtL, DtR, DeR, Mlb, Wlb, Cb1, Cb2, Nb, Fs, Ss],
+            DefPackage::Dime => [DeL, DtL, DtR, DeR, Mlb, Cb1, Cb2, Nb, Db, Fs, Ss],
+        }
+    }
+}
+
+/// A placeholder roster: a few players per position, best first.
+#[derive(Clone, Debug)]
+pub struct Squad {
+    pub players: Vec<(Position, Physical)>,
+}
+
+impl Squad {
+    /// Players generated per position: enough for every personnel group.
+    pub const DEPTH: [(Position, usize); 9] = [
+        (Position::Qb, 1),
+        (Position::Rb, 2),
+        (Position::Wr, 4),
+        (Position::Te, 2),
+        (Position::Ol, 5),
+        (Position::Dl, 4),
+        (Position::Lb, 3),
+        (Position::Cb, 4),
+        (Position::S, 2),
+    ];
+
+    pub fn placeholder(rng: &mut Pcg32) -> Self {
+        let mut players = Vec::new();
+        for (position, count) in Self::DEPTH {
+            for _ in 0..count {
+                players.push((position, Physical::placeholder(position, rng)));
+            }
+        }
+        Self { players }
+    }
+
+    /// Physical profiles for `roles`, taking each position's players in depth order.
+    pub fn fill(&self, roles: &[Role]) -> Vec<Physical> {
+        let mut used = [0usize; Position::ALL.len()];
+        roles
+            .iter()
+            .map(|role| {
+                let position = role.position();
+                let nth = used[position as usize];
+                used[position as usize] += 1;
+                let mut at_position = self.players.iter().filter(|(p, _)| *p == position);
+                let count = at_position.clone().count();
+                assert!(count > 0, "squad has no {}", position.label());
+                at_position
+                    .nth(nth.min(count - 1))
+                    .map(|&(_, phys)| phys)
+                    .expect("index clamped to the position's depth")
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packages_field_eleven_with_four_down_linemen() {
+        for package in DefPackage::ALL {
+            let roles = package.roles();
+            assert_eq!(roles.iter().filter(|r| r.is_d_line()).count(), 4);
+            assert_eq!(
+                roles
+                    .iter()
+                    .filter(|r| **r == Role::Fs || **r == Role::Ss)
+                    .count(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn squad_fills_every_role_in_depth_order() {
+        let squad = Squad::placeholder(&mut Pcg32::new(1, 1));
+        let filled = squad.fill(&[Role::X, Role::Z, Role::Rb, Role::Fb]);
+        let wrs: Vec<_> = squad
+            .players
+            .iter()
+            .filter(|(p, _)| *p == Position::Wr)
+            .collect();
+        assert_eq!(filled[0], wrs[0].1);
+        assert_eq!(filled[1], wrs[1].1);
+        assert_ne!(filled[2], filled[3], "the FB slot takes the second RB");
+    }
+}
