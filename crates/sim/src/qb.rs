@@ -1,11 +1,15 @@
 //! The quarterback on a pass play (plan §5.3, §5.4): his drop, his feel for
 //! the pocket, and his read.
 //!
-//! - Pocket: once his drop is done, he measures pressure as the time the
-//!   quickest defender needs to get to him (blocked or stumbling defenders
-//!   count slower). When that gets short he tries a few nearby spots (step
-//!   up, slide, drift) and moves to the safest. He prefers to stay inside the
-//!   tackle box, at a normal depth.
+//! - Pocket: once his drop is done he climbs a step (`CLIMB`) if the middle
+//!   is holding. He measures
+//!   pressure as the time the quickest defender needs to get to him (blocked
+//!   or stumbling defenders count slower). When that gets short (`FEEL`) he
+//!   tries nearby spots (step up, slide, drift, or escape wide) and moves to
+//!   the safest. All the while he shuffles away from rushers closing on him
+//!   ([`drift`]), so the pocket moves as it collapses. He prefers the tackle box at a normal depth, but under fire
+//!   he'll leave it (`ESCAPE_BOX`), and once outside it he extends the play
+//!   (`EXTEND` more seconds before he must get rid of it).
 //! - Read: he works the concept's progression in order. He gets to each
 //!   receiver when that route is designed to come open (a beat early, to
 //!   throw with anticipation). For the receiver he's on, he asks the
@@ -38,9 +42,9 @@ use crate::players::DEFENSE;
 use crate::units::DT;
 
 /// Seconds to hit at which the QB starts moving in the pocket.
-const FEEL: f32 = 1.0;
+const FEEL: f32 = 1.6;
 /// Pocket spots he considers, relative to where he stands.
-const MOVES: [(f32, f32); 8] = [
+const MOVES: [(f32, f32); 14] = [
     (1.5, 0.0),
     (1.0, 1.5),
     (1.0, -1.5),
@@ -49,10 +53,29 @@ const MOVES: [(f32, f32); 8] = [
     (-1.2, 0.0),
     (-1.0, 1.8),
     (-1.0, -1.8),
+    (0.0, 4.0),
+    (0.0, -4.0),
+    (-0.5, 5.5),
+    (-0.5, -5.5),
+    (1.0, 3.5),
+    (1.0, -3.5),
 ];
+/// The step up he takes after his drop (yards), this long after he sets.
+const CLIMB: f32 = 1.0;
+const CLIMB_AT: f32 = 0.4;
+/// Cost per yard outside the tackle box: normally, and under fire.
+const OUTSIDE_BOX: f32 = 0.4;
+const ESCAPE_BOX: f32 = 0.08;
+/// Pocket feel: rushers within `DRIFT_RANGE` push him away, blocked ones
+/// at `DRIFT_BLOCKED` of the weight, by up to `DRIFT_STEP` yards a decision.
+const DRIFT_RANGE: f32 = 5.0;
+const DRIFT_BLOCKED: f32 = 0.2;
+const DRIFT_STEP: f32 = 0.25;
+/// Extra seconds he holds the ball once he's escaped the box.
+const EXTEND: f32 = 2.0;
 /// Score cost per yard moved, and how much better a spot must be to move.
-const MOVE_COST: f32 = 0.12;
-const MOVE_GAIN: f32 = 0.1;
+const MOVE_COST: f32 = 0.08;
+const MOVE_GAIN: f32 = 0.05;
 /// Tackle box half-width, and the depth band he stays in (yards behind the line).
 const BOX: f32 = 4.5;
 const SHALLOWEST: f32 = 3.5;
@@ -63,8 +86,8 @@ const STUN_DELAY: f32 = 0.4;
 const TACKLE_REACH: f32 = 1.0;
 /// A defender more than this far behind the QB's line of sight (cosine of
 /// the angle off where he's looking) is on his blind side, felt `BLIND` late.
-const BLIND_COS: f32 = -0.35;
-const BLIND: f32 = 0.5;
+const BLIND_COS: f32 = 0.0;
+const BLIND: f32 = 0.6;
 /// Seconds from deciding to throw to the ball leaving his hand.
 pub(crate) const THROW_MOTION: f32 = 0.25;
 
@@ -81,7 +104,7 @@ const LEAD_STEPS: usize = 40;
 /// How open a throw must be (yards a defender's hands stay from the ball):
 /// high at first, lowering as he holds it; lower still when hot or about to
 /// be hit; whatever is catchable when it's time to get rid of it.
-const OPEN_EARLY: f32 = 0.9;
+const OPEN_EARLY: f32 = 1.3;
 const OPEN_DECAY: f32 = 0.5;
 const OPEN_LATE: f32 = 0.0;
 const OPEN_PRESSURED: f32 = -0.3;
@@ -125,9 +148,25 @@ pub(crate) fn think(p: &mut Play) {
     if p.scramble && me.x > p.los_x() - SCRAMBLE_LAST_LOOK {
         return;
     }
-    if !p.scramble && t >= concept.read_at * 0.8 && hit < FEEL {
-        move_in_pocket(p, me, hit);
+    if !p.scramble && !p.climbed && t >= concept.read_at + CLIMB_AT {
+        // Step up, unless the middle is closing.
+        p.climbed = true;
+        let up = p.pocket + Vec2::new(CLIMB, 0.0);
+        if time_to_hit(p, up) >= hit {
+            p.pocket = up;
+        }
     }
+    if !p.scramble && t >= concept.read_at * 0.8 {
+        drift(p, me);
+        if hit < FEEL {
+            move_in_pocket(p, me, hit);
+        }
+    }
+    let late = if (me.y - p.ball_y()).abs() > BOX {
+        LATE + EXTEND
+    } else {
+        LATE
+    };
     if p.progression.is_empty() {
         if t > concept.read_at + 2.0 {
             p.start_throw(None);
@@ -179,7 +218,7 @@ pub(crate) fn think(p: &mut Play) {
         }
     }
 
-    if hit < PANIC || t > LATE {
+    if hit < PANIC || t > late {
         let best = p
             .progression
             .clone()
@@ -188,7 +227,7 @@ pub(crate) fn think(p: &mut Play) {
             .max_by(|a, b| a.open.total_cmp(&b.open));
         match best {
             Some(plan) if plan.open >= OPEN_DESPERATE => p.start_throw(Some(plan.target)),
-            _ if hit < PANIC * 0.7 || t > LATE + 1.0 => p.start_throw(None),
+            _ if hit < PANIC * 0.7 || t > late + 1.0 => p.start_throw(None),
             _ => {}
         }
     }
@@ -254,15 +293,21 @@ pub(crate) fn time_to_hit(p: &Play, spot: Vec2) -> f32 {
 
 fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
     let (los, ball_y) = (p.los_x(), p.ball_y());
+    let wide = if hit < UNDER_FIRE {
+        ESCAPE_BOX
+    } else {
+        OUTSIDE_BOX
+    };
     let penalty = |c: Vec2| {
-        ((c.y - ball_y).abs() - BOX).max(0.0) * 0.4
+        ((c.y - ball_y).abs() - BOX).max(0.0) * wide
             + (c.x - (los - SHALLOWEST)).max(0.0) * 0.6
             + ((los - DEEPEST) - c.x).max(0.0) * 0.3
     };
     let best = MOVES
         .iter()
         .map(|&(dx, dy)| {
-            let c = me + Vec2::new(dx, dy);
+            let mut c = me + Vec2::new(dx, dy);
+            c.y = c.y.clamp(2.0, crate::units::FIELD_WIDTH - 2.0);
             (
                 time_to_hit(p, c) - MOVE_COST * me.distance(c) - penalty(c),
                 c,
@@ -274,6 +319,34 @@ fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
     {
         p.pocket = spot;
     }
+}
+
+/// Feel: he slides away from rushers closing on him (a blocked one counts
+/// `DRIFT_BLOCKED` as much), up to `DRIFT_STEP` yards a decision, inside
+/// the box unless he has already left it.
+fn drift(p: &mut Play, me: Vec2) {
+    let mut push = Vec2::ZERO;
+    for d in DEFENSE {
+        let off = me - p.players.pos[d];
+        let near = (1.0 - off.length() / DRIFT_RANGE).max(0.0);
+        if near > 0.0 {
+            let w = if p.engaged[d].is_some() {
+                DRIFT_BLOCKED
+            } else {
+                1.0
+            };
+            push += off.normalized_or_zero() * (near * w);
+        }
+    }
+    if push == Vec2::ZERO {
+        return;
+    }
+    let (los, ball_y) = (p.los_x(), p.ball_y());
+    let mut spot = p.pocket + push.clamp_length(1.0) * DRIFT_STEP;
+    spot.x = spot.x.clamp(los - DEEPEST, los - SHALLOWEST);
+    let half = BOX.max((me.y - ball_y).abs());
+    spot.y = spot.y.clamp(ball_y - half, ball_y + half);
+    p.pocket = spot;
 }
 
 /// A rusher nobody is blocking, close enough to matter.

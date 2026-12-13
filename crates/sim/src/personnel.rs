@@ -224,8 +224,27 @@ impl Squad {
     pub fn placeholder(rng: &mut Pcg32) -> Self {
         let mut players = Vec::new();
         for (position, count) in Self::DEPTH {
-            for _ in 0..count {
-                players.push((position, Profile::placeholder(position, rng)));
+            for k in 0..count {
+                let mut profile = Profile::placeholder(position, rng);
+                if position == Position::Dl {
+                    // Every front fills its line end, tackle, tackle, end:
+                    // ends are lighter, quicker finesse rushers, tackles
+                    // heavier and stronger.
+                    if k == 0 || k == 3 {
+                        profile.phys.mass -= 32.0;
+                        profile.phys.speed += 0.5;
+                        profile.phys.accel += 0.6;
+                        profile.skills.finesse = (profile.skills.finesse + 0.15).min(1.0);
+                        profile.skills.power = (profile.skills.power - 0.05).max(0.0);
+                    } else {
+                        profile.phys.mass += 15.0;
+                        profile.phys.speed -= 0.2;
+                        profile.phys.accel -= 0.2;
+                        profile.skills.power = (profile.skills.power + 0.1).min(1.0);
+                        profile.skills.finesse = (profile.skills.finesse - 0.1).max(0.0);
+                    }
+                }
+                players.push((position, profile));
             }
         }
         Self { players }

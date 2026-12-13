@@ -35,6 +35,8 @@ pub const FLAG_STUNNED: u8 = 4;
 pub const FLAG_TRACKING: u8 = 8;
 /// The receiver the QB is looking at.
 pub const FLAG_READ: u8 = 16;
+/// Knocked off his feet (a truck, a stiff-arm, a tackle).
+pub const FLAG_DOWN: u8 = 32;
 
 /// Pause after the whistle, then the pre-snap look, in ticks.
 const DEAD_BALL_TICKS: u64 = 45;
@@ -240,6 +242,9 @@ impl World {
             }
             if p.tick < p.stun_until[i] {
                 flags |= FLAG_STUNNED;
+            }
+            if p.tick < p.floored[i] {
+                flags |= FLAG_DOWN;
             }
             if p.phase == Phase::Air && p.tracking(i) {
                 flags |= FLAG_TRACKING;

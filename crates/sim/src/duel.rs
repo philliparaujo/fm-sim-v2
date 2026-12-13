@@ -20,8 +20,15 @@
 //!   the move's skill against the tackler's (`tackle`, or `hit` for a big
 //!   hit), their momentum (mass × speed), and how far the tackler had to
 //!   reach. The carrier escapes with odds `logistic(SLOPE × (score −
-//!   CENTER))`, and each move costs him its share of speed (and puts the
-//!   tackler on the ground for a while).
+//!   CENTER))`, and each move costs him its share of speed. A move that
+//!   works plays out as a burst the viewer can see: a juke cuts `JUKE_CUT`
+//!   yards/s sideways, a spin swings him around the tackler, who lunges
+//!   past; a stiff-arm or a truck drives the tackler back (`SHOVE`) and puts
+//!   him on the ground.
+//! - Big hits come from momentum: a defender picks one more the faster he
+//!   closes (`IMPACT`), and more on a receiver still securing the catch.
+//!   The hit's force, for the duel and the ball, is his mass × closing
+//!   speed.
 //! - Otherwise the tackler gets him: a big hit or a dive at the legs puts
 //!   him down on the spot (the pile falls with both players' momentum, in
 //!   `play`); a wrap-up usually holds him ([`Wrap`]). A wrapped carrier
@@ -106,6 +113,20 @@ const FUMBLE_PROTECT: f32 = 0.25;
 const FUMBLE_POCKET: f32 = 9.0;
 /// Takeoff speed of a hurdle (yards/s up).
 const HURDLE_VZ: f32 = 3.4;
+/// A juke's sideways cut (yards/s) and how long it lasts; a spin's swing.
+const JUKE_CUT: f32 = 6.0;
+const JUKE_TIME: f32 = 0.25;
+const SPIN_SWING: f32 = 4.0;
+const SPIN_TIME: f32 = 0.35;
+/// How hard a stiff-arm or a truck drives the tackler back (yards/s), for
+/// `SHOVE_TIME`.
+const SHOVE: f32 = 5.5;
+const SHOVE_TIME: f32 = 0.3;
+/// A big hit's weight in the defender's choice, and the closing speed
+/// (yards/s, for a 230 lb hitter) at which it is that likely; it grows as
+/// the square of his impact, and doubles on a receiver securing a catch.
+const BIG_HIT: f32 = 0.15;
+const IMPACT: f32 = 7.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Move {
@@ -312,6 +333,20 @@ fn closing(p: &Play, h: usize, d: usize) -> f32 {
     (p.players.vel[d] - p.players.vel[h]).dot(to_h)
 }
 
+/// How hard `d` would hit `h`: closing speed scaled by his mass, over
+/// `IMPACT`.
+fn impact(p: &Play, h: usize, d: usize) -> f32 {
+    closing(p, h, d).max(0.0) * p.players.phys[d].mass / 230.0 / IMPACT
+}
+
+/// Momentum edge of the carrier over a big hitter: the hitter brings his
+/// mass times his closing speed.
+fn hit_edge(p: &Play, h: usize, d: usize) -> f32 {
+    let mc = p.players.phys[h].mass * p.players.vel[h].length();
+    let md = p.players.phys[d].mass * closing(p, h, d).max(0.0);
+    (mc - md) / (mc + md + 1.0)
+}
+
 fn momentum_edge(p: &Play, h: usize, d: usize) -> f32 {
     let m = |i: usize| p.players.phys[i].mass * p.players.vel[i].length();
     let (mc, md) = (m(h), m(d));
@@ -350,7 +385,8 @@ fn pick_tech(p: &mut Play, h: usize, d: usize) -> Tech {
     }
     let ch = p.players.skills[h];
     let shifty = ch.flair * ch.juke.max(ch.spin);
-    let close = closing(p, h, d).clamp(0.0, 10.0);
+    let force = impact(p, h, d).min(1.6);
+    let defenseless = if p.secure.is_some() { 2.0 } else { 1.0 };
     let cy = p.players.pos[h].y;
     let near_side = cy.min(FIELD_WIDTH - cy) < 4.0;
     let outside = if cy < FIELD_WIDTH / 2.0 {
@@ -371,9 +407,9 @@ fn pick_tech(p: &mut Play, h: usize, d: usize) -> Tech {
         (
             Tech::BigHit,
             if behind {
-                0.1
+                0.05
             } else {
-                0.6 * (0.2 + sk.hit) * (close / 6.0).clamp(0.3, 2.0)
+                BIG_HIT * (0.2 + sk.hit) * force * force * defenseless
             },
         ),
         (Tech::Dive, if behind { 1.2 } else { 0.25 }),
@@ -606,9 +642,14 @@ fn score(p: &Play, h: usize, d: usize, duel: Duel, stretch: f32) -> f32 {
     let power =
         matches!(duel.mv, Move::None | Move::Truck | Move::StiffArm) || duel.tech == Tech::BigHit;
     let mom = if power { MOMENTUM } else { MOMENTUM_LIGHT };
+    let momentum = if duel.tech == Tech::BigHit {
+        hit_edge(p, h, d)
+    } else {
+        momentum_edge(p, h, d)
+    };
     let mut s = edge(duel.mv, duel.tech)
         + SKILL * (duel.mv.skill(p, h) - tackler)
-        + mom * momentum_edge(p, h, d)
+        + mom * momentum
         + STRETCH * stretch;
     if facing(p, h, d) < -0.3 {
         // Chased down from behind: an arm at his back.
@@ -627,7 +668,11 @@ fn resolve(p: &mut Play, h: usize, d: usize, duel: Duel, stretch: f32) -> bool {
         escaped(p, h, d, duel);
         return false;
     }
-    let force = duel.tech.force();
+    let force = if duel.tech == Tech::BigHit {
+        duel.tech.force() * impact(p, h, d).clamp(0.4, 1.6)
+    } else {
+        duel.tech.force()
+    };
     let result = match duel.tech {
         Tech::BigHit => "down",
         Tech::Dive if p.rng.chance(0.6) => "down",
@@ -687,7 +732,7 @@ fn resolve(p: &mut Play, h: usize, d: usize, duel: Duel, stretch: f32) -> bool {
     }
 }
 
-/// The carrier's move worked.
+/// The carrier's move worked: it plays out as bursts the viewer can see.
 fn escaped(p: &mut Play, h: usize, d: usize, duel: Duel) {
     p.event(EventKind::Duel {
         carrier: h as u8,
@@ -697,29 +742,63 @@ fn escaped(p: &mut Play, h: usize, d: usize, duel: Duel) {
         result: "escaped",
     });
     let v = p.players.vel[h];
+    let speed = v.length();
+    let forward = if Side::of(h) == Side::Offense {
+        Vec2::new(1.0, 0.0)
+    } else {
+        Vec2::new(-1.0, 0.0)
+    };
+    let heading = if speed > 0.5 { v / speed } else { forward };
     let away = (p.players.pos[h] - p.players.pos[d]).normalized_or_zero();
+    // Sideways, away from the tackler.
+    let mut side = Vec2::new(-heading.y, heading.x);
+    if side.dot(away) < 0.0 {
+        side = -side;
+    }
     let mut floored = duel.mv.floored();
     match duel.tech {
         Tech::BigHit => floored += 0.4,
         Tech::Dive => floored += 0.6,
         _ => {}
     }
+    let keep = heading * speed * duel.mv.keep();
+    // The tackler grabs at air: he carries on the way he was going.
+    let dv = p.players.vel[d];
+    let lunge = dv.normalized_or_zero() * dv.length().max(3.0) * 0.8;
     p.stun_until[d] = p.tick + seconds_to_ticks(floored);
-    p.players.vel[h] = v * duel.mv.keep();
     match duel.mv {
         Move::Juke => {
-            // A hard step away from him.
-            let heading = v.normalized_or_zero();
-            let mut side = Vec2::new(-heading.y, heading.x);
-            if side.dot(away) < 0.0 {
-                side = -side;
-            }
-            p.players.vel[h] += side * 3.0;
+            p.burst(h, heading * speed * 0.5 + side * JUKE_CUT, JUKE_TIME);
+            p.burst(d, lunge, 0.3);
         }
-        Move::StiffArm => p.players.vel[d] = -away * 3.0,
-        Move::Truck => p.players.vel[d] = -away * 2.0,
-        Move::Hurdle => p.players.vz[h] = HURDLE_VZ,
-        _ => {}
+        Move::Spin => {
+            p.burst(h, heading * speed * 0.45 + side * SPIN_SWING, SPIN_TIME);
+            p.burst(d, lunge, 0.3);
+        }
+        Move::StiffArm => {
+            p.burst(d, -away * SHOVE, SHOVE_TIME);
+            p.floor(d, floored);
+            p.burst(h, keep + side * 1.0, 0.15);
+        }
+        Move::Truck => {
+            p.burst(d, -away * SHOVE + heading * 1.5, SHOVE_TIME + 0.1);
+            p.floor(d, floored);
+            p.burst(h, keep, 0.2);
+        }
+        Move::Hurdle => {
+            p.players.vel[h] = keep;
+            p.players.vz[h] = HURDLE_VZ;
+            p.burst(d, lunge, 0.3);
+            p.floor(d, floored);
+        }
+        Move::None | Move::Protect => {
+            // Bounced off him.
+            p.burst(h, keep + side * 1.5, 0.15);
+            p.burst(d, lunge, 0.25);
+            if duel.tech == Tech::Dive {
+                p.floor(d, floored);
+            }
+        }
     }
 }
 

@@ -28,7 +28,9 @@
 //! - An edge rusher (lined up outside the tackles) rushes the arc: up the
 //!   field to a point `EDGE_ARC` outside the QB until he's within `ARC_TURN`
 //!   of the QB's depth, then turns in ([`rush_aim`]), so ends win or lose
-//!   on the outside rather than crashing into the middle.
+//!   on the outside rather than crashing into the middle. Once he has
+//!   beaten his man he bends the corner, straight at where the QB is going
+//!   (`agents`).
 //! - A defender who breaks contact (`DISENGAGE_RANGE` in `play`) with at
 //!   least `ESCAPE` of `edge` has beaten the block; otherwise the contest
 //!   resumes where it was if the two meet again soon (`RESUME` in `play`).

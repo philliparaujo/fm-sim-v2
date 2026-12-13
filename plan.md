@@ -459,4 +459,29 @@ Phase 4 done (open field and loose balls).
   - Draws gain 2.7 YPC and are stuffed 45% of the time, worst against man coverage.
   - Sacks are 2.8% of dropbacks (NFL ~6.5%) with time to throw at 2.1 s.
 
+Phase 4 follow-up (after the first playtest).
+- **Visible duels.** A move that works plays out as a short burst the movement model doesn't steer (`Play::burst`): a juke cuts about 1.5 yd sideways, a spin swings around the tackler, a beaten tackler lunges past, and a stiff-arm or truck drives him back and puts him on the ground. Players off their feet show flat in the viewer (`FLAG_DOWN`).
+- **Falling forward.** A tackle is a fall, not a whistle: carrier and tackler go down over `FALL_TIME` with their combined momentum, and a runner still driving leans forward (`FALL_LEAN`). The ball is spotted where he lands. A big hit's momentum drives him back instead.
+- **Big hits come from momentum.** A defender picks one in proportion to the square of his impact (mass × closing speed), twice as often on a receiver still securing the catch. Its force in the duel and on the ball is that impact. Big hits fell from 17% to 6% of techniques.
+- **Catching costs speed.** A receiver keeps 92% of his speed on a ball in stride, less for a ball behind him, off his body or in traffic. YAC fell from 7.9 to 5.0 per catch.
+- **Man coverage.** A man defender's cushion used to shrink on a clock, so off corners stepped up and stood while the receiver ran by. Now the cushion shrinks as the receiver runs (`CLOSE_RATE`), the corner turns over its last `TURN` yards, and he runs at the receiver's velocity as he sees it, corrected toward his spot (`CATCH_UP`). On go routes against man, receivers led by 1+ yd at 2.5 s in every rep before and in about half now.
+- **Deep balls.** The target tracks the ball for the last half of a long flight (`TRACK_SHARE`), so he can adjust to an off-target deep throw.
+- **Runners.** A back throttles back to `PATIENCE` of his speed when his lane is closing, so he can cut, and runs flat out into daylight. The designed hole pulls him only while it's open (`DESIGN_OPEN`), so a filled hole (an end sitting in the outside zone's aiming point) sends him elsewhere.
+- **Stalk blocks.** Receivers and backs blocking in space set up between their man and the ball and mirror him, with a pass-set's reach, instead of charging at him.
+- **Edge rush.** Ends are now built lighter and quicker, with more finesse, and tackles heavier and stronger. An end who has beaten his man bends straight at the QB instead of resuming the arc. The QB's blind side is now everything beyond 90° from where he's looking. Ends went from 19% to 43% of pressures and from 16% to 45% of sacks.
+- **The pocket.** The QB climbs after his drop if the middle holds, shuffles away from closing rushers all the while (`drift`), slides or escapes wide when pressured, and gets `EXTEND` more seconds once he's out of the box. He is pickier on his first read (`OPEN_EARLY`).
+- **Playbook.** Seven new pass concepts (Spacing, Snag, Mills, Sail, Comebacks, Post-Wheel, Scissors) and four new runs (Tight Zone, Mid Zone, Power Off-Tackle, Counter Inside), for 19 and 9.
+- **Harness.** Yards after the catch by route (man and zone), runs' yards after contact by bin, and pressures and sacks by ends and tackles.
+- **Metrics** (40,000 plays, squad pool):
+  - Passing: 62.0% completions, Y/A 9.4, 2.5% INT, 4.0% sacks, 2.34 s to throw, YAC 5.0.
+  - Runs: 4.1 YPC, 9% stuffed, 8.5% going 10+. Runs' yards after contact: 50% at 1–3 yd, 20% at 3–5.
+  - Pass rush: 23.5% pressure, ends 43% of pressures and 45% of sacks.
+  - Open field: 0.15 missed tackles per play; fumbles 1.7% of touches.
+- **Known gaps.**
+  - Y/A is 9.4: 32% of targets go 20+ yd (NFL ~12%), mostly from the new deep concepts. Play calling (Phase 5) should balance the mix.
+  - Sacks are 4.0% of dropbacks (NFL ~6.5%), and strip sacks are 16% of them.
+  - Runs are stuffed 9% of the time (NFL ~18%): the forward lean turns many stops into short gains.
+  - Comebacks are rarely thrown (35 targets in 40,000 plays): the QB has moved on before they come back.
+  - Seams against man complete 23%.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

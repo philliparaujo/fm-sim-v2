@@ -366,10 +366,12 @@ const RING_COLORS = {
 class Token {
   readonly group = new THREE.Group();
   private readonly label: THREE.Sprite;
+  private readonly body: THREE.Mesh;
   private readonly ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
 
   constructor(offense: boolean, body: THREE.BufferGeometry, ring: THREE.RingGeometry) {
-    this.group.add(new THREE.Mesh(body, offense ? TEAM.offense : TEAM.defense));
+    this.body = new THREE.Mesh(body, offense ? TEAM.offense : TEAM.defense);
+    this.group.add(this.body);
     this.label = new THREE.Sprite(labelMaterial("?"));
     this.label.scale.set(1.6, 0.8, 1);
     this.label.position.y = TOKEN_HEIGHT + 0.6;
@@ -389,6 +391,9 @@ class Token {
   /** `z` is how high his feet are off the turf (when he leaps). */
   place(x: number, y: number, z: number, flagBits: number, flags: SimMeta["flags"]) {
     this.group.position.set(x, z, y);
+    // A player knocked off his feet lies flat.
+    const down = (flagBits & flags.down) !== 0;
+    this.body.scale.set(down ? 1.25 : 1, down ? 0.3 : 1, down ? 1.25 : 1);
     const order = ["carrier", "engaged", "stunned", "tracking", "read"] as const;
     const state = order.find((k) => flagBits & flags[k]) ?? null;
     this.ring.visible = state !== null;

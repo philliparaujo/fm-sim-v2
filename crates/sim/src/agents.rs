@@ -25,10 +25,13 @@
 //! - Pursuers take intercept angles (the point where they'd meet the
 //!   carrier if both hold their line, `PURSUIT_HORIZON`); the ball carrier picks the heading
 //!   (of 17) that gains the most ground without running into a tackler who
-//!   can get there first, misjudged by his `vision`. A scrambling QB runs
-//!   the same way.
-//!
-//! Still a Phase 1 placeholder: the ball carrier's moves (Phase 4).
+//!   can get there first, misjudged by his `vision`. The designed hole pulls
+//!   him only while it's open (`DESIGN_OPEN`). He runs flat out into
+//!   daylight and throttles back (`PATIENCE`) when his lane closes within
+//!   `OPEN_LANE` seconds, so he can cut. A scrambling QB runs the same way.
+//! - Receivers and backs run-blocking in space stalk: they set up between
+//!   their man and the ball (`STALK`) and mirror him instead of charging.
+//! - Duels with the ball carrier are in `duel`.
 
 use crate::coverage;
 use crate::duel;
@@ -36,7 +39,7 @@ use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
 use crate::play::{BlockKind, Job, Phase, Play};
 use crate::playbook::{OffensePlay, RouteKind, RunScheme};
-use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Side};
+use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Position, Side};
 use crate::qb;
 use crate::run_game;
 use crate::trench;
@@ -52,6 +55,16 @@ const HELP_RANGE: f32 = 3.0;
 /// Pursuers aim where they'd meet the ball carrier at most this far ahead
 /// (seconds).
 const PURSUIT_HORIZON: f32 = 2.0;
+/// A ball carrier runs flat out when his lane stays clear for `OPEN_LANE`
+/// seconds or more, and down to `PATIENCE` of his speed when it's shut.
+const OPEN_LANE: f32 = 0.4;
+const PATIENCE: f32 = 0.8;
+/// The designed lane pulls a back fully when it gains this many yards, and
+/// a fifth as hard when it's filled.
+const DESIGN_OPEN: f32 = 3.0;
+/// A receiver or back stalk-blocking sets up this far from his man, on his
+/// way to the ball.
+const STALK: f32 = 1.0;
 /// A run blocker on his way to a defender aims where the defender will be
 /// when he gets there, looking at most this far ahead (seconds).
 const LEAD_CAP: f32 = 0.6;
@@ -74,6 +87,13 @@ pub(crate) fn think(p: &mut Play) {
         for k in 0..p.vision_noise.len() {
             p.vision_noise[k] = err * p.rng.normal();
         }
+    }
+    if p.falling() {
+        // The play is over but for landing.
+        for i in 0..ON_FIELD {
+            p.players.goal[i] = decide(p, i);
+        }
+        return;
     }
     duel::commit(p);
     for i in 0..ON_FIELD {
@@ -263,7 +283,11 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
         Job::Fit { gap, contain } => {
             Some(run_game::fit_goal(p, i, *gap, *contain).unwrap_or_else(|| pursue_goal(p, i)))
         }
-        Job::Man { man, cushion } => Some(coverage::man_goal(p, i, *man, *cushion)),
+        Job::Man {
+            man,
+            cushion,
+            snap_x,
+        } => Some(coverage::man_goal(p, i, *man, *cushion, *snap_x)),
         Job::Zone(z) => Some(coverage::zone_goal(p, i, z)),
         Job::PlayBall => Some(if p.phase == Phase::Air {
             play_ball_goal(p, i)
@@ -324,6 +348,16 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
             let drive = Vec2::new(1.0, away * 0.8).normalized_or_zero();
             let me = p.players.pos[b];
             if p.engaged[b] != Some(d) {
+                if p.players.position[b] != Position::Ol {
+                    // A stalk block: get in his path to the ball and
+                    // mirror him, rather than chase him.
+                    let ball = p
+                        .holder
+                        .map_or(p.aim.unwrap_or(p.mesh), |h| p.players.pos[h]);
+                    let dp = p.players.pos[d];
+                    let spot = dp + (ball - dp).normalized_or_zero() * STALK;
+                    return Goal::with_speed(spot, p.players.vel[d].length());
+                }
                 // Go and meet him.
                 return Goal::through(them);
             }
@@ -344,7 +378,16 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
 
 fn rush_goal(p: &Play, i: usize, lane: f32, edge: bool, via: Option<(Vec2, u32)>) -> Goal {
     let me = p.players.pos[i];
-    let target = trench::rush_aim(me, qb_spot(p), lane, edge);
+    // An edge rusher who has beaten his man bends the corner: straight at
+    // the QB, where he'll be.
+    let free = p.past_block & (1 << i) != 0 && p.contest[i].is_none();
+    let target = if free {
+        let q = p.players.pos[p.qb];
+        let lead = (me.distance(q) / p.players.phys[i].speed).min(0.5);
+        q + p.players.vel[p.qb] * lead
+    } else {
+        trench::rush_aim(me, qb_spot(p), lane, edge)
+    };
     if p.tick < p.slip_until[i] {
         // Just beat a block: flatten to the QB past the blocker's hip.
         return Goal::through(target);
@@ -464,18 +507,26 @@ fn escort_goal(p: &Play, i: usize) -> Option<Goal> {
     })
 }
 
-/// Runs the ball carrier `c` along his best lane.
+/// Runs the ball carrier `c` along his best lane: flat out into daylight,
+/// throttled back (to `PATIENCE` of his speed) when it closes within a few
+/// steps, so he can still cut.
 fn steer(p: &Play, c: usize) -> Goal {
     let (heading, _) = lane(p, c);
-    Goal::through(p.players.pos[c] + heading * 5.0)
+    let clear = lane_time(p, c, heading);
+    let ph = &p.players.phys[c];
+    let open = (clear / OPEN_LANE).clamp(0.0, 1.0);
+    let pace = PATIENCE + (1.0 - PATIENCE) * open;
+    Goal::velocity(p.players.pos[c], heading * (ph.speed * pace), ph.cut)
 }
+
+/// Lane samples: seconds along each heading at the runner's top speed.
+const LANE_SAMPLES: [f32; 6] = [0.2, 0.4, 0.6, 0.85, 1.1, 1.4];
 
 /// Picks a runner's heading: of 17 headings within 80° of straight ahead,
 /// the one that gains the most ground before a tackler can meet him there,
 /// with a little credit for open space and for keeping his line. Returns it
 /// and the ground (yards) it gains.
 pub(crate) fn lane(p: &Play, c: usize) -> (Vec2, f32) {
-    const SAMPLES: [f32; 6] = [0.2, 0.4, 0.6, 0.85, 1.1, 1.4];
     let side = Side::of(c);
     let dir = side.attack_dir();
     let me = p.players.pos[c];
@@ -488,56 +539,96 @@ pub(crate) fn lane(p: &Play, c: usize) -> (Vec2, f32) {
     let pressing = me.x < p.los_x() - run_game::PRESS_DEPTH;
     let pull = p.scheme.map_or(0.4, |s| run_game::design_pull(s, pressing));
     let misjudge = side == Side::Offense;
-    // How long each tackler needs to reach a point.
-    let reach = |d: usize, q: Vec2| {
-        let mut t = p.players.pos[d].distance(q) / p.players.phys[d].speed;
-        if p.engaged[d].is_some() {
-            // Locked up by his blocker he's barely a threat; holding his
-            // own he can still shed into the lane.
-            let locked = p.contest[d].is_none_or(|c| c.edge < 0.0);
-            t += if locked { 1.2 } else { 0.5 };
-        }
-        if p.tick < p.stun_until[d] {
-            t += 0.5;
-        }
-        // Still in coverage: he has to see the runner first.
-        if matches!(p.job[d], Job::Man { .. } | Job::Zone(_)) {
-            t += p.players.skills[d].diagnose;
-        }
-        t
-    };
+    // Each heading: how far upfield it gets him before a tackler can be
+    // there, and the time to spare at the end of it.
+    let lanes: Vec<(Vec2, f32, f32)> = (0..p.vision_noise.len())
+        .map(|k| {
+            let angle = (-80.0 + 10.0 * k as f32).to_radians();
+            let heading = Vec2::new(dir * cos(angle), sin(angle));
+            let mut gained = 0.0;
+            let mut space = 0.0;
+            for t in LANE_SAMPLES {
+                let q = me + heading * (speed * t);
+                if q.y < 0.5 || q.y > FIELD_WIDTH - 0.5 {
+                    break;
+                }
+                let margin = margin_at(p, c, q, t);
+                if margin < 0.0 {
+                    break;
+                }
+                gained = (q.x - me.x) * dir;
+                space = margin.min(1.0);
+            }
+            (heading, gained, space)
+        })
+        .collect();
+    // The design only pulls him while its own lane is open: a filled hole
+    // sends him looking elsewhere.
+    let design_open = design.map_or(1.0, |aim| {
+        let to = (aim - me).normalized_or_zero();
+        let toward = lanes
+            .iter()
+            .max_by(|a, b| a.0.dot(to).total_cmp(&b.0.dot(to)))
+            .expect("there are headings");
+        (toward.1 / DESIGN_OPEN).clamp(0.2, 1.0)
+    });
     let mut best = (f32::NEG_INFINITY, Vec2::new(dir, 0.0), 0.0);
-    for (k, noise) in p.vision_noise.iter().enumerate() {
-        let angle = (-80.0 + 10.0 * k as f32).to_radians();
-        let heading = Vec2::new(dir * cos(angle), sin(angle));
-        let mut gained = 0.0;
-        let mut space = 0.0;
-        for t in SAMPLES {
-            let q = me + heading * (speed * t);
-            if q.y < 0.5 || q.y > FIELD_WIDTH - 0.5 {
-                break;
-            }
-            let margin = side
-                .opponents()
-                .map(|d| reach(d, q) - t)
-                .fold(f32::INFINITY, f32::min);
-            if margin < 0.0 {
-                break;
-            }
-            gained = (q.x - me.x) * dir;
-            space = margin.min(1.0);
-        }
+    for (&(heading, gained, space), noise) in lanes.iter().zip(&p.vision_noise) {
         let mut score = gained + space + 0.4 * heading.dot(heading_now);
         if misjudge {
             score += noise;
         }
         if let Some(aim) = design {
             let q = me + heading * speed * 0.6;
-            score -= (q.y - aim.y).abs() * pull;
+            score -= (q.y - aim.y).abs() * pull * design_open;
         }
         if score > best.0 {
             best = (score, heading, gained);
         }
     }
     (best.1, best.2)
+}
+
+/// How long (seconds) runner `c` can run along `heading` at top speed
+/// before a tackler could meet him.
+fn lane_time(p: &Play, c: usize, heading: Vec2) -> f32 {
+    let me = p.players.pos[c];
+    let speed = p.players.phys[c].speed;
+    let mut clear = 0.0;
+    for t in LANE_SAMPLES {
+        if margin_at(p, c, me + heading * (speed * t), t) < 0.0 {
+            break;
+        }
+        clear = t;
+    }
+    clear
+}
+
+/// Seconds to spare for runner `c` at `q`, `t` seconds from now: how much
+/// later than him the quickest tackler gets there.
+fn margin_at(p: &Play, c: usize, q: Vec2, t: f32) -> f32 {
+    Side::of(c)
+        .opponents()
+        .map(|d| reach_time(p, d, q) - t)
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// How long tackler `d` needs to reach `q`: later if he's blocked,
+/// stumbling, or still in coverage.
+fn reach_time(p: &Play, d: usize, q: Vec2) -> f32 {
+    let mut t = p.players.pos[d].distance(q) / p.players.phys[d].speed;
+    if p.engaged[d].is_some() {
+        // Locked up by his blocker he's barely a threat; holding his own he
+        // can still shed into the lane.
+        let locked = p.contest[d].is_none_or(|c| c.edge < 0.0);
+        t += if locked { 1.2 } else { 0.5 };
+    }
+    if p.tick < p.stun_until[d] {
+        t += 0.5;
+    }
+    // Still in coverage: he has to see the runner first.
+    if matches!(p.job[d], Job::Man { .. } | Job::Zone(_)) {
+        t += p.players.skills[d].diagnose;
+    }
+    t
 }

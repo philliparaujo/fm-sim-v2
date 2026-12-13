@@ -24,7 +24,7 @@ export type SimMeta = {
   /** Snapshot header length and per-player record length (floats). */
   layout: { header: number; stride: number };
   /** Bits in each player's snapshot flags. */
-  flags: { carrier: number; engaged: number; stunned: number; tracking: number; read: number };
+  flags: { carrier: number; engaged: number; stunned: number; tracking: number; read: number; down: number };
 };
 
 /** Slots within each player's snapshot record (see `write_snapshot` in sim/src/world.rs). */
@@ -96,13 +96,13 @@ export function loadSim(): Promise<SimMeta> {
   ready ??= init().then(() => {
     const [length, width, endzone, hashInset] = fieldDims();
     const [header, stride] = snapshotLayout();
-    const [carrier, engaged, stunned, tracking, read] = snapshotFlags();
+    const [carrier, engaged, stunned, tracking, read, down] = snapshotFlags();
     return {
       tickHz: tickHz(),
       gravity: gravity(),
       field: { length, width, endzone, hashInset },
       layout: { header, stride },
-      flags: { carrier, engaged, stunned, tracking, read },
+      flags: { carrier, engaged, stunned, tracking, read, down },
     };
   });
   return ready;

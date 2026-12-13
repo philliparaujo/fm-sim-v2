@@ -183,6 +183,20 @@ impl Goal {
     pub const fn with_speed(point: Vec2, exit_speed: f32) -> Self {
         Self { point, exit_speed }
     }
+
+    /// Run at velocity `v` from `from`: a point a step ahead along it, with
+    /// the exit speed set so the braking cap comes out at `v`'s speed (`cut`
+    /// is the runner's braking).
+    pub fn velocity(from: Vec2, v: Vec2, cut: f32) -> Self {
+        const STEP: f32 = 0.2;
+        let speed = v.length();
+        if speed < 0.05 {
+            return Self::arrive(from);
+        }
+        let d = speed * STEP;
+        let exit = (speed * speed - 2.0 * cut * d).max(0.0).sqrt();
+        Self::with_speed(from + v * STEP, exit)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -199,6 +213,9 @@ pub struct Players {
     pub goal: Vec<Option<Goal>>,
     pub speed_scale: Vec<f32>,
     pub accel_scale: Vec<f32>,
+    /// Carried along at his current velocity this tick, whatever his goal
+    /// (a juke's cut, a shove, a fall).
+    pub locked: Vec<bool>,
 }
 
 impl Players {
@@ -221,6 +238,7 @@ impl Players {
         self.goal.push(None);
         self.speed_scale.push(1.0);
         self.accel_scale.push(1.0);
+        self.locked.push(false);
     }
 
     pub fn airborne(&self, i: usize) -> bool {
@@ -245,6 +263,10 @@ impl Players {
                     self.z[i] = 0.0;
                     self.vz[i] = 0.0;
                 }
+                continue;
+            }
+            if self.locked[i] {
+                self.pos[i] += self.vel[i] * dt;
                 continue;
             }
             self.vel[i] = next_velocity(

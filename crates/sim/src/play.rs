@@ -20,6 +20,9 @@
 //!   (`GRAZE_MISS`); a rusher at the line bats it. Tipped balls
 //!   stay live. An opponent with his hands in the window too makes the catch
 //!   harder, and can punch it out (`PUNCH_OUT`).
+//! - A catch costs the receiver speed unless he takes it in stride: less
+//!   for a ball behind him, off his body or in traffic (`CATCH_KEEP` and
+//!   the costs after it).
 //! - A catch must be secured: for `SECURE` seconds (and until he lands, if he
 //!   caught it in the air) a hard hit can knock it loose, and his feet must
 //!   come down in bounds.
@@ -29,8 +32,12 @@
 //! within `PRESSURE_RANGE` of the passer.
 //!
 //! Tackles are duels (`duel`). A tackled runner and his tackler go down
-//! moving with their combined momentum (`FALL_TIME`), so a runner falls
-//! forward and a big hit drives him back.
+//! over `FALL_TIME`, moving with their combined momentum, and a runner
+//! still driving leans forward (`FALL_LEAN` × his drive): so he falls
+//! forward for a yard or so, and a big hit drives him back. The ball is
+//! spotted where he lands. Moves and shoves play out as short bursts
+//! (`burst`) the movement model doesn't steer, and a player knocked off his
+//! feet stays down (`floor`) for a while.
 //!
 //! Fumbles (plan §5.5): the ball pops out of the carrier's arm and bounces
 //! (`ball`). Players within `LOOSE_RANGE` go after it once they react. A
@@ -67,9 +74,7 @@ use crate::units::{
 };
 
 const SNAP_SPEED: f32 = 14.0;
-/// A defender this close (center to center) can tackle; past `TACKLE_SURE`
-/// his odds fall off linearly to `REACH_ODDS` at `TACKLE_RANGE` (an arm,
-/// a dive).
+/// A blocker and defender this close (center to center) engage.
 const ENGAGE_RANGE: f32 = 1.05;
 /// A pass blocker's reach: he punches a rusher this close.
 const PASS_ENGAGE_RANGE: f32 = 1.3;
@@ -78,8 +83,10 @@ const DISENGAGE_RANGE: f32 = 1.7;
 /// breaking contact pick their contest up where it was.
 const RESUME: f32 = 1.0;
 const HANDOFF_RANGE: f32 = 1.2;
-/// Seconds a tackled runner and his tackler keep moving before they're down.
-const FALL_TIME: f32 = 0.35;
+/// Seconds a tackled runner and his tackler fall before they're down, and
+/// the forward lean (yards/s) of a runner still driving.
+const FALL_TIME: f32 = 0.45;
+const FALL_LEAN: f32 = 1.8;
 const MAX_PLAY_SECONDS: f32 = 25.0;
 /// Loose balls: who goes after it, and how close (and low) a player must
 /// get to grab it; anyone within `SCRUM_RANGE` then fights for it. A
@@ -110,9 +117,12 @@ const HIT_AS_HE_THROWS: f32 = 1.0;
 const CROWDED: f32 = 0.4;
 const THROW_AWAY_SPEED: f32 = 18.0;
 /// The targeted receiver keeps running his route (the ball is thrown to
-/// it) and turns to play it this long before it gets there; a defender
-/// with his back to the passer picks it up `BACK_TURNED` late.
+/// it) and turns to play it this long before it gets there, or for the
+/// last `TRACK_SHARE` of a long flight (he finds a deep ball over his
+/// shoulder); a defender with his back to the passer picks it up
+/// `BACK_TURNED` late.
 const TARGET_ADJUST: f32 = 0.45;
+const TRACK_SHARE: f32 = 0.5;
 const BACK_TURNED: f32 = 0.5;
 /// Rushers within `HANDS_UP_RANGE` of the passer, facing him, get their hands
 /// up at the throw with these odds (lower if blocked), for `HANDS_UP_TIME`.
@@ -137,6 +147,16 @@ const GRAZE_MISS: f32 = 0.5;
 const TIP_RANGE: f32 = 10.0;
 /// Seconds a receiver has to hold on before the catch is his.
 const SECURE: f32 = 0.3;
+/// Speed a receiver keeps through a catch in stride, less `CATCH_BEHIND`
+/// per yard the ball is behind him, `CATCH_REACH` per yard it is off his
+/// body (to the side, or above or below his chest), and `CATCH_TRAFFIC` for
+/// a contested ball; never under `CATCH_MIN`.
+const CATCH_KEEP: f32 = 0.92;
+const CATCH_BEHIND: f32 = 0.45;
+const CATCH_REACH: f32 = 0.3;
+const CATCH_TRAFFIC: f32 = 0.3;
+const CATCH_MIN: f32 = 0.2;
+const CHEST: f32 = 1.3;
 /// A defender closing faster than `HIT_SPEED` (yards/s) on a receiver who
 /// hasn't secured the ball can knock it loose: `HIT_LOOSE` per yard/s over,
 /// up to `HIT_LOOSE_MAX`, less for good hands.
@@ -243,7 +263,9 @@ pub(crate) enum Job {
     },
     Man {
         man: usize,
+        /// Depth over him at the snap, and where he lined up downfield.
         cushion: f32,
+        snap_x: f32,
     },
     Zone(Zone),
     /// Go get the ball in the air.
@@ -265,7 +287,7 @@ pub(crate) struct PassInfo {
 
 /// A catch not yet secured.
 #[derive(Clone, Copy, Debug)]
-struct Secure {
+pub(crate) struct Secure {
     player: usize,
     until: u32,
     landed: bool,
@@ -346,11 +368,19 @@ pub struct Play {
     /// Defenders (bits) who engaged a pass blocker, and who beat one in the window.
     rush_engaged: u32,
     rush_won: u32,
+    /// Rushers (bits) who have beaten a pass block on this play.
+    pub(crate) past_block: u32,
     /// The same for run blocks on a run play: engaged, and shed in the window.
     run_engaged: u32,
     run_shed: u32,
     contact_x: Option<f32>,
     pub(crate) stun_until: Vec<u32>,
+    /// On the ground until this tick (shown in the viewer).
+    pub(crate) floored: Vec<u32>,
+    /// Velocity he's carried along at, whatever his goal, until a tick.
+    burst: Vec<Option<(Vec2, u32)>>,
+    /// A tackle going down: the carrier, his tackler, and when they land.
+    falling: Option<(usize, usize, u32)>,
     pub(crate) slip_until: Vec<u32>,
     pub(crate) tackle_ready: Vec<u32>,
     /// Each defender's duel with the ball carrier, once he's committed.
@@ -367,6 +397,8 @@ pub struct Play {
     pub(crate) qb_mesh: Vec2,
     pub(crate) aim: Option<Vec2>,
     pub(crate) pocket: Vec2,
+    /// He has taken his step up after the drop.
+    pub(crate) climbed: bool,
     pub(crate) progression: Vec<usize>,
     pub(crate) read_index: usize,
     pub(crate) read_since: u32,
@@ -379,7 +411,7 @@ pub struct Play {
     /// throw it away).
     pub(crate) windup: Option<(u32, Option<usize>)>,
     hands_up: Vec<u32>,
-    secure: Option<Secure>,
+    pub(crate) secure: Option<Secure>,
     /// Ring buffer of offensive (position, velocity) per tick.
     trail: Vec<[(Vec2, Vec2); 11]>,
     trail_head: usize,
@@ -449,10 +481,14 @@ impl Play {
             pressure_at: None,
             rush_engaged: 0,
             rush_won: 0,
+            past_block: 0,
             run_engaged: 0,
             run_shed: 0,
             contact_x: None,
             stun_until: vec![0; ON_FIELD],
+            floored: vec![0; ON_FIELD],
+            burst: vec![None; ON_FIELD],
+            falling: None,
             slip_until: vec![0; ON_FIELD],
             tackle_ready: vec![0; ON_FIELD],
             duel: vec![None; ON_FIELD],
@@ -466,6 +502,7 @@ impl Play {
             qb_mesh: Vec2::ZERO,
             aim: None,
             pocket: off_spots[qb],
+            climbed: false,
             progression: Vec::new(),
             read_index: 0,
             read_since: 0,
@@ -509,6 +546,19 @@ impl Play {
             agents::think(self);
         }
         self.apply_scales();
+        for i in 0..ON_FIELD {
+            let locked = match self.burst[i] {
+                Some((v, until)) if self.tick <= until => {
+                    self.players.vel[i] = v;
+                    true
+                }
+                _ => {
+                    self.burst[i] = None;
+                    false
+                }
+            };
+            self.players.locked[i] = locked;
+        }
         self.players.step(DT);
         collide::resolve(&mut self.players, self.holder);
         self.record_trail();
@@ -573,6 +623,7 @@ impl Play {
                 Assignment::Man(r) => Job::Man {
                     man: r,
                     cushion: (me.x - self.players.pos[r].x).max(1.0),
+                    snap_x: self.players.pos[r].x,
                 },
                 Assignment::Zone(z) => Job::Zone(z),
             };
@@ -884,6 +935,13 @@ impl Play {
     }
 
     fn interact(&mut self, prev_ball: Vec3) {
+        if let Some((h, d, until)) = self.falling {
+            if self.tick >= until {
+                self.falling = None;
+                self.down(h, d);
+            }
+            return;
+        }
         match self.phase {
             Phase::Snap { arrive } if self.tick >= arrive => {
                 self.holder = Some(self.qb);
@@ -1080,12 +1138,51 @@ impl Play {
         matches!(self.job[d], Job::Rush { .. })
     }
 
+    /// Carries player `i` along at `v` for `seconds`, whatever his goal.
+    pub(crate) fn burst(&mut self, i: usize, v: Vec2, seconds: f32) {
+        self.burst[i] = Some((v, self.tick + seconds_to_ticks(seconds)));
+        self.players.vel[i] = v;
+    }
+
+    /// Knocks player `i` off his feet for `seconds` (he can't move or tackle).
+    pub(crate) fn floor(&mut self, i: usize, seconds: f32) {
+        let until = self.tick + seconds_to_ticks(seconds);
+        self.floored[i] = self.floored[i].max(until);
+        self.stun_until[i] = self.stun_until[i].max(until);
+    }
+
+    pub(crate) fn falling(&self) -> bool {
+        self.falling.is_some()
+    }
+
+    /// Carrier `h` is brought down by `d`: the two fall together, moving with
+    /// their combined momentum, the carrier leaning forward if he's still
+    /// driving; the ball is spotted where he lands (`down`).
     pub(crate) fn tackled(&mut self, h: usize, d: usize) {
         self.wrap = None;
-        // The two go down together, moving with their combined momentum.
+        self.duel.fill(None);
         let (mc, md) = (self.players.phys[h].mass, self.players.phys[d].mass);
-        let pile = (self.players.vel[h] * mc + self.players.vel[d] * md) / (mc + md);
-        let mut spot = self.players.pos[h] + pile * FALL_TIME;
+        let mut pile = (self.players.vel[h] * mc + self.players.vel[d] * md) / (mc + md);
+        let forward = if Side::of(h) == Side::Offense {
+            1.0
+        } else {
+            -1.0
+        };
+        if pile.x * forward > -1.0 {
+            let sk = self.players.skills[h];
+            let drive = mc / 215.0 * (0.7 + 0.6 * sk.truck);
+            pile.x += forward * FALL_LEAN * drive;
+        }
+        for i in [h, d] {
+            self.burst(i, pile, FALL_TIME);
+            self.floor(i, FALL_TIME + 0.6);
+        }
+        self.falling = Some((h, d, self.tick + seconds_to_ticks(FALL_TIME)));
+    }
+
+    /// The tackle lands: spot the ball.
+    fn down(&mut self, h: usize, d: usize) {
+        let mut spot = self.players.pos[h];
         spot.y = spot.y.clamp(0.0, FIELD_WIDTH);
         let offense_carrier = Side::of(h) == Side::Offense;
         if offense_carrier && self.is_pass() && self.phase == Phase::Backfield && h == self.qb {
@@ -1264,6 +1361,21 @@ impl Play {
         });
         self.holder = Some(i);
         self.phase = Phase::Run;
+        if !self.players.airborne(i) {
+            // Only a ball he takes in stride keeps him at speed.
+            let v = self.players.vel[i];
+            let heading = v.normalized_or_zero();
+            let off = self.ball.pos.xy() - at;
+            let ahead = off.dot(heading);
+            let side = (off - heading * ahead).length();
+            let height = (self.ball.pos.z - CHEST).abs();
+            let traffic = if contested { CATCH_TRAFFIC } else { 0.0 };
+            let keep = CATCH_KEEP
+                - CATCH_BEHIND * (-ahead).max(0.0)
+                - CATCH_REACH * (side + height)
+                - traffic;
+            self.players.vel[i] = v * keep.clamp(CATCH_MIN, CATCH_KEEP);
+        }
         self.secure = Some(Secure {
             player: i,
             until: self.tick + seconds_to_ticks(SECURE),
@@ -1569,7 +1681,9 @@ impl Play {
             else {
                 continue;
             };
-            let reach = if kind == BlockKind::Pass {
+            // Pass sets and stalk blocks in space reach further than a
+            // lineman firing off the ball.
+            let reach = if kind == BlockKind::Pass || self.players.position[b] != Position::Ol {
                 PASS_ENGAGE_RANGE
             } else {
                 ENGAGE_RANGE
@@ -1647,7 +1761,9 @@ impl Play {
 
     /// Who picks the ball up, and when.
     fn start_tracking(&mut self, target: usize, flight: f32) {
-        let adjust = (flight - TARGET_ADJUST).max(0.1);
+        let adjust = (flight - TARGET_ADJUST)
+            .min(flight * (1.0 - TRACK_SHARE))
+            .max(0.1);
         self.schedule(target, (adjust, adjust), Job::PlayBall);
         let qb_at = self.players.pos[self.qb];
         for d in DEFENSE {
@@ -1723,6 +1839,7 @@ impl Play {
         self.slip_until[d] = self.tick + seconds_to_ticks(0.4);
         match contest {
             Some(c) if c.pass => {
+                self.past_block |= 1 << d;
                 if self.tick as f32 * DT <= RUSH_WIN_WINDOW {
                     self.rush_won |= 1 << d;
                 }
@@ -1941,12 +2058,14 @@ mod tests {
             let r = p.run().clone();
             let has = |f: fn(&EventKind) -> bool| p.events.iter().any(|e| f(&e.kind));
             match r.kind {
-                // A scrambler may run it himself.
+                // A scrambler may run it himself; a strip sack may be
+                // recovered by anyone.
                 PlayKind::Pass => assert!(
                     has(|k| matches!(k, EventKind::Throw { .. } | EventKind::ThrowAway { .. }))
                         || r.outcome == Outcome::Sack
                         || r.outcome == Outcome::Safety
-                        || r.scramble,
+                        || r.scramble
+                        || r.fumble,
                     "seed {seed}: {r:?}"
                 ),
                 PlayKind::Run => {

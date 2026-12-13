@@ -5,7 +5,7 @@
 use sim::World;
 use sim::units::{ENDZONE_DEPTH, FIELD_WIDTH, GRAVITY, HASH_INSET, TICK_HZ, TOTAL_LENGTH};
 use sim::world::{
-    FLAG_CARRIER, FLAG_ENGAGED, FLAG_READ, FLAG_STUNNED, FLAG_TRACKING, SNAPSHOT_HEADER,
+    FLAG_CARRIER, FLAG_DOWN, FLAG_ENGAGED, FLAG_READ, FLAG_STUNNED, FLAG_TRACKING, SNAPSHOT_HEADER,
     SNAPSHOT_STRIDE,
 };
 use wasm_bindgen::prelude::*;
@@ -79,7 +79,7 @@ pub fn snapshot_layout() -> Vec<u32> {
     vec![SNAPSHOT_HEADER as u32, SNAPSHOT_STRIDE as u32]
 }
 
-/// Per-player flag bits: [carrier, engaged, stunned, tracking, read].
+/// Per-player flag bits: [carrier, engaged, stunned, tracking, read, down].
 #[wasm_bindgen(js_name = snapshotFlags)]
 pub fn snapshot_flags() -> Vec<u8> {
     vec![
@@ -88,6 +88,7 @@ pub fn snapshot_flags() -> Vec<u8> {
         FLAG_STUNNED,
         FLAG_TRACKING,
         FLAG_READ,
+        FLAG_DOWN,
     ]
 }
 

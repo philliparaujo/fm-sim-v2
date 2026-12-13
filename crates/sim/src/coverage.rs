@@ -6,8 +6,13 @@
 //!   that picture to the present. When the receiver breaks, the defender keeps
 //!   driving the old way until he sees it, and that is where separation
 //!   comes from: sharper breaks and slower mirrors make more. He starts at
-//!   his alignment cushion and closes at `CLOSE_RATE` to a trail position:
-//!   over the top with no deep help (Cover 0), a step under it otherwise.
+//!   his alignment cushion and gives ground as the receiver eats it
+//!   (`CLOSE_RATE` of every yard he runs), so an off defender backpedals at
+//!   the snap and turns to run over the last `TURN` yards of it. He settles in a trail
+//!   position: over the top with no deep help (Cover 0), at the hip
+//!   otherwise. He runs at the velocity he sees the receiver run (less what
+//!   the cushion gives up), corrected toward that spot at `CATCH_UP` per
+//!   second: in phase with him, a reaction time behind.
 //! - Press: a defender aligned on his man jams him at the snap. Winning
 //!   (odds from force) delays the release; a whiff leaves him stumbling.
 //! - Zone: a defender sinks to his landmark and plays the most dangerous
@@ -25,10 +30,14 @@ use crate::math::{Vec2, lerp, side_sign};
 use crate::play::{Job, Play};
 use crate::playbook::Coverage;
 use crate::players::{DEFENSE, Goal, OFFENSE};
-use crate::units::{DT, seconds_to_ticks};
+use crate::units::seconds_to_ticks;
 
-/// How fast a man defender eats his cushion, yards/s.
-const CLOSE_RATE: f32 = 4.0;
+/// Cushion the receiver eats per yard he runs downfield.
+const CLOSE_RATE: f32 = 0.5;
+/// Cushion left (yards over the trail) at which he starts turning to run.
+const TURN: f32 = 4.0;
+/// Share of the gap to his spot a man defender makes up per second.
+const CATCH_UP: f32 = 2.5;
 /// Trail depth over the receiver: with no help, and with deep help.
 const TRAIL_NO_HELP: f32 = 0.9;
 const TRAIL_HELP: f32 = 0.3;
@@ -62,21 +71,31 @@ const OVER_THE_TOP_PER_SPEED: f32 = 0.2;
 /// back to his landmark, so he gets there at a backpedal (about 5 yards/s).
 const BAIL_STEP: f32 = 1.0;
 
-pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32) -> Goal {
+pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32) -> Goal {
     let lag = p.players.skills[d].mirror;
     let (rp, rv) = p.lagged(man, lag);
     // Where he thinks the receiver is now, from what he saw `lag` ago.
     let seen = rp + rv * lag;
-    let t = p.tick as f32 * DT;
     let trail = if p.setup.defense.coverage == Coverage::Cover0 {
         TRAIL_NO_HELP
     } else {
         TRAIL_HELP
     };
     let inside = side_sign(p.ball_y() - seen.y);
-    let cushion_now = (cushion - CLOSE_RATE * t).max(trail);
+    // Every yard he runs downfield eats `CLOSE_RATE` of the cushion, so
+    // until it's gone the defender gives ground at the rest of his speed.
+    let ran = (seen.x - snap_x).max(0.0);
+    let left = cushion - CLOSE_RATE * ran;
+    let cushion_now = left.max(trail);
     let spot = seen + Vec2::new(cushion_now, inside * LEVERAGE);
-    Goal::with_speed(spot, rv.length())
+    // He opens up and runs over the last `TURN` yards of cushion, so he's
+    // at the receiver's speed by the time it's gone.
+    let turning = ((left - trail) / TURN).clamp(0.0, 1.0);
+    let eaten = rv.x.max(0.0) * CLOSE_RATE * turning;
+    let me = p.players.pos[d];
+    let ph = &p.players.phys[d];
+    let v = (rv - Vec2::new(eaten, 0.0) + (spot - me) * CATCH_UP).clamp_length(ph.speed);
+    Goal::velocity(me, v, ph.cut)
 }
 
 pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {

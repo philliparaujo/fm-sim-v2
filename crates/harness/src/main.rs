@@ -203,9 +203,8 @@ struct Contest {
     by_target: std::collections::BTreeMap<&'static str, (u32, u32, f32, u32)>,
     /// By coverage: (separation sum, catches).
     by_coverage: std::collections::BTreeMap<&'static str, (f32, u32)>,
-    /// By the target's route, against man (true) or zone: (targets,
-    /// completions, separation sum, catches).
-    by_route: std::collections::BTreeMap<(&'static str, bool), (u32, u32, f32, u32)>,
+    /// By the target's route, against man (true) or zone.
+    by_route: std::collections::BTreeMap<(&'static str, bool), RouteRow>,
     /// By throw depth past the line (under 10, 10–20, 20+): targets,
     /// completions, the receiver got a hand on it, he failed to hold it,
     /// and summed distance from the aim spot where the ball passes it.
@@ -257,6 +256,7 @@ impl Contest {
         let route_row = self.by_route.entry((route, man)).or_default();
         route_row.0 += 1;
         route_row.1 += u32::from(complete);
+        route_row.4 += r.yac.unwrap_or(0.0);
         // How far from the aim spot the ball is when it passes it.
         let (from, vel, aim) = (
             Vec3::new(ox, oy, oz),
@@ -423,16 +423,18 @@ impl Contest {
                 Line::per(miss, n)
             );
         }
-        println!("  by route (man | zone): targets, comp, separation at catch");
+        println!("  by route (man | zone): targets, comp, separation at catch, yards after catch");
         let routes: std::collections::BTreeSet<&str> =
             self.by_route.keys().map(|&(r, _)| r).collect();
         for r in routes {
             let cell = |man: bool| {
-                let (n, c, sep, caught) = self.by_route.get(&(r, man)).copied().unwrap_or_default();
+                let (n, c, sep, caught, yac) =
+                    self.by_route.get(&(r, man)).copied().unwrap_or_default();
                 format!(
-                    "{n:>5} {:>4.0}% {:>4.1}",
+                    "{n:>5} {:>4.0}% {:>4.1} {:>4.1}",
                     Line::pct(c, n),
-                    Line::per(sep, caught)
+                    Line::per(sep, caught),
+                    Line::per(yac, c)
                 )
             };
             println!("    {r:<10} {}  |  {}", cell(true), cell(false));
@@ -444,6 +446,10 @@ impl Contest {
         );
     }
 }
+
+/// One route against man or zone: targets, completions, separation sum,
+/// catches, yards after the catch.
+type RouteRow = (u32, u32, f32, u32, f32);
 
 /// The line of scrimmage: pass rush, pressure, scrambles and how runs got
 /// their yards.
@@ -465,6 +471,9 @@ struct Trench {
     /// Pass-rush wins within 2.5 s by ends and by interior linemen.
     edge_wins: u32,
     inside_wins: u32,
+    /// Pressures and sacks by ends, tackles and everyone else.
+    pressure_by: [u32; 3],
+    sack_by: [u32; 3],
     /// Run plays: defenders engaged by a run blocker, and those who shed
     /// within 2.5 s.
     run_blocked: u32,
@@ -493,6 +502,18 @@ impl Trench {
                     }
                 }
                 EventKind::Shed { .. } => self.sheds += 1,
+                EventKind::Pressure { by } | EventKind::Sack { by, .. } => {
+                    let k = match play.roles[usize::from(by)] {
+                        Role::DeL | Role::DeR => 0,
+                        Role::DtL | Role::DtR => 1,
+                        _ => 2,
+                    };
+                    if matches!(e.kind, EventKind::Sack { .. }) {
+                        self.sack_by[k] += 1;
+                    } else {
+                        self.pressure_by[k] += 1;
+                    }
+                }
                 _ => {}
             }
         }
@@ -575,6 +596,20 @@ impl Trench {
             Line::per(self.edge_wins as f32, self.dropbacks),
             Line::per(self.inside_wins as f32, self.dropbacks),
         );
+        let share = |v: [u32; 3]| {
+            let n: u32 = v.iter().sum();
+            format!(
+                "ends {:.0}%, tackles {:.0}%, others {:.0}%",
+                Line::pct(v[0], n),
+                Line::pct(v[1], n),
+                Line::pct(v[2], n)
+            )
+        };
+        println!(
+            "  pressures by: {}; sacks by: {}",
+            share(self.pressure_by),
+            share(self.sack_by)
+        );
         let total: u32 = self.moves.values().sum();
         let moves: Vec<String> = self
             .moves
@@ -648,6 +683,8 @@ struct OpenField {
     catch_after: f32,
     /// Catches by yards after the catch: under 3, 3-5, 6-9, 10-19, 20+.
     yac_bins: [u32; 5],
+    /// Runs with contact by yards after it: under 0, 0-1, 1-3, 3-5, 5-10, 10+.
+    after_bins: [u32; 6],
     /// Tackles, and how many of them had more than one tackler on.
     tackles: u32,
     gang_tackles: u32,
@@ -747,6 +784,15 @@ impl OpenField {
             self.contact_runs += 1;
             self.before += x;
             self.after += r.yards - x;
+            let bin = match r.yards - x {
+                y if y < 0.0 => 0,
+                y if y < 1.0 => 1,
+                y if y < 3.0 => 2,
+                y if y < 5.0 => 3,
+                y if y < 10.0 => 4,
+                _ => 5,
+            };
+            self.after_bins[bin] += 1;
         }
         if let Some(yac) = r.yac {
             let bin = match yac {
@@ -795,6 +841,12 @@ impl OpenField {
             Line::per(self.catch_before, self.contact_catches),
             Line::per(self.catch_after, self.contact_catches),
         );
+        let bins: Vec<String> = ["<0", "0-1", "1-3", "3-5", "5-10", "10+"]
+            .iter()
+            .zip(self.after_bins)
+            .map(|(k, n)| format!("{k} {:.0}%", Line::pct(n, self.contact_runs)))
+            .collect();
+        println!("  runs, yards after contact: {}", bins.join(", "));
         let catches: u32 = self.yac_bins.iter().sum();
         let bins: Vec<String> = ["<3", "3-5", "6-9", "10-19", "20+"]
             .iter()
