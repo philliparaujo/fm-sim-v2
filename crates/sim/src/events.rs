@@ -114,9 +114,25 @@ pub enum EventKind {
     Scramble {
         passer: u8,
     },
-    MissedTackle {
+    /// A ball carrier's duel with a tackler: the carrier's move, the
+    /// tackler's technique, and how it came out: "escaped", "wrapped" (held
+    /// up), "down", "pushed" (toward the sideline and held), "gang" (joined
+    /// a pile) or "broke free" (out of a pile).
+    Duel {
         carrier: u8,
         defender: u8,
+        mv: &'static str,
+        tech: &'static str,
+        result: &'static str,
+    },
+    Fumble {
+        carrier: u8,
+        by: u8,
+    },
+    /// Fell on a loose ball, or scooped it up on the run.
+    Recovery {
+        player: u8,
+        scoop: bool,
     },
     Tackle {
         carrier: u8,
@@ -155,6 +171,8 @@ pub enum Outcome {
     Sack,
     Safety,
     Whistle,
+    /// The defense recovered a fumble.
+    FumbleLost,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -162,7 +180,8 @@ pub struct PlayResult {
     pub kind: PlayKind,
     pub outcome: Outcome,
     /// Yards gained by the offense from the line of scrimmage (0 on
-    /// incompletions and interceptions).
+    /// incompletions and interceptions; to where the ball came out on a
+    /// lost fumble).
     pub yards: f32,
     /// Where the ball ended up.
     pub spot_x: f32,
@@ -178,7 +197,7 @@ pub struct PlayResult {
     /// Whoever had the ball when the play ended.
     pub carrier: Option<u8>,
     pub throwaway: bool,
-    /// An interception returned for a touchdown.
+    /// An interception or lost fumble returned for a touchdown.
     pub defensive_td: bool,
     /// Pass rush: rushers who engaged a blocker, and how many of them beat
     /// it within 2.5 s of the snap.
@@ -192,8 +211,11 @@ pub struct PlayResult {
     /// passer, if one did before the ball was out.
     pub pressure: Option<f32>,
     pub scramble: bool,
-    /// Runs: yards past the line where a defender first got to the runner.
+    /// Yards past the line where a defender first got to the offense's ball
+    /// carrier (a runner, a receiver after the catch, a scrambling QB).
     pub contact_x: Option<f32>,
+    /// The ball came loose at some point (whoever recovered).
+    pub fumble: bool,
 }
 
 impl PlayResult {

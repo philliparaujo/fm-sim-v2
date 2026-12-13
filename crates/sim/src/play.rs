@@ -28,15 +28,17 @@
 //! (`run_game`). Pressure is logged when an unblocked defender first gets
 //! within `PRESSURE_RANGE` of the passer.
 //!
-//! Tackles (a placeholder until Phase 4's duels): a defender within
-//! `TACKLE_RANGE` gets a chance, surest inside `TACKLE_SURE`. A blocked
-//! defender only gets a hand on the runner once he's holding his own in
-//! the block, at reduced odds (`ENGAGED_TACKLE`); a rusher still fooled by
-//! a draw doesn't see who has the ball. A runner who slips a grab or breaks
-//! a tackle loses speed (`GRABBED_SPEED`, `BROKEN_TACKLE_SPEED`); a
-//! tackled runner and his tackler go down moving with their combined
-//! momentum (`FALL_TIME`), so a runner falls forward and a big hit drives
-//! him back.
+//! Tackles are duels (`duel`). A tackled runner and his tackler go down
+//! moving with their combined momentum (`FALL_TIME`), so a runner falls
+//! forward and a big hit drives him back.
+//!
+//! Fumbles (plan §5.5): the ball pops out of the carrier's arm and bounces
+//! (`ball`). Players within `LOOSE_RANGE` go after it once they react. A
+//! player who gets to it (`RECOVER_RANGE`, low enough to grab) wins it, or
+//! with others around it, a scrum does: weighted by how close each is,
+//! his `hands` and his mass. A recoverer running clear of opponents scoops
+//! it and keeps going; otherwise he falls on it and the play is dead. A
+//! ball out of bounds stays with the team that fumbled it.
 
 use serde::Serialize;
 
@@ -45,6 +47,7 @@ use crate::ball::{Ball, BallState, REST_HEIGHT, launch_velocity};
 use crate::collide;
 use crate::coverage;
 use crate::defense::{self, Assignment, Zone, ZoneKind};
+use crate::duel::{self, Duel, Wrap};
 use crate::events::{Event, EventKind, Outcome, PlayKind, PlayResult};
 use crate::formation::{LINE_DEPTH, OffenseRead};
 use crate::math::{Vec2, Vec3, side_sign};
@@ -67,9 +70,6 @@ const SNAP_SPEED: f32 = 14.0;
 /// A defender this close (center to center) can tackle; past `TACKLE_SURE`
 /// his odds fall off linearly to `REACH_ODDS` at `TACKLE_RANGE` (an arm,
 /// a dive).
-const TACKLE_RANGE: f32 = 1.4;
-const TACKLE_SURE: f32 = 1.0;
-const REACH_ODDS: f32 = 0.4;
 const ENGAGE_RANGE: f32 = 1.05;
 /// A pass blocker's reach: he punches a rusher this close.
 const PASS_ENGAGE_RANGE: f32 = 1.3;
@@ -78,18 +78,19 @@ const DISENGAGE_RANGE: f32 = 1.7;
 /// breaking contact pick their contest up where it was.
 const RESUME: f32 = 1.0;
 const HANDOFF_RANGE: f32 = 1.2;
-/// A blocked defender can only arm-tackle, and only once he's holding his
-/// own in the block (`edge` ≥ 0): his tackle odds scale by this, rising to
-/// `ENGAGED_TACKLE_WINNING` as he wins it (`edge` 1).
-const ENGAGED_TACKLE: f32 = 0.25;
-const ENGAGED_TACKLE_WINNING: f32 = 0.6;
-/// A runner who breaks a tackle keeps this share of his speed; one who
-/// slips a blocked or stretched-out defender's grab keeps more.
-const BROKEN_TACKLE_SPEED: f32 = 0.6;
-const GRABBED_SPEED: f32 = 0.65;
 /// Seconds a tackled runner and his tackler keep moving before they're down.
 const FALL_TIME: f32 = 0.35;
 const MAX_PLAY_SECONDS: f32 = 25.0;
+/// Loose balls: who goes after it, and how close (and low) a player must
+/// get to grab it; anyone within `SCRUM_RANGE` then fights for it. A
+/// recoverer this fast with no opponent within `SCOOP_CLEAR` picks it up
+/// on the run.
+const LOOSE_RANGE: f32 = 15.0;
+const RECOVER_RANGE: f32 = 0.8;
+const RECOVER_HEIGHT: f32 = 1.0;
+const SCRUM_RANGE: f32 = 1.6;
+const SCOOP_SPEED: f32 = 3.0;
+const SCOOP_CLEAR: f32 = 2.0;
 /// An unblocked defender this close to the passer is pressure.
 const PRESSURE_RANGE: f32 = 2.5;
 /// A rusher who beats his block this soon after the snap counts as a
@@ -143,6 +144,8 @@ const HIT_RANGE: f32 = 1.0;
 const HIT_SPEED: f32 = 4.0;
 const HIT_LOOSE: f32 = 0.08;
 const HIT_LOOSE_MAX: f32 = 0.45;
+/// Seconds before a receiver's teammates turn into blockers after the catch.
+const ESCORT_REACT: (f32, f32) = (0.4, 0.8);
 /// Goal lines as field x.
 pub(crate) const GOAL_OFFENSE: f32 = ENDZONE_DEPTH + FIELD_LENGTH;
 pub(crate) const GOAL_DEFENSE: f32 = ENDZONE_DEPTH;
@@ -196,6 +199,8 @@ pub enum Phase {
     Air,
     /// Someone is running with the ball after a handoff, catch or interception.
     Run,
+    /// A fumble on the ground (or bouncing).
+    Loose,
     Dead,
 }
 
@@ -246,6 +251,8 @@ pub(crate) enum Job {
     Pursue,
     /// Block for a teammate with the ball.
     Escort,
+    /// Go get the loose ball.
+    Recover,
     Idle,
 }
 
@@ -345,7 +352,14 @@ pub struct Play {
     contact_x: Option<f32>,
     pub(crate) stun_until: Vec<u32>,
     pub(crate) slip_until: Vec<u32>,
-    tackle_ready: Vec<u32>,
+    pub(crate) tackle_ready: Vec<u32>,
+    /// Each defender's duel with the ball carrier, once he's committed.
+    pub(crate) duel: Vec<Option<Duel>>,
+    /// The ball carrier being held up.
+    pub(crate) wrap: Option<Wrap>,
+    /// Where the ball first came out, and whether the defense has it now.
+    fumble_x: Option<f32>,
+    fumble_lost: bool,
     touch_ready: Vec<u32>,
     pub(crate) qb: usize,
     pub(crate) carrier: Option<usize>,
@@ -441,6 +455,10 @@ impl Play {
             stun_until: vec![0; ON_FIELD],
             slip_until: vec![0; ON_FIELD],
             tackle_ready: vec![0; ON_FIELD],
+            duel: vec![None; ON_FIELD],
+            wrap: None,
+            fumble_x: None,
+            fumble_lost: false,
             touch_ready: vec![0; ON_FIELD],
             qb,
             carrier: None,
@@ -822,7 +840,9 @@ impl Play {
 
     fn apply_scales(&mut self) {
         for i in 0..ON_FIELD {
-            let (speed, accel) = if self.tick < self.stun_until[i] {
+            let (speed, accel) = if let Some(scale) = duel::wrap_scale(self, i) {
+                (scale, 1.0)
+            } else if self.tick < self.stun_until[i] {
                 (0.6, 0.35)
             } else if self.engaged[i].is_some() {
                 trench::scales(self, i)
@@ -914,10 +934,16 @@ impl Play {
                     }
                 }
             }
-            Phase::Run if self.secure.is_some() => self.securing(),
+            Phase::Loose => self.check_recovery(),
             Phase::Run => {
-                if let Some(h) = self.holder {
-                    self.check_boundaries(h);
+                if self.secure.is_some() {
+                    self.securing();
+                }
+                if let (Phase::Run, Some(h)) = (self.phase, self.holder) {
+                    // A catch in the air is judged where he comes down.
+                    if self.secure.is_none() || !self.players.airborne(h) {
+                        self.check_boundaries(h);
+                    }
                     if self.phase != Phase::Dead {
                         self.check_tackles(h);
                     }
@@ -1034,63 +1060,28 @@ impl Play {
     }
 
     fn check_tackles(&mut self, h: usize) {
-        let me = self.players.pos[h];
+        duel::contact(self, h);
+    }
+
+    /// A defender gets his hands on the ball carrier `h`: the first time
+    /// marks where contact came (offense carriers past the pocket).
+    pub(crate) fn touched(&mut self, h: usize) {
         if self.contact_x.is_none()
-            && (Some(h) == self.carrier || (h == self.qb && self.scramble))
-            && Side::of(h)
-                .opponents()
-                .any(|d| self.players.pos[d].distance(me) <= TACKLE_RANGE)
+            && Side::of(h) == Side::Offense
+            && (h != self.qb || self.scramble || self.phase == Phase::Run)
         {
-            self.contact_x = Some(me.x - self.los_x());
-        }
-        let carrier_momentum = self.players.phys[h].mass * self.players.vel[h].length();
-        for d in Side::of(h).opponents() {
-            // A defender his blocker controls can't get a hand free.
-            let locked = self.engaged[d].is_some() && self.contest[d].is_none_or(|c| c.edge < 0.0);
-            // Still rushing the passer after a draw handoff: he hasn't seen
-            // who has the ball.
-            let fooled = h != self.qb && matches!(self.job[d], Job::Rush { .. });
-            if locked
-                || fooled
-                || self.tick < self.tackle_ready[d]
-                || self.tick < self.stun_until[d]
-                || self.players.pos[d].distance(me) > TACKLE_RANGE
-            {
-                continue;
-            }
-            let in_pocket = self.phase == Phase::Backfield;
-            let mut chance = if in_pocket { 0.8 } else { 0.68 };
-            let reach = ((self.players.pos[d].distance(me) - TACKLE_SURE)
-                / (TACKLE_RANGE - TACKLE_SURE))
-                .clamp(0.0, 1.0);
-            chance *= 1.0 - (1.0 - REACH_ODDS) * reach;
-            let momentum = self.players.phys[d].mass * self.players.vel[d].length();
-            chance += 0.12 * (momentum - carrier_momentum) / (momentum + carrier_momentum + 1.0);
-            if self.engaged[d].is_some() {
-                let edge = self.contest[d].map_or(0.0, |c| c.edge.clamp(0.0, 1.0));
-                chance *= ENGAGED_TACKLE + (ENGAGED_TACKLE_WINNING - ENGAGED_TACKLE) * edge;
-            }
-            if self.rng.chance(chance) {
-                self.tackled(h, d);
-                return;
-            }
-            self.tackle_ready[d] = self.tick + seconds_to_ticks(0.8);
-            if self.engaged[d].is_some() || reach > 0.0 {
-                // A hand on him from a blocked or stretched-out defender:
-                // it slows him, but it was never a real shot.
-                self.players.vel[h] = self.players.vel[h] * GRABBED_SPEED;
-                continue;
-            }
-            self.event(EventKind::MissedTackle {
-                carrier: h as u8,
-                defender: d as u8,
-            });
-            self.players.vel[h] = self.players.vel[h] * BROKEN_TACKLE_SPEED;
-            self.stun_until[d] = self.tick + seconds_to_ticks(0.5);
+            self.contact_x = Some(self.players.pos[h].x - self.los_x());
         }
     }
 
-    fn tackled(&mut self, h: usize, d: usize) {
+    /// Still rushing the passer after a draw handoff: he hasn't seen who
+    /// has the ball.
+    pub(crate) fn fooled(&self, d: usize) -> bool {
+        matches!(self.job[d], Job::Rush { .. })
+    }
+
+    pub(crate) fn tackled(&mut self, h: usize, d: usize) {
+        self.wrap = None;
         // The two go down together, moving with their combined momentum.
         let (mc, md) = (self.players.phys[h].mass, self.players.phys[d].mass);
         let pile = (self.players.vel[h] * mc + self.players.vel[d] * md) / (mc + md);
@@ -1285,8 +1276,13 @@ impl Play {
             self.schedule(d, (0.1, 0.4), Job::Pursue);
         }
         for o in OFFENSE.filter(|&o| o != i) {
-            self.job[o] = if o == self.qb { Job::Idle } else { Job::Escort };
             self.pending[o] = None;
+            if o == self.qb {
+                self.job[o] = Job::Idle;
+            } else {
+                // Teammates see the catch and turn to block.
+                self.schedule(o, ESCORT_REACT, Job::Escort);
+            }
         }
         self.securing();
     }
@@ -1401,6 +1397,137 @@ impl Play {
             }
             let r = self.players.skills[i].reaction;
             self.schedule(i, (r, r + 0.15), Job::PlayBall);
+        }
+    }
+
+    /// A catch still being secured when the play goes on without it (he's
+    /// down, out, in the end zone, or fumbles) was a catch.
+    fn secured(&mut self) {
+        if let Some(s) = self.secure.take() {
+            self.catch_x = Some(s.at.x);
+        }
+    }
+
+    /// The ball comes out of `h`'s arm, knocked loose by `by`.
+    pub(crate) fn fumble(&mut self, h: usize, by: usize) {
+        self.event(EventKind::Fumble {
+            carrier: h as u8,
+            by: by as u8,
+        });
+        let at = self.players.pos[h];
+        if self.fumble_x.is_none() {
+            self.fumble_x = Some(at.x);
+        }
+        self.ball.pos = self.carry_point(h);
+        let pop = Vec2::new(1.0, 0.0).rotated(
+            self.rng
+                .range(-core::f32::consts::PI, core::f32::consts::PI),
+        ) * self.rng.range(1.0, 4.0);
+        let vel = self.players.vel[h] * 0.4 + pop;
+        self.ball.launch(vel.extend(self.rng.range(0.5, 3.0)));
+        self.secured();
+        self.holder = None;
+        self.wrap = None;
+        self.windup = None;
+        self.duel.fill(None);
+        self.engaged.fill(None);
+        self.contest.fill(None);
+        self.phase = Phase::Loose;
+        self.stun_until[h] = self.tick + seconds_to_ticks(0.15);
+        for i in 0..ON_FIELD {
+            self.pending[i] = None;
+            if self.players.pos[i].distance(at) < LOOSE_RANGE {
+                let r = self.players.skills[i].reaction;
+                self.schedule(i, (r, r + 0.2), Job::Recover);
+            } else {
+                self.job[i] = Job::Pursue;
+            }
+        }
+    }
+
+    /// Who gets the loose ball, if anyone yet.
+    fn check_recovery(&mut self) {
+        let ball = self.ball.pos;
+        if !in_bounds(ball.xy()) {
+            // Out of bounds: the fumbling team keeps it.
+            self.event(EventKind::OutOfBounds { carrier: u8::MAX });
+            let spot = Vec2::new(
+                ball.x.clamp(GOAL_DEFENSE, GOAL_OFFENSE),
+                ball.y.clamp(0.0, FIELD_WIDTH),
+            );
+            self.finish(Outcome::OutOfBounds, spot);
+            return;
+        }
+        if ball.z > RECOVER_HEIGHT {
+            return;
+        }
+        let at = ball.xy();
+        let can = |i: usize| self.tick >= self.stun_until[i] && !self.players.airborne(i);
+        if !(0..ON_FIELD).any(|i| can(i) && self.players.pos[i].distance(at) < RECOVER_RANGE) {
+            return;
+        }
+        let scrum: Vec<(usize, f32)> = (0..ON_FIELD)
+            .filter(|&i| can(i))
+            .map(|i| (i, self.players.pos[i].distance(at)))
+            .filter(|&(_, d)| d < SCRUM_RANGE)
+            .map(|(i, d)| {
+                let w = (SCRUM_RANGE - d + 0.3)
+                    * (0.5 + self.players.skills[i].hands)
+                    * self.players.phys[i].mass
+                    / 230.0;
+                (i, w)
+            })
+            .collect();
+        let total: f32 = scrum.iter().map(|x| x.1).sum();
+        let mut roll = self.rng.range(0.0, total);
+        let mut w = scrum[0].0;
+        for &(i, weight) in &scrum {
+            roll -= weight;
+            if roll <= 0.0 {
+                w = i;
+                break;
+            }
+        }
+        let side = Side::of(w);
+        let scoop = !self.ball.is_at_rest()
+            && self.players.vel[w].length() > SCOOP_SPEED
+            && side
+                .opponents()
+                .all(|o| self.players.pos[o].distance(at) > SCOOP_CLEAR);
+        self.event(EventKind::Recovery {
+            player: w as u8,
+            scoop,
+        });
+        // Possession is the offense's unless a defender has it.
+        self.fumble_lost = side == Side::Defense;
+        self.holder = Some(w);
+        if !scoop {
+            let spot = Vec2::new(at.x.clamp(0.0, TOTAL_LENGTH), at.y.clamp(0.0, FIELD_WIDTH));
+            let outcome = match side {
+                Side::Defense if spot.x <= GOAL_DEFENSE => Outcome::Touchdown,
+                Side::Offense if spot.x >= GOAL_OFFENSE => Outcome::Touchdown,
+                Side::Offense if spot.x <= GOAL_DEFENSE => Outcome::Safety,
+                _ => Outcome::Tackle,
+            };
+            match outcome {
+                Outcome::Touchdown => self.event(EventKind::Touchdown { carrier: w as u8 }),
+                Outcome::Safety => self.event(EventKind::Safety { carrier: w as u8 }),
+                _ => {}
+            }
+            self.finish(outcome, spot);
+            return;
+        }
+        self.phase = Phase::Run;
+        for i in 0..ON_FIELD {
+            self.pending[i] = None;
+            if i == w {
+                continue;
+            }
+            if Side::of(i) == side {
+                self.job[i] = Job::Escort;
+            } else {
+                self.schedule(i, (0.2, 0.5), Job::Pursue);
+            }
         }
     }
 
@@ -1620,15 +1747,20 @@ impl Play {
     // ---- Result ----
 
     fn finish(&mut self, outcome: Outcome, spot: Vec2) {
+        self.secured();
         let los = self.los_x();
+        let defensive_td = (self.intercepted || self.fumble_lost) && spot.x <= GOAL_DEFENSE;
         let outcome = if self.intercepted {
             Outcome::Interception
+        } else if self.fumble_lost {
+            Outcome::FumbleLost
         } else {
             outcome
         };
-        let defensive_td = self.intercepted && spot.x <= GOAL_DEFENSE;
         let yards = match outcome {
             Outcome::Incomplete | Outcome::Interception => 0.0,
+            // The offense's yards run to where it lost the ball.
+            Outcome::FumbleLost => self.fumble_x.unwrap_or(los).min(GOAL_OFFENSE) - los,
             Outcome::Touchdown => GOAL_OFFENSE - los,
             _ => spot.x - los,
         };
@@ -1658,6 +1790,7 @@ impl Play {
             pressure: self.pressure_at,
             scramble: self.scramble,
             contact_x: self.contact_x,
+            fumble: self.fumble_x.is_some(),
         });
         self.phase = Phase::Dead;
         self.players.goal.fill(None);
@@ -1682,6 +1815,7 @@ impl Play {
             Job::PlayBall => "play ball".to_string(),
             Job::Pursue => "pursue".to_string(),
             Job::Escort => "escort".to_string(),
+            Job::Recover => "recover".to_string(),
             Job::Idle => "idle".to_string(),
         };
         let block = match self.engaged[i] {
@@ -1721,6 +1855,11 @@ impl Play {
                 )
             }
             Outcome::Interception => format!("Intercepted by {}", who(r.carrier)),
+            Outcome::FumbleLost if r.defensive_td => format!(
+                "Fumble, recovered by {} and returned for a touchdown",
+                who(r.carrier)
+            ),
+            Outcome::FumbleLost => format!("Fumble, recovered by {}", who(r.carrier)),
             Outcome::Incomplete if r.throwaway => "Thrown away".to_string(),
             Outcome::Incomplete => format!("Pass to {} incomplete", who(r.target)),
             Outcome::Sack => {

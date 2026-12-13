@@ -22,7 +22,8 @@
 //!   QB); run defenders fit their gaps (`run_game`). A player losing a run
 //!   block gives ground (`trench::give_ground`).
 //! - The designed ball carrier heads for the mesh until he has the ball.
-//! - Pursuers take intercept angles; the ball carrier picks the heading
+//! - Pursuers take intercept angles (the point where they'd meet the
+//!   carrier if both hold their line, `PURSUIT_HORIZON`); the ball carrier picks the heading
 //!   (of 17) that gains the most ground without running into a tackler who
 //!   can get there first, misjudged by his `vision`. A scrambling QB runs
 //!   the same way.
@@ -30,6 +31,7 @@
 //! Still a Phase 1 placeholder: the ball carrier's moves (Phase 4).
 
 use crate::coverage;
+use crate::duel;
 use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
 use crate::play::{BlockKind, Job, Phase, Play};
@@ -47,6 +49,9 @@ const PICKUP_QB_RANGE: f32 = 5.0;
 const CHIP_RANGE: f32 = 1.8;
 /// A free pass blocker goes to help on a rusher this close.
 const HELP_RANGE: f32 = 3.0;
+/// Pursuers aim where they'd meet the ball carrier at most this far ahead
+/// (seconds).
+const PURSUIT_HORIZON: f32 = 2.0;
 /// A run blocker on his way to a defender aims where the defender will be
 /// when he gets there, looking at most this far ahead (seconds).
 const LEAD_CAP: f32 = 0.6;
@@ -70,10 +75,11 @@ pub(crate) fn think(p: &mut Play) {
             p.vision_noise[k] = err * p.rng.normal();
         }
     }
+    duel::commit(p);
     for i in 0..ON_FIELD {
         p.players.goal[i] = decide(p, i);
     }
-    if p.phase == Phase::Backfield && p.holder == Some(p.qb) && p.is_pass() {
+    if p.phase == Phase::Backfield && p.holder == Some(p.qb) && p.is_pass() && p.wrap.is_none() {
         qb::think(p);
     }
 }
@@ -215,6 +221,9 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
     if p.holder == Some(i) && p.phase == Phase::Run {
         return Some(steer(p, i));
     }
+    if let Some(goal) = duel::wrap_goal(p, i) {
+        return Some(goal);
+    }
     if let Some(c) = p.contest[i]
         && !c.pass
         && c.edge < 0.0
@@ -263,6 +272,7 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
         }),
         Job::Pursue => Some(pursue_goal(p, i)),
         Job::Escort => escort_goal(p, i),
+        Job::Recover => Some(recover_goal(p)),
         Job::Idle => None,
     }
 }
@@ -373,9 +383,17 @@ fn play_ball_goal(p: &Play, i: usize) -> Goal {
 }
 
 /// Where a pursuer should run to meet the ball carrier (or the ball).
+/// Where the loose ball will be in a moment.
+fn recover_goal(p: &Play) -> Goal {
+    Goal::through(p.ball.pos.xy() + p.ball.vel.xy() * 0.3)
+}
+
 fn pursue_goal(p: &Play, i: usize) -> Goal {
     let me = p.players.pos[i];
     let Some(c) = p.holder else {
+        if p.phase == Phase::Loose {
+            return recover_goal(p);
+        }
         let spot = p.pass.map_or(p.ball.pos.xy(), |pass| pass.catch);
         return Goal::through(spot);
     };
@@ -384,12 +402,41 @@ fn pursue_goal(p: &Play, i: usize) -> Goal {
     }
     let (cp, cv) = (p.players.pos[c], p.players.vel[c]);
     let speed = p.players.phys[i].speed.max(1.0);
-    let mut meet = cp;
-    for _ in 0..3 {
-        let t = (meet.distance(me) / speed).min(1.5);
-        meet = cp + cv * t;
-    }
-    Goal::through(meet)
+    duel::approach(p, i, Goal::through(intercept(me, speed, cp, cv)))
+}
+
+/// Where a pursuer at `me` with top speed `speed` meets a runner at `cp`
+/// moving at `cv`, if both hold their line: the earliest time t with
+/// |cp + cv·t − me| = speed·t (up to `PURSUIT_HORIZON`). A runner he
+/// can't catch, he chases toward where the runner will be at the horizon
+/// (the angle that cuts him off soonest).
+fn intercept(me: Vec2, speed: f32, cp: Vec2, cv: Vec2) -> Vec2 {
+    let d = cp - me;
+    // |d + cv t|² = s² t²  →  (cv² − s²) t² + 2 d·cv t + d² = 0.
+    let a = cv.length_sq() - speed * speed;
+    let b = 2.0 * d.dot(cv);
+    let c = d.length_sq();
+    let t = if a.abs() < 1e-4 {
+        if b < 0.0 { -c / b } else { PURSUIT_HORIZON }
+    } else {
+        let disc = b * b - 4.0 * a * c;
+        if disc < 0.0 {
+            PURSUIT_HORIZON
+        } else {
+            let r = disc.sqrt();
+            let (t1, t2) = ((-b - r) / (2.0 * a), (-b + r) / (2.0 * a));
+            let lo = t1.min(t2);
+            let hi = t1.max(t2);
+            if lo > 0.0 {
+                lo
+            } else if hi > 0.0 {
+                hi
+            } else {
+                PURSUIT_HORIZON
+            }
+        }
+    };
+    cp + cv * t.min(PURSUIT_HORIZON)
 }
 
 fn escort_goal(p: &Play, i: usize) -> Option<Goal> {

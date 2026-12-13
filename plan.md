@@ -438,4 +438,25 @@ Phase 3 follow-up (after the first playtest).
   - Draws are boom or bust: 41% stuffed, 15% going 10+.
   - Streaks get open too often, likely from personnel mismatches (a linebacker on a tight end); not yet looked at.
 
+Phase 4 done (open field and loose balls).
+- **Open-field skills.** Placeholder skills for the five carrier moves (juke, spin, stiff-arm, truck, hurdle), `flair` (how often he tries one), `ball_security`, and defensive `tackle` and `hit`.
+- **Duels** (`duel`). Inside `DUEL_RANGE` a defender commits to a technique (break down, wrap up, big hit, dive, push out) and the carrier to a move (or none: run through, or protect the ball). Choices weigh skills and geometry: closing speed, angle, the sideline, and a carrier caught from behind. A carrier with vision may read the technique and favor its counter. At contact an RPS table (`edge`) plus move skill against tackle skill plus momentum (mass × speed, with a cap so light backs still matter) sets the escape odds on a logistic curve. Escapes play out as moves: a juke sidesteps, a stiff-arm or truck shoves the tackler away, a hurdle leaves the ground, and a fooled tackler is stunned for a while.
+- **Wraps and gang tackles.** A failed escape is a wrap, not an instant whistle. The carrier keeps driving (`WRAP_DRIVE`) for yards after contact, teammates join the pile, and each 10 Hz decision rolls for him going down or breaking free. Blocked defenders can only grab, weakly.
+- **Who tries moves, and who makes them.** Flair sets how often a carrier tries a move rather than running through; each move's skill sets how often he picks it and how often it works. In the harness, low-, mid- and high-flair carriers try moves on 27%, 53% and 63% of duels, and moves succeed 21%, 27% and 34% of the time across the low, mid and high skill tiers.
+- **Fumbles and scrums.** Each hit can strip the ball, more from a big hit or from behind, less when he protects it, and much more for a passer hit in his windup (strip sacks). The ball bounces loose; players within `LOOSE_RANGE` go for it and the rest pursue. Recovery is a scrum weighted by closeness, hands and mass. A recoverer in the clear scoops and runs, otherwise he falls on it. Out of bounds stays with the fumbling team. Lost fumbles end the drive, and defensive TDs count.
+- **Pursuit** leads the carrier (an intercept capped at `PURSUIT_HORIZON`), and break-down tacklers slow to gather.
+- **Viewer.** The feed narrates duels, fumbles and recoveries, and a callout (JUKE, SPIN, BIG HIT, FUMBLE) floats over the carrier.
+- **Harness.** Squads now come from a pool of 32, drawn per play, so one pairing's matchups don't skew a run. It reports duels and missed tackles per play, duel results, yards before and after contact (runs and catches), the YAC distribution, fumbles and strip sacks, and an escape matrix of move × technique. Balance tables show yards per play and success rate for pass concepts × coverage, routes × coverage, and run concepts × coverage and × front, with each row's best and worst matchup.
+- **Metrics** (40,000 plays, squad pool):
+  - Passing: 66.9% completions, Y/A 11.4, 2.4% INT, 2.8% sacks, 2.1 s to throw, YAC 7.9.
+  - Runs: 4.1 YPC, 17% stuffed, 8.6% going 10+, run-block win rate 75%. Runs gain 0.4 yd before contact and 3.6 after.
+  - Open field: 0.80 duels and 0.17 missed tackles per play (NFL ~0.17); 19% of duels escaped; 22% of tackles had help.
+  - Fumbles: 1.5% of touches, 54% lost, strip sacks 8.7% of sacks.
+  - Balance: pass concepts range from 6.3 (Quick Outs) to 15.5 (Dagger) yd per play. Most have a clear best and worst shell: Four Verticals beats Cover 2 Man and stalls against Cover 6, Smash beats Cover 1, and Curl-Flat struggles against Cover 4. Runs other than the draw sit between 4.3 and 4.7 YPC, and all do worst against Cover 3 or 4.
+  - About 290 µs per play, ~38 ms per 130-play game.
+- **Known gaps.**
+  - YAC is heavy-tailed (25% of catches go 10+ after the catch) because receivers are often wide open (separation at the catch 3.8 yd, 25% at 5+). Slants and seams gain 18–20 yd per target. This is a coverage problem (Phase 2) and ties to the streaks note above.
+  - Draws gain 2.7 YPC and are stuffed 45% of the time, worst against man coverage.
+  - Sacks are 2.8% of dropbacks (NFL ~6.5%) with time to throw at 2.1 s.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

@@ -57,7 +57,7 @@ use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
 /// Mean `edge` gain per rep at even skill, and per unit of skill advantage.
-const DRIFT: f32 = 0.017;
+const DRIFT: f32 = 0.03;
 const SKILL: f32 = 0.12;
 /// Per unit of the move's physical advantage (a ratio, about ±0.3).
 const PHYS: f32 = 0.1;
@@ -104,9 +104,9 @@ const SET_ABSORB: f32 = 0.9;
 /// Seconds of the rusher's run a blocker mirrors ahead.
 const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
-const RUN_DRIFT: f32 = 0.005;
+const RUN_DRIFT: f32 = 0.015;
 const RUN_SPREAD: f32 = 0.16;
-const NEAR_BALL: f32 = 0.45;
+const NEAR_BALL: f32 = 0.25;
 const NEAR_BALL_RANGE: f32 = 2.5;
 /// How fast an engaged run defender fights toward his spot, how much
 /// faster a run blocker comes off the ball (he knows the snap count), and

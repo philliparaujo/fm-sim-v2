@@ -15,6 +15,7 @@ pub mod ball;
 mod collide;
 mod coverage;
 pub mod defense;
+mod duel;
 pub mod events;
 pub mod formation;
 pub mod math;

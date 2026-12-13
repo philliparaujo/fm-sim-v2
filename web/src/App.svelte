@@ -133,8 +133,25 @@
           return `Pressure from ${who("by")}`;
         case "Scramble":
           return `${who("passer")} scrambles`;
-        case "MissedTackle":
-          return `${who("defender")} misses the tackle`;
+        case "Duel": {
+          const mv = String(e.mv);
+          const tries = mv === "run through" ? `${who("carrier")} runs at ${who("defender")}` : `${who("carrier")} tries a ${mv} on ${who("defender")}`;
+          const res: Record<string, string> = {
+            escaped: `${who("defender")} misses (${String(e.tech)})`,
+            wrapped: `${who("defender")} wraps him up`,
+            gang: `${who("defender")} piles on`,
+            down: `${who("defender")} brings him down (${String(e.tech)})`,
+            pushed: `${who("defender")} pushes him out`,
+          };
+          const result = String(e.result);
+          if (result === "gang") return res.gang;
+          if (result === "broke free") return `${who("carrier")} breaks free from ${who("defender")}`;
+          return `${tries}: ${res[result] ?? result}`;
+        }
+        case "Fumble":
+          return `FUMBLE! ${who("by")} knocks it from ${who("carrier")}`;
+        case "Recovery":
+          return e.scoop ? `${who("player")} scoops it up` : `${who("player")} recovers`;
         case "Tackle":
           return `Tackled by ${who("tackler")}`;
         case "Sack":

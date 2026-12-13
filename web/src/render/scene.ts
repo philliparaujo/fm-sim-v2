@@ -59,6 +59,11 @@ export class FieldScene {
   private readonly throwMarker: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   private readonly arc: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
   private arcTick = -1;
+  /** Floating word over a duel or fumble ("JUKE", "BIG HIT", "FUMBLE"). */
+  private readonly callout = new THREE.Sprite();
+  private calloutTick = -1;
+  private calloutPlayer = 0;
+  private calloutAge = Infinity;
   private readonly lookAt = new THREE.Vector3();
   private man: [number, number][] = [];
   private mode: CameraMode = "all22";
@@ -104,6 +109,9 @@ export class FieldScene {
     this.scene.add(this.losLine, this.firstDownLine);
 
     this.scene.add(this.overlay);
+    this.callout.scale.set(6, 3, 1);
+    this.callout.visible = false;
+    this.scene.add(this.callout);
     this.manLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ color: ZONE_COLOR, transparent: true, opacity: 0.7 }),
@@ -212,6 +220,16 @@ export class FieldScene {
 
   /** Events so far on the current play (marks where a pass is aimed and its flight). */
   setLog(log: PlayLog) {
+    const shown = [...log.events].reverse().find((e) => e.type === "Duel" || e.type === "Fumble");
+    if (shown && shown.tick !== this.calloutTick) {
+      this.calloutTick = shown.tick;
+      const word = calloutWord(shown);
+      if (word) {
+        this.callout.material = labelMaterial(word);
+        this.calloutPlayer = Number(shown.carrier);
+        this.calloutAge = 0;
+      }
+    }
     const thrown = [...log.events].reverse().find((e) => e.type === "Throw");
     if (thrown && thrown.tick !== this.arcTick) {
       this.arcTick = thrown.tick;
@@ -282,6 +300,15 @@ export class FieldScene {
     this.shadow.position.set(bx, 0.03, by);
     this.shadow.scale.setScalar(1 + bz * 0.12);
     this.shadow.material.opacity = 0.35 / (1 + bz * 0.25);
+
+    this.calloutAge += frameSeconds;
+    const token = this.tokens[this.calloutPlayer];
+    this.callout.visible = this.calloutAge < CALLOUT_SECONDS && token !== undefined;
+    if (this.callout.visible && token) {
+      const rise = this.calloutAge * 1.5;
+      this.callout.position.set(token.group.position.x, 3 + rise, token.group.position.z);
+      this.callout.material.opacity = 1 - this.calloutAge / CALLOUT_SECONDS;
+    }
 
     if (this.mode === "broadcast") this.directBroadcast(bx, by, frameSeconds);
     if (this.mode === "game") this.directGame(bx, by, frameSeconds);
@@ -441,6 +468,21 @@ function clearGroup(group: THREE.Group) {
   }
 }
 
+/** How long a duel callout floats (real seconds). */
+const CALLOUT_SECONDS = 1.2;
+
+/** The word for a duel that's worth showing: a move that beat a tackle, a big hit, a fumble. */
+function calloutWord(e: PlayEvent): string | null {
+  if (e.type === "Fumble") return "FUMBLE";
+  const result = String(e.result);
+  if (result === "escaped" || result === "broke free") {
+    const mv = String(e.mv);
+    return mv === "run through" ? "BROKEN" : mv.toUpperCase();
+  }
+  if (result === "down" && e.tech === "big hit") return "BIG HIT";
+  return null;
+}
+
 const labelCache = new Map<string, THREE.SpriteMaterial>();
 
 function labelMaterial(text: string): THREE.SpriteMaterial {
@@ -451,7 +493,10 @@ function labelMaterial(text: string): THREE.SpriteMaterial {
     canvas.height = 64;
     const ctx = canvas.getContext("2d");
     if (ctx) {
-      ctx.font = `700 40px "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+      const font = (px: number) => `700 ${px}px "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+      ctx.font = font(40);
+      const width = ctx.measureText(text).width;
+      if (width > 116) ctx.font = font(Math.floor((40 * 116) / width));
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.lineWidth = 8;

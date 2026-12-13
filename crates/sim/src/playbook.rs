@@ -108,7 +108,7 @@ impl RouteKind {
             RouteKind::Go => &[(55.0, 0.0)],
             RouteKind::Fade => &[(8.0, 1.5), (50.0, 5.0)],
             RouteKind::Seam => &[(55.0, -1.0)],
-            RouteKind::Slant => &[(1.5, 0.0), (13.0, -11.0), (24.0, -24.0)],
+            RouteKind::Slant => &[(1.5, 0.0), (7.0, -6.0), (10.0, -18.0)],
             RouteKind::Hitch => &[(6.0, 0.0), (5.0, -0.3)],
             RouteKind::Curl => &[(12.0, 0.0), (10.5, -1.5)],
             RouteKind::QuickOut => &[(5.0, 0.0), (5.0, 20.0)],
@@ -698,7 +698,7 @@ mod tests {
         let speed = |r: &Route| r.break_speed(0, 10.0, 13.0, 0.5);
         assert!(speed(&hitch) < 3.5, "comeback break nearly stops");
         assert!((3.5..6.0).contains(&speed(&out)), "square break");
-        assert!(speed(&slant) > 8.0, "slant stem barely bends");
+        assert!(speed(&slant) > 7.0, "slant stem barely bends");
         assert_eq!(
             hitch.break_speed(hitch.points.len() - 1, 10.0, 13.0, 0.5),
             0.0

@@ -88,7 +88,7 @@ impl Situation {
     /// The next situation after `r`.
     pub fn after(&self, r: &PlayResult) -> Self {
         match r.outcome {
-            Outcome::Touchdown | Outcome::Interception | Outcome::Safety => {
+            Outcome::Touchdown | Outcome::Interception | Outcome::FumbleLost | Outcome::Safety => {
                 return Self::new_drive();
             }
             _ => {}
@@ -453,6 +453,7 @@ mod tests {
             carrier: Some(1),
             throwaway: false,
             defensive_td: false,
+            fumble: false,
             pass_rushers: 0,
             rush_wins: 0,
             run_blocked: 0,

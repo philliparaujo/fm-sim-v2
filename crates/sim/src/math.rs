@@ -155,6 +155,15 @@ pub fn ln(x: f32) -> f32 {
     libm::logf(x)
 }
 
+pub fn exp(x: f32) -> f32 {
+    libm::expf(x)
+}
+
+/// The logistic curve: 0 → ½, rising to 1.
+pub fn logistic(x: f32) -> f32 {
+    1.0 / (1.0 + exp(-x))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

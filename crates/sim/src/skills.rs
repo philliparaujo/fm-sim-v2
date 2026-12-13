@@ -30,6 +30,18 @@
 //! - `diagnose`: seconds a defender takes to read run (PLAY RECOGNITION).
 //! - `scramble`: a passer's urge to take off when the pocket breaks down,
 //!   as odds per decision (0–1).
+//!
+//! Open field (`duel`), each 0–1, 0.5 an average starter at a position
+//! that uses it:
+//! - `juke`, `spin`, `stiff_arm`, `truck`, `hurdle`: how well a ball carrier
+//!   does each move (JUKE MOVE, SPIN MOVE, STIFF ARM, TRUCKING, HURDLE). A
+//!   move he's good at is also one he reaches for more often.
+//! - `flair`: how often he tries a move at all instead of just running
+//!   through contact (ELUSIVENESS style).
+//! - `tackle`: wrapping up and finishing (TACKLE).
+//! - `hit`: delivering a big hit (HIT POWER): knocks runners back and the
+//!   ball loose, but whiffs more.
+//! - `ball_security`: holding on through contact (CARRYING).
 
 use serde::Serialize;
 
@@ -56,6 +68,15 @@ pub struct Skills {
     pub vision: f32,
     pub diagnose: f32,
     pub scramble: f32,
+    pub juke: f32,
+    pub spin: f32,
+    pub stiff_arm: f32,
+    pub truck: f32,
+    pub hurdle: f32,
+    pub flair: f32,
+    pub tackle: f32,
+    pub hit: f32,
+    pub ball_security: f32,
 }
 
 impl Skills {
@@ -90,6 +111,28 @@ impl Skills {
                 Cb => (0.2, 0.35, 0.15, 0.2, 0.3, 0.45, 0.6, 0.0),
                 S => (0.3, 0.35, 0.2, 0.25, 0.35, 0.45, 0.55, 0.0),
             };
+        // (juke, spin, stiff_arm, truck, hurdle, flair)
+        let (juke, spin, stiff_arm, truck, hurdle, flair) = match position {
+            Qb => (0.3, 0.25, 0.2, 0.15, 0.1, 0.25),
+            Rb => (0.5, 0.45, 0.45, 0.45, 0.3, 0.55),
+            Wr => (0.5, 0.4, 0.3, 0.2, 0.25, 0.45),
+            Te => (0.25, 0.2, 0.45, 0.5, 0.15, 0.3),
+            Ol | Dl => (0.1, 0.1, 0.2, 0.3, 0.0, 0.1),
+            Lb => (0.25, 0.2, 0.3, 0.35, 0.1, 0.25),
+            Cb | S => (0.45, 0.35, 0.25, 0.2, 0.2, 0.4),
+        };
+        // (tackle, hit, ball_security)
+        let (tackle, hit, ball_security) = match position {
+            Qb => (0.2, 0.1, 0.5),
+            Rb => (0.3, 0.3, 0.6),
+            Wr => (0.25, 0.2, 0.5),
+            Te => (0.35, 0.35, 0.55),
+            Ol => (0.3, 0.3, 0.3),
+            Dl => (0.55, 0.5, 0.3),
+            Lb => (0.6, 0.55, 0.4),
+            Cb => (0.45, 0.4, 0.45),
+            S => (0.55, 0.55, 0.45),
+        };
         let mut n = |sd: f32| rng.normal() * sd;
         let q = |x: f32, noise: f32| (x + noise).clamp(0.0, 1.0);
         Self {
@@ -110,6 +153,15 @@ impl Skills {
             vision: q(vision, n(0.1)),
             diagnose: (diagnose + n(0.08)).max(0.15),
             scramble: q(scramble, n(0.1)),
+            juke: q(juke, n(0.12)),
+            spin: q(spin, n(0.12)),
+            stiff_arm: q(stiff_arm, n(0.12)),
+            truck: q(truck, n(0.12)),
+            hurdle: q(hurdle, n(0.12)),
+            flair: q(flair, n(0.12)),
+            tackle: q(tackle, n(0.1)),
+            hit: q(hit, n(0.1)),
+            ball_security: q(ball_security, n(0.1)),
         }
     }
 

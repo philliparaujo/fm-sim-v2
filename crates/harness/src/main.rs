@@ -1,9 +1,12 @@
 //! Measurement harness.
 //!
-//! - `plays [n] [seed]`: runs `n` independent plays (random spot, Uniform calls)
-//!   and reports metrics plus speed: passing and rushing lines, the pass
+//! - `plays [n] [seed]`: runs `n` independent plays (random spot, Uniform
+//!   calls, squads drawn from a pool of `SQUAD_POOL`) and reports metrics plus speed: passing and rushing lines, the pass
 //!   rush and run game by concept, how targeted balls ended (the catch
-//!   contest), throw types and placement, and splits by coverage and concept.
+//!   contest), throw types and placement, the open field (duels by move
+//!   and technique, yards after contact, fumbles), and balance tables:
+//!   pass concepts, routes and run concepts against each coverage, and run
+//!   concepts against each front.
 //! - `play [seed] [index]`: prints one scrimmage play's calls and event log.
 //! - `trace [seed] [index]`: replays that play and prints, every 0.1 s, the
 //!   ball, the pass target (or carrier) and the two defenders nearest him.
@@ -24,7 +27,7 @@ use league::{LeagueConfig, schedule};
 use sim::World;
 use sim::events::{EventKind, Outcome, PlayKind, PlayResult};
 use sim::math::Vec3;
-use sim::personnel::{Role, Squad};
+use sim::personnel::{DefPackage, Role, Squad};
 use sim::play::{Play, PlaySetup};
 use sim::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS};
 use sim::rng::Pcg32;
@@ -64,9 +67,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// A random independent play: any spot between the 5s, any hash, Uniform calls.
-fn random_play(seed: u64, index: u64, squads: &[Squad; 2]) -> Play {
+/// Squads in the `plays` pool: each play draws its offense and defense from
+/// it, so the metrics average over a league's worth of rosters rather than
+/// one pairing.
+const SQUAD_POOL: usize = 32;
+
+/// A random independent play: any spot between the 5s, any hash, Uniform
+/// calls, two different squads from the pool.
+fn random_play(seed: u64, index: u64, squads: &[Squad]) -> Play {
     let mut rng = Pcg32::derive(seed, index);
+    let n = squads.len() as u32;
+    let off = rng.below(n) as usize;
+    let def = (off + 1 + rng.below(n - 1) as usize) % squads.len();
     let los_x = yard_line_to_x(rng.range(5.0, 95.0));
     let ball_y = match rng.below(3) {
         0 => HASH_INSET,
@@ -75,7 +87,7 @@ fn random_play(seed: u64, index: u64, squads: &[Squad; 2]) -> Play {
     };
     let offense = OffenseCall::uniform(&mut rng);
     let defense = DefenseCall::uniform(offense.formation().personnel, &mut rng);
-    let setup = PlaySetup::new(los_x, ball_y, offense, defense, &squads[0], &squads[1]);
+    let setup = PlaySetup::new(los_x, ball_y, offense, defense, &squads[off], &squads[def]);
     Play::new(setup, rng)
 }
 
@@ -609,18 +621,444 @@ impl Trench {
     }
 }
 
+/// The open field, from the duel events: how often each move and
+/// technique comes up and works, yards after contact, and fumbles.
+#[derive(Default)]
+struct OpenField {
+    plays: u32,
+    /// Duels at contact (not pile-ons): by move and by technique,
+    /// (duels, carrier escaped).
+    by_move: std::collections::BTreeMap<&'static str, (u32, u32)>,
+    by_tech: std::collections::BTreeMap<&'static str, (u32, u32)>,
+    matrix: std::collections::BTreeMap<(&'static str, &'static str), (u32, u32)>,
+    /// Duel results: escaped, wrapped, down, pushed, gang, broke free.
+    results: std::collections::BTreeMap<&'static str, u32>,
+    /// By the carrier's flair (low < 0.4, mid, high > 0.6): (duels, moves
+    /// tried); and moves by the move's own skill (low, mid, high):
+    /// (tried, worked).
+    by_flair: [(u32, u32); 3],
+    by_skill: [(u32, u32); 3],
+    /// Runs with a contact point: yards before and after it; and the same
+    /// for catches, from the catch.
+    contact_runs: u32,
+    before: f32,
+    after: f32,
+    contact_catches: u32,
+    catch_before: f32,
+    catch_after: f32,
+    /// Catches by yards after the catch: under 3, 3-5, 6-9, 10-19, 20+.
+    yac_bins: [u32; 5],
+    /// Tackles, and how many of them had more than one tackler on.
+    tackles: u32,
+    gang_tackles: u32,
+    touches: u32,
+    fumbles: u32,
+    lost: u32,
+    strip_sacks: u32,
+    sacks: u32,
+    fumble_tds: u32,
+}
+
+fn tier(x: f32) -> usize {
+    if x < 0.4 {
+        0
+    } else if x <= 0.6 {
+        1
+    } else {
+        2
+    }
+}
+
+impl OpenField {
+    fn add(&mut self, play: &Play, r: &PlayResult) {
+        self.plays += 1;
+        let handoff = play
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Handoff { .. }));
+        self.touches += u32::from(handoff || r.is_completion() || r.scramble);
+        let mut piled = false;
+        for e in &play.events {
+            match e.kind {
+                EventKind::Duel {
+                    carrier,
+                    mv,
+                    tech,
+                    result,
+                    ..
+                } => {
+                    *self.results.entry(result).or_default() += 1;
+                    if matches!(result, "gang" | "broke free") {
+                        piled |= result == "gang";
+                        continue;
+                    }
+                    let escaped = u32::from(result == "escaped");
+                    for row in [
+                        self.by_move.entry(mv).or_default(),
+                        self.by_tech.entry(tech).or_default(),
+                        self.matrix.entry((mv, tech)).or_default(),
+                    ] {
+                        row.0 += 1;
+                        row.1 += escaped;
+                    }
+                    let sk = play.players.skills[usize::from(carrier)];
+                    let tried = !matches!(mv, "run through" | "protect");
+                    let f = &mut self.by_flair[tier(sk.flair)];
+                    f.0 += 1;
+                    f.1 += u32::from(tried);
+                    let skill = match mv {
+                        "juke" => Some(sk.juke),
+                        "spin" => Some(sk.spin),
+                        "stiff-arm" => Some(sk.stiff_arm),
+                        "truck" => Some(sk.truck),
+                        "hurdle" => Some(sk.hurdle),
+                        _ => None,
+                    };
+                    if let Some(skill) = skill {
+                        let row = &mut self.by_skill[tier(skill)];
+                        row.0 += 1;
+                        row.1 += escaped;
+                    }
+                }
+                EventKind::Tackle { .. } => {
+                    self.tackles += 1;
+                    self.gang_tackles += u32::from(piled);
+                }
+                EventKind::Sack { .. } => self.sacks += 1,
+                EventKind::Fumble { carrier, .. } => {
+                    self.fumbles += 1;
+                    let in_pocket = play.events.iter().all(|e| {
+                        !matches!(e.kind, EventKind::Throw { .. } | EventKind::Handoff { .. })
+                    }) && usize::from(carrier)
+                        == play.roles.iter().position(|&x| x == Role::Qb).unwrap_or(99)
+                        && !r.scramble;
+                    self.strip_sacks += u32::from(in_pocket);
+                }
+                _ => {}
+            }
+        }
+        if r.outcome == Outcome::FumbleLost {
+            self.lost += 1;
+            self.fumble_tds += u32::from(r.defensive_td);
+        }
+        if r.kind == PlayKind::Run
+            && let Some(x) = r.contact_x
+        {
+            self.contact_runs += 1;
+            self.before += x;
+            self.after += r.yards - x;
+        }
+        if let Some(yac) = r.yac {
+            let bin = match yac {
+                y if y < 3.0 => 0,
+                y if y < 6.0 => 1,
+                y if y < 10.0 => 2,
+                y if y < 20.0 => 3,
+                _ => 4,
+            };
+            self.yac_bins[bin] += 1;
+        }
+        if let (Some(air), Some(x)) = (r.air_yards, r.contact_x)
+            && r.outcome != Outcome::FumbleLost
+        {
+            self.contact_catches += 1;
+            self.catch_before += (x - air).max(0.0);
+            self.catch_after += r.yards - x.max(air);
+        }
+    }
+
+    fn report(&self) {
+        let duels: u32 = self.by_move.values().map(|v| v.0).sum();
+        let escaped = self.results.get("escaped").copied().unwrap_or(0);
+        let broke = self.results.get("broke free").copied().unwrap_or(0);
+        println!(
+            "open field: {:.2} duels per play; missed tackles {:.2} per play ({:.1}% of duels escaped, {} broke out of a pile); {:.0}% of tackles had help",
+            Line::per(duels as f32, self.plays),
+            Line::per((escaped + broke) as f32, self.plays),
+            Line::pct(escaped, duels),
+            broke,
+            Line::pct(self.gang_tackles, self.tackles),
+        );
+        let results: Vec<String> = self
+            .results
+            .iter()
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect();
+        println!("  duel results: {}", results.join(", "));
+        println!(
+            "  runs: {:.1} yd before contact, {:.1} after (per carry with contact)",
+            Line::per(self.before, self.contact_runs),
+            Line::per(self.after, self.contact_runs),
+        );
+        println!(
+            "  catches: {:.1} yd from the catch to first contact, {:.1} after it (per catch with contact)",
+            Line::per(self.catch_before, self.contact_catches),
+            Line::per(self.catch_after, self.contact_catches),
+        );
+        let catches: u32 = self.yac_bins.iter().sum();
+        let bins: Vec<String> = ["<3", "3-5", "6-9", "10-19", "20+"]
+            .iter()
+            .zip(self.yac_bins)
+            .map(|(k, n)| format!("{k} {:.0}%", Line::pct(n, catches)))
+            .collect();
+        println!("  yards after catch: {}", bins.join(", "));
+        println!(
+            "  fumbles {:.2}% of touches ({} of {}), {:.0}% lost, {} returned for TDs; strip sacks {} ({:.1}% of sacks)",
+            Line::pct(self.fumbles, self.touches),
+            self.fumbles,
+            self.touches,
+            Line::pct(self.lost, self.fumbles),
+            self.fumble_tds,
+            self.strip_sacks,
+            Line::pct(self.strip_sacks, self.sacks + self.strip_sacks),
+        );
+        let techs: Vec<&str> = self.by_tech.keys().copied().collect();
+        println!(
+            "  carrier escape % by move (rows) and technique (columns), n in brackets:\n    {:<12} {:>6} {}",
+            "",
+            "all",
+            techs.iter().map(|t| format!("{t:>12}")).collect::<String>()
+        );
+        for (mv, (n, e)) in &self.by_move {
+            let cells: String = techs
+                .iter()
+                .map(|t| {
+                    let (n, e) = self.matrix.get(&(*mv, *t)).copied().unwrap_or_default();
+                    if n < 20 {
+                        format!("{:>12}", format!("({n})"))
+                    } else {
+                        format!("{:>12}", format!("{:.0}% ({n})", Line::pct(e, n)))
+                    }
+                })
+                .collect();
+            println!(
+                "    {mv:<12} {:>5.0}% {cells}   {:.0}% of duels",
+                Line::pct(*e, *n),
+                Line::pct(*n, duels)
+            );
+        }
+        let techs: Vec<String> = self
+            .by_tech
+            .iter()
+            .map(|(k, (n, e))| {
+                format!(
+                    "{k} {:.0}% (carrier escapes {:.0}%)",
+                    Line::pct(*n, duels),
+                    Line::pct(*e, *n)
+                )
+            })
+            .collect();
+        println!("  techniques: {}", techs.join(", "));
+        let f = |i: usize| Line::pct(self.by_flair[i].1, self.by_flair[i].0);
+        let k = |i: usize| Line::pct(self.by_skill[i].1, self.by_skill[i].0);
+        println!(
+            "  moves tried by flair (low/mid/high): {:.0}% / {:.0}% / {:.0}%; \
+             moves that worked by the move's skill: {:.0}% / {:.0}% / {:.0}%\n",
+            f(0),
+            f(1),
+            f(2),
+            k(0),
+            k(1),
+            k(2)
+        );
+    }
+}
+
+/// Plays against what the defense called: yards and success (4+ yards, a
+/// first-and-10 standard) per play.
+#[derive(Default)]
+struct Balance {
+    /// Pass concept × coverage, per dropback: (plays, yards, successes).
+    pass: std::collections::BTreeMap<(usize, usize), (u32, f32, u32)>,
+    /// Target's route × coverage: (targets, completions, yards).
+    route: std::collections::BTreeMap<(&'static str, usize), (u32, u32, f32)>,
+    /// Run concept × coverage and × front: (runs, yards, successes).
+    run: std::collections::BTreeMap<(usize, usize), (u32, f32, u32)>,
+    front: std::collections::BTreeMap<(usize, usize), (u32, f32, u32)>,
+}
+
+impl Balance {
+    fn add(&mut self, play: &Play, r: &PlayResult) {
+        let cov = Coverage::ALL
+            .iter()
+            .position(|&c| c == play.setup.defense.coverage)
+            .expect("known coverage");
+        let front = DefPackage::ALL
+            .iter()
+            .position(|&f| f == play.setup.defense.package)
+            .expect("known package");
+        let yards = match r.outcome {
+            Outcome::Interception | Outcome::FumbleLost => -45.0_f32.min(r.yards),
+            _ => r.yards,
+        };
+        let success = u32::from(
+            r.yards >= 4.0 && !matches!(r.outcome, Outcome::Interception | Outcome::FumbleLost),
+        );
+        let bump = |row: &mut (u32, f32, u32)| {
+            row.0 += 1;
+            row.1 += yards;
+            row.2 += success;
+        };
+        match play.setup.offense.play {
+            OffensePlay::Pass { concept } => {
+                bump(self.pass.entry((concept, cov)).or_default());
+                if let Some(t) = r.target
+                    && r.is_attempt()
+                {
+                    let route = play
+                        .diagram
+                        .routes
+                        .iter()
+                        .find(|l| l.player == t)
+                        .map_or("(none)", |l| l.kind);
+                    let row = self.route.entry((route, cov)).or_default();
+                    row.0 += 1;
+                    if r.is_completion() {
+                        row.1 += 1;
+                        row.2 += r.yards;
+                    }
+                }
+            }
+            OffensePlay::Run { concept, .. } => {
+                bump(self.run.entry((concept, cov)).or_default());
+                bump(self.front.entry((concept, front)).or_default());
+            }
+        }
+    }
+
+    /// One table: rows by name, a column per label, each cell yards per
+    /// play and success rate; then each row's spread and best and worst
+    /// column.
+    fn table(
+        title: &str,
+        rows: &[&str],
+        cols: &[&str],
+        cell: impl Fn(usize, usize) -> (u32, f32, u32),
+    ) {
+        println!("{title} (yards per play / success %; lost INTs and fumbles count -45 yd):");
+        println!(
+            "  {:<15} {:>11}{}",
+            "",
+            "all",
+            cols.iter().map(|c| format!("{c:>12}")).collect::<String>()
+        );
+        let mut overall = Vec::new();
+        for (i, name) in rows.iter().enumerate() {
+            let mut all = (0u32, 0.0f32, 0u32);
+            let mut cells = String::new();
+            let mut best = (f32::MIN, "");
+            let mut worst = (f32::MAX, "");
+            for (j, col) in cols.iter().enumerate() {
+                let (n, y, s) = cell(i, j);
+                all.0 += n;
+                all.1 += y;
+                all.2 += s;
+                if n < 30 {
+                    cells += &format!("{:>12}", format!("({n})"));
+                    continue;
+                }
+                let ypp = y / n as f32;
+                if ypp > best.0 {
+                    best = (ypp, col);
+                }
+                if ypp < worst.0 {
+                    worst = (ypp, col);
+                }
+                cells += &format!("{:>12}", format!("{ypp:.1}/{:.0}%", Line::pct(s, n)));
+            }
+            if all.0 == 0 {
+                continue;
+            }
+            let ypp = all.1 / all.0 as f32;
+            overall.push((ypp, *name));
+            println!(
+                "  {name:<15} {:>11}{cells}   best vs {}, worst vs {}",
+                format!("{ypp:.1}/{:.0}%", Line::pct(all.2, all.0)),
+                best.1,
+                worst.1
+            );
+        }
+        overall.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let (Some(lo), Some(hi)) = (overall.first(), overall.last()) {
+            let mean = overall.iter().map(|o| o.0).sum::<f32>() / overall.len() as f32;
+            println!(
+                "  spread: {:.1} to {:.1} yd per play (mean {mean:.1}); lowest {}, highest {}\n",
+                lo.0, hi.0, lo.1, hi.1
+            );
+        }
+    }
+
+    fn report(&self) {
+        let covs: Vec<&str> = Coverage::ALL.iter().map(|c| c.label()).collect();
+        let concepts: Vec<&str> = PASS_CONCEPTS.iter().map(|c| c.name).collect();
+        Self::table("pass concepts vs coverage", &concepts, &covs, |i, j| {
+            self.pass.get(&(i, j)).copied().unwrap_or_default()
+        });
+        let routes: Vec<&str> = self
+            .route
+            .keys()
+            .map(|k| k.0)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        println!("routes vs coverage (yards per target / completion %):");
+        println!(
+            "  {:<11} {:>11}{}",
+            "",
+            "all",
+            covs.iter().map(|c| format!("{c:>12}")).collect::<String>()
+        );
+        for route in &routes {
+            let mut all = (0u32, 0u32, 0.0f32);
+            let mut cells = String::new();
+            for j in 0..covs.len() {
+                let (n, c, y) = self.route.get(&(*route, j)).copied().unwrap_or_default();
+                all.0 += n;
+                all.1 += c;
+                all.2 += y;
+                cells += &if n < 25 {
+                    format!("{:>12}", format!("({n})"))
+                } else {
+                    format!(
+                        "{:>12}",
+                        format!("{:.1}/{:.0}%", y / n as f32, Line::pct(c, n))
+                    )
+                };
+            }
+            println!(
+                "  {route:<11} {:>11}{cells}",
+                format!(
+                    "{:.1}/{:.0}%",
+                    all.2 / all.0.max(1) as f32,
+                    Line::pct(all.1, all.0)
+                )
+            );
+        }
+        println!();
+        let runs: Vec<&str> = RUN_CONCEPTS.iter().map(|c| c.name).collect();
+        Self::table("run concepts vs coverage", &runs, &covs, |i, j| {
+            self.run.get(&(i, j)).copied().unwrap_or_default()
+        });
+        let fronts: Vec<&str> = DefPackage::ALL.iter().map(|f| f.label()).collect();
+        Self::table("run concepts vs front", &runs, &fronts, |i, j| {
+            self.front.get(&(i, j)).copied().unwrap_or_default()
+        });
+    }
+}
+
 fn plays(n: u64, seed: u64) -> ExitCode {
     let mut team_rng = Pcg32::derive(seed, u64::MAX);
-    let squads = [
-        Squad::placeholder(&mut team_rng),
-        Squad::placeholder(&mut team_rng),
-    ];
+    let squads: Vec<Squad> = (0..SQUAD_POOL)
+        .map(|_| Squad::placeholder(&mut team_rng))
+        .collect();
     let mut all = Line::default();
     let mut by_coverage: Vec<Line> = Coverage::ALL.iter().map(|_| Line::default()).collect();
     let mut by_concept: Vec<Line> = PASS_CONCEPTS.iter().map(|_| Line::default()).collect();
-    let mut outcomes = [0u32; 8];
+    let mut outcomes = [0u32; 9];
     let mut contest = Contest::default();
     let mut trench = Trench::default();
+    let mut open = OpenField::default();
+    let mut balance = Balance::default();
     let mut ticks = 0u64;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut event_counts: std::collections::BTreeMap<String, u32> = Default::default();
@@ -635,6 +1073,8 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         all.add(&r);
         contest.add(&play, &r);
         trench.add(&play, &r);
+        open.add(&play, &r);
+        balance.add(&play, &r);
         let coverage = Coverage::ALL
             .iter()
             .position(|&c| c == play.setup.defense.coverage)
@@ -681,6 +1121,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         "sack",
         "safety",
         "whistle",
+        "fumble lost",
     ];
     let shares: Vec<String> = names
         .iter()
@@ -695,6 +1136,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         .collect();
     println!("events per play: {}\n", events.join(", "));
     trench.report();
+    open.report();
     contest.report();
 
     println!("by coverage:");
@@ -710,6 +1152,8 @@ fn plays(n: u64, seed: u64) -> ExitCode {
     for (c, line) in PASS_CONCEPTS.iter().zip(&by_concept) {
         println!("  {:<15} {}", c.name, line.passing());
     }
+    println!();
+    balance.report();
     ExitCode::SUCCESS
 }
 
