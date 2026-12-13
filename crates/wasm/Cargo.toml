@@ -1,0 +1,18 @@
+[package]
+name = "fm-sim-wasm"
+description = "Browser (wasm-bindgen) API for the FM Sim crates."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sim.workspace = true
+league.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

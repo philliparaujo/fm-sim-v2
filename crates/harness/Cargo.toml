@@ -1,0 +1,14 @@
+[package]
+name = "harness"
+description = "Native CLI: runs simulations headless and reports metrics."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim.workspace = true
+league.workspace = true
+
+[lints]
+workspace = true

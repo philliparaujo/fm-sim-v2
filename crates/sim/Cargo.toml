@@ -1,0 +1,13 @@
+[package]
+name = "sim"
+description = "FM Sim play and game simulation: deterministic physics, agents, duels, game flow."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm.workspace = true
+
+[lints]
+workspace = true

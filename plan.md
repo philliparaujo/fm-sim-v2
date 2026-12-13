@@ -1,0 +1,381 @@
+# FM Sim v2 — Plan
+
+FM Sim v2 is a browser football management roguelike, rebuilt **from scratch in Rust** as an upgraded successor to [fm-sim](../fm-sim) (v1). v1 is a reference for ideas and lessons, not a codebase to port. Repo: `fm-sim-v2` (public, fresh history).
+
+**Goals:**
+- 11 players a side, with variable personnel.
+- Realistic results.
+- Fast simulation.
+- Real one-on-one battles in the air, in the trenches and in the open field.
+- A 3D ball that can bounce and roll.
+- Adaptive play calling, plus a coach mode where you call plays in watched games.
+- Special teams.
+- Stamina, light injuries and depth.
+- A base-roster-plus-draft team build.
+- More engaging training.
+- A broadcast-style camera.
+
+§1A lists the decisions made. §1B lists the open questions.
+
+---
+
+## 0. What must carry over from v1 (constraints)
+
+1. **Realistic results.** Strict tuning comes last (D13), but nothing should make realism impossible.
+2. **Ratings at v1's level of complexity.**
+   - Each attribute is a 0–1 rating, mapped by straight-line interpolation onto specific behavior settings.
+   - Attributes are shown as letter grades.
+   - OVR is a weighted average per role over a small set of attributes.
+   - Some attributes are best below 100.
+3. **The draft is fun and hard.**
+   - Pools run out, with sharp drop-offs.
+   - OVR is only an estimate of a player's real value in the sim.
+   - The CPU drafts sensibly.
+4. **Heavily replayable.** Every run starts with a fresh random league.
+5. **Runs in the browser.** No backend; static deploy to GitHub Pages. Usable on a phone, as v1 is (D21).
+
+---
+
+## 1. Decisions
+
+### 1A. Decided
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Language | **Rust from the ground up.** All game logic is Rust: play sim, league, rosters, draft, schedule, training, stats. It compiles to WASM for the browser and natively for the harness. |
+| D2 / N1 / N10 | Relation to v1 | **Fresh repo, no history, no porting.** v1 is inspiration only. New mechanics are built in from the start, not bolted onto a v1-style sim. |
+| D3 / N2 | UI | **Svelte 5 + TypeScript**, presentation only. It calls into the Rust WASM API. |
+| D4 | Renderer | **Three.js with stylized tokens.** |
+| D5 | Determinism | **Yes.** Seeded random numbers, fixed timestep, replays re-simulated from a seed. |
+| D6 | Run structure | **One season per run.** The data model leaves room for multi-season play (ages and similar fields) without building it. |
+| D7 / N7 | Coach mode | **In the first release.** Before each snap, for both offense and defense, you pick from **3 suggested calls**. The game pauses with a recommended default already selected. Coach mode can be turned off. A **random play-call mode** exists for testing and realism work. |
+| D8 / N3 / N4 | League | **12 teams in 3 divisions of 4. 14 regular-season games:** a full round robin (11) plus a division round robin (3). **4-team playoff:** semifinals and a final, so 16 weeks in all. Only this preset ships; league shape lives in a config so other sizes stay possible in code. |
+| D9 / N5 | Team build | Each team starts with a **random base roster**: equal total strength, but random strong and weak position groups. Then an **8–10 round snake draft** in random order, any position. **No cuts:** per-position roster caps prevent hoarding. The CPU drafts by **value over its current starter** plus pool urgency. Roster about **44**. |
+| D10 | Attributes | **Decided as we go**, with many changes expected. Adding, renaming or removing an attribute must be cheap. |
+| D11 | Repo | **`fm-sim-v2`, public.** |
+| D12 / N6 | Personnel | **Offense: 11, 12, 21, 22, 10. Defense: 4-3, 4-2-5, 4-1-6.** Formations and personnel are data. The defense substitutes by offensive personnel and situation. |
+| D13 | Realism | **Tuned late.** The harness measures from day one; target bands are enforced only in the final phase. |
+| D14 / N8 | Ball on the ground | **Yes:** fumbles with a bouncing, rolling ball and recovery scrums; incomplete passes bounce (cosmetic); punts bounce and roll; muffs; onside kicks; blocked kicks recoverable. **No laterals.** |
+| D15 | Penalties | **None.** |
+| D16 / N9 | Injuries | **Light:** at most the rest of the game or 1–2 weeks. **On by default**, with a toggle. |
+| D17 | Scouting fog | **None.** Ratings are shown exactly. |
+| D18 | AI adaptation | **Situation + memory within a game.** |
+| D19 | Overtime | **NFL rules.** Regular season: one 10-minute period, ties allowed. Playoffs: keep playing until someone wins. |
+| D20 | Training | Game-plan prep, practice intensity, move unlocks. **No hidden potential.** |
+| D21 | Mobile | Not designed for phones, but usable like v1. |
+| O1 | Windows toolchain | **MSVC**: Visual Studio 2022 Build Tools with the C++ workload, plus Rust `stable-x86_64-pc-windows-msvc` and the `wasm32-unknown-unknown` target. |
+| O2 | GitHub and license | **MIT.** You run `gh auth login` (it opens a browser). |
+| O3 | Who writes the code | **Claude writes the code; you review behavior.** The code can be idiomatic and compact, but each module starts with a short header comment explaining its model and tuning knobs. |
+| O4 | Second back (21/22 personnel) | **No FB position.** A "FB slot" on the depth chart, filled by an RB or TE. |
+| O5 | Roster numbers | **35 base + a 9-round draft = 44.** About 140 prospects. Caps: QB 3, RB 4, WR 7, TE 4, OL 10, DL 9, LB 7, CB 7, S 5, K 1, P 1. |
+| O6 | Team identity | **Generated each run:** fictional city + nickname + colors. |
+| P1 | Git workflow | **Claude commits locally; you review and push.** Claude never pushes. |
+| P2 | Length of a run | **Under 2 hours**, start to finish. |
+| P3 | Coach-mode pacing | Coach mode covers only **your own team**, on offense and defense. Two settings: **(a) pause every snap** (the default) and **(c) pause only in situations you choose**, with the rest auto-called. No auto-accept timer. |
+| P4 | Difficulty | **No difficulty settings.** CPU drafting and training are tuned once, for everyone. |
+| P5 | Run history | **A local hall of fame**: past runs with record, result and top players. No unlocks or meta-progression. |
+| P6 | Visual style | **A fresh design.** v1's look is too generic. Direction set in Q1. |
+| Q1 | Visual direction | **Three looks, each where it fits.** **In game:** a TV broadcast package (bold condensed type, score bug, lower-thirds, team-color blocks). **Menus and roster screens:** tabletop, with players and prospects as cards. **Play calling, formations and depth charts:** film room / chalkboard (X's and O's, chalk-line routes). |
+| Q2 | How games are consumed | Four options per game: **full game** (watch, coach mode if on), **full sim** (result only), **full sim with highlights**, and **key moments** (watch only the key moments of a full-length game). Games are always full length, so stats stay realistic. |
+| Q3 | Name | **Keep "FM Sim".** |
+| Q4 | Sound | **Full audio:** snap, catch and hit sounds, crowd reactions, and music, with volume controls and mute. |
+| R1 | Audio source | **Generated in the browser** (Web Audio): synthesized effects and crowd, and procedural or sequenced music. No audio files, no licensing. |
+| R2 | Card art | **No portraits for now:** name, number, position and grades on team colors. Card layout leaves room for avatars later. |
+| S1 | In-season roster moves | **None.** The base roster plus the draft is final for the season; depth is the only insurance. |
+| R3 | Key moments | Scoring plays and turnovers; 3rd and 4th downs; red-zone snaps; the last two minutes of each half; explosive plays (20+ yards passing, 15+ yards rushing); sacks. The rules are data, so they're easy to adjust. |
+
+**Defaults (1C), accepted:**
+- Units are yards and seconds; pixels exist only in the renderer.
+- Physics at 30 Hz, decisions at 10 Hz.
+- With injuries off, practice intensity only affects fatigue and growth.
+- Saves go to versioned IndexedDB, one slot per run.
+
+**Further defaults Claude will use unless you object:**
+- The human controls **one team** per run.
+- **Play-call modes** (set per game, and in the harness):
+  - **Smart:** situation + memory; the AI default.
+  - **Tendency:** team sliders only, ignoring the situation.
+  - **Uniform:** fully random among legal calls.
+  - Coach-mode suggestions come from Smart.
+- **No weather or wind** in the first release.
+- **Full NFL game structure:** 15-minute quarters, play clock runoff, timeouts, two-minute warning.
+- **Watch controls** similar to v1's: speeds, sim to the end of the quarter or game, highlight reel, box scores, season stats and awards.
+
+### 1B. Open decisions
+
+**S1. Roster moves during the season** *(needed by Phase 6)*
+
+With injuries on (D16) and no cuts (D9), the 44-player roster is all a team has for the season. Options:
+- (a) **None.** The draft and base roster are final; depth is the only insurance. This is the purest roguelike version, and it makes depth matter most in the draft.
+- (b) **A small free-agent pool.** Leftover undrafted prospects; you sign one only when a player at that position is injured, within the position caps.
+- (c) Free agency and trades.
+- *Recommendation:* **(a)**. Injuries are light (at most 1–2 weeks), so depth covers them, and the draft stays the single most important decision. (b) is cheap to add later if injuries feel punishing.
+
+Remaining design choices are smaller, and Claude will raise them in the phase where they come up. Examples:
+- Which scheme sliders you set (pass %, aggressiveness, blitz %, personnel usage).
+- Depth-chart automation (auto-managed by default, with your overrides).
+- Which debug overlays (zones, routes) are visible to players.
+- Attribute changes (D10).
+
+---
+
+## 2. Lessons from v1
+
+**Keep the ideas:**
+- Each attribute is a straight-line mapping onto specific behavior settings.
+- Letter grades based on how close a rating is to its ideal value, including attributes that are best below 100.
+- OVR as a weighted average per role.
+- Draft urgency based on how fast a position's pool drops off.
+- Percentiles compared against the full distribution of possible players.
+- Training with shrinking returns and a per-attribute weekly cap.
+- Coverage structures as data.
+- Highlight selection rules.
+- Advanced stats: time to throw, pressure rate, separation, yards after catch, yards before and after contact.
+
+**Avoid these:**
+- **Speed** (v1 measured ~0.7 s per game):
+
+| Share | Cause |
+|---|---|
+| ~26% | QB looking 300 ticks ahead on every route |
+| ~11% | Garbage collection from per-tick objects |
+| ~10% | Constant lookups |
+| ~10% | Copying highlight frames |
+
+- **Design:**
+  - Global singletons.
+  - Unseeded randomness.
+  - Pixels as world units.
+  - A new worker for every game.
+  - Blocking modeled as a per-tick shed coin flip plus a teleport.
+  - Catches decided by a single roll at landing, using fixed INT chances.
+  - A ball carrier that can only steer.
+  - Play calls from fixed sliders, ignoring the situation.
+  - Special teams abstracted away.
+  - Settings that do nothing (e.g. `lerp(r, 1, 1)`).
+
+---
+
+## 3. Architecture
+
+```
+fm-sim-v2/
+├─ Cargo.toml                 (workspace)
+├─ crates/
+│  ├─ sim/        play & game simulation: physics, agents, duels, game flow
+│  ├─ league/     ratings, rosters, base-roster gen, draft, schedule, training,
+│  │              stamina/injury bookkeeping, stats, awards, percentiles, saves model
+│  ├─ wasm/       wasm-bindgen API surface for the browser
+│  └─ harness/    native CLI: run N seasons/games, report metrics, build EP table
+└─ web/           Vite + Svelte 5 + TypeScript + Three.js
+   ├─ workers/    persistent worker pool hosting the WASM module
+   ├─ render/     scene, tokens, interpolator, camera director
+   └─ ui/         draft, depth chart, training/game plan, schedule, stats, coach mode
+```
+
+**The sim:**
+- A pure function: (rosters, depth charts, game plans, play-call mode, seed) → (result, box score, event log).
+- No global state.
+- One seeded random-number generator per game, split per play, so any play can be replayed on its own.
+- Built for speed:
+  - **Data layout:** player state stored as arrays of fields; no allocation per tick.
+  - **Ratings:** converted once per game into flat settings.
+  - **Routes:** curves built at the snap and sampled directly.
+  - **Collisions:** 22 players means 231 pairs, so plain pairwise checks are fine.
+
+**Two ways to run a game:**
+- **Headless (workers):** the whole game runs inside WASM in one call and returns its results.
+- **Watched:** step the game play by play, receive snapshots and events, and stop at **decision points** (pre-snap calls for coach mode, 4th downs, timeouts, 2-point tries) to accept answers from the UI.
+
+**Replays and highlights:** each play stores its seed and pre-snap state, and is re-simulated when opened. No frame capture.
+
+**Events:** snap, handoff, throw (with catch point), catch, tip, duel start/end, tackle, fumble, loose ball, recovery, kick, whistle.
+
+**Data across the WASM boundary:**
+- Structured data via serde.
+- Per-tick snapshots as flat number arrays.
+
+**Testing:**
+- Unit tests on each resolver.
+- Golden determinism tests: the same seed gives the same game.
+- Harness runs in CI (reporting only until the realism phase).
+
+**Performance target (estimate, to verify early):** at most ~50 ms per game on one core in WASM, so a 12-team regular season of 84 games takes roughly 1–2 s across workers.
+
+---
+
+## 4. Ratings (D10, evolving)
+
+The starting set is built from v1's 20 attributes, plus these candidates:
+
+| Candidate | Purpose |
+|---|---|
+| **STRENGTH** (replaces POWER, used by every role) | Bull rush, anchoring, breaking tackles, boxing out, press release, stiff-arms |
+| **AGILITY** | Jukes and spins, mirroring in coverage and pass protection |
+| **CATCHING** (replaces CATCHRADIUS) | 3D catch radius plus reliable hands |
+| **BALLSECURITY** (or folded into STRENGTH) | Fumbles |
+| **KICKPOWER, KICKACCURACY** | K and P |
+| **STAMINA** | Fatigue drain and recovery |
+| **DURABILITY** | Injury risk |
+
+- Each attribute is defined in one table: its interpolation to settings, its ideal value (for grades), and its per-position default and spread for generation.
+- OVR weights live in data.
+- Guardrail: each role's OVR stays a small, readable set.
+
+---
+
+## 5. Simulation systems
+
+### 5.1 Physics
+- Players have mass, an acceleration limit and a top speed, and collide by mass.
+- The ball moves in 3D under gravity.
+- **On the ground** it bounces and rolls; a football's odd shape is modeled as randomness in each bounce.
+- Sidelines and the end zone are checked in 3D: toes in bounds, the ball breaking the plane.
+
+### 5.2 Personnel, formations and assignments
+- Data:
+  - Offensive personnel: 11, 12, 21, 22, 10.
+  - Formations per personnel group.
+  - Route concepts, run concepts, protections.
+  - Defensive fronts: 4-3, 4-2-5, 4-1-6.
+  - Coverage structures.
+- The defense substitutes by personnel and situation.
+- Assignments resolve against the actual alignment, so players match up by position on the field, not by label.
+
+### 5.3 Ball in the air
+- **The QB's read:** concept-based progressions, sampled at 10 Hz.
+- **Trajectory choice:** bullet, touch or lob, solved to reach catch height at the predicted spot while clearing underneath defenders.
+- **THROWPOWER** limits which trajectories are possible.
+- **Accuracy perturbs the launch velocity**, so misses come out as high, behind or short.
+- **Tracking the ball:** players start tracking after a rating-based reaction delay.
+- **Fighting for position:** players pick catch points on the arc and box out.
+- **The catch:**
+  - Whoever's 3D reach meets the ball first touches it first.
+  - Possible results: catch, drop or tip. Tipped balls stay live.
+  - A punch-out check when a defender's hand is in the window.
+  - A big hit at the catch can knock it loose.
+  - Toes must land in bounds.
+
+### 5.4 Trenches and run game
+- **Engagements** track leverage, depth toward the QB, balance and hand control.
+- **Rusher moves:** speed rush and dip, bull rush, swim/rip/club, spin, stunts. The rusher counters when the first move stalls.
+- **Blocker skills:** set depth, punch timing, anchor, mirroring. Doubles and chips are explicit assignments.
+- **A win** means the rusher gets past the blocker's hip, with no teleporting.
+- **Pocket collapse** drives the QB to step up, drift, lose accuracy or scramble.
+- **Run concepts** (inside zone, outside zone, power, counter, draw) each have a designed gap. Engagements decide gap control. RB VISION (best below 100) reads press, cutback or bounce. Linebackers fill or flow.
+
+### 5.5 Open field
+- **Duel trigger:** a defender within ~2.5 yards and closing.
+- **Carrier options:** juke, spin, stiff-arm, truck, hurdle, stop-start, protect the ball.
+- **Defender options:** break down, wrap up, big hit, dive at the legs, push out of bounds.
+- **Resolution:** a rock-paper-scissors table weighted by ratings and geometry.
+- **Momentum:** mass × velocity sets yards after contact and how gang tackles play out.
+- **Fumbles** come from duel outcomes (hits, ball security, fatigue). Loose balls bounce and roll into recovery scrums.
+
+### 5.6 Game flow
+- **Clock:** 4 × 15 minutes, play clock runoff, timeouts, two-minute warning, NFL overtime.
+- **Special teams** use the same physics:
+  - Field goals and extra points: KICKPOWER and KICKACCURACY; blocks.
+  - Punts: hang time, bounce and roll, downed or out of bounds, muffs.
+  - Kickoffs: touchbacks and returns; onside kicks.
+- **Returns** use the open-field systems. Units come from the depth chart.
+- **Stamina** drains per snap with effort and recovers between plays and on the sideline. It scales effective physical ratings, and rotation follows the depth chart.
+- **Injuries** (light, toggle): the risk per collision comes from impact energy, position, fatigue and DURABILITY. The next player on the depth chart steps in.
+
+### 5.7 Play calling
+- **Smart mode:**
+  - Situation: down, distance, field zone, score, time.
+  - Memory within the game: success rate by concept against each coverage family, by receiver against each defender, and by run gap against each front.
+  - Calls picked by weighted chance, starting from the team's tendency sliders.
+  - Counters: shadow or bracket a hot receiver; answer the blitz; run against two deep safeties.
+  - Player-level memory: cushion after getting beaten; which rush counter worked.
+- **4th down and 2-point tries:** options compared using an expected-points table generated by the harness, with a team aggressiveness slider.
+- **Coach mode:** the top 3 Smart calls for your side, with the recommended one preselected.
+- **Tendency** and **Uniform** modes for testing.
+
+---
+
+## 6. League layer
+
+**Run flow:**
+1. Generate the league (teams, O6).
+2. Generate the base rosters (O5).
+3. Snake draft.
+4. Set the depth chart.
+5. 14 weeks of games with training.
+6. Playoffs.
+7. Season recap.
+
+**Base rosters:** each team's total strength is equal, but its strong and weak position groups are random.
+
+**Draft:**
+- About 140 prospects, with per-position caps.
+- CPU value = how much a prospect beats its current starter (or fills a depth need) + pool urgency + a strategy profile (v1's best-available, positional and value strategies are good starting points).
+
+**Training (each week):**
+- A 3-point focus budget, with shrinking returns and a weekly cap per attribute.
+- **Game-plan prep:** one install, boosting the team against the opponent's tendencies (from a scouting report).
+- **Practice intensity:** growth in exchange for fatigue and injury risk.
+- **Move unlocks** at grade thresholds.
+- CPU teams train automatically.
+
+**Stats:** box scores, season stats, advanced stats, awards, and percentiles against the generated player distribution.
+
+**Saves:** IndexedDB, versioned.
+
+---
+
+## 7. Rendering and camera
+
+- **Three.js scene:** a field, stylized tokens with numbers, ball shadows and heights, and jumps.
+- **The camera is renderer-only:** a camera director works from interpolated snapshots and events, never touching the sim's random numbers.
+- **Modes:**
+  - All-22 (overhead orthographic).
+  - Broadcast (high sideline, follows the play; default).
+  - Behind-QB, end zone and catch-point close-up (mostly replays).
+- **Director behavior:**
+  - Frame the formation before the snap.
+  - Keep the QB and the deepest receiver in frame during the dropback.
+  - Pan ahead to the catch point on a throw.
+  - Follow the carrier with a lead.
+- **Smoothing:** springs that settle without overshooting.
+- **Replays** are re-simulated, so the director can plan shots knowing the whole play, and any replay can be rewatched from any angle.
+- **Readability:** an All-22 minimap, screen-space labels, debug overlays as ground decals.
+- **Phone:** modest geometry, a capped pixel ratio, touch controls for camera mode and the coach-mode picker.
+
+---
+
+## 8. Measurement harness
+
+- A native CLI that runs N games or seasons with random leagues and any play-call mode, then reports metrics.
+- It also generates the expected-points table.
+- It reports from Phase 1 onward; bands are enforced only in the final phase.
+- Rough target bands (approximately modern NFL):
+
+| Metric | Band |
+|---|---|
+| Completion % | 62–67 |
+| Yards per pass attempt | 6.5–7.5 |
+| Yards per carry | 4.0–4.6 |
+| Sack rate | 6–8% |
+| INT rate | 2–3% |
+| Points per team per game | 20–25 |
+| 3rd-down conversion | 37–43% |
+
+---
+
+## 9. Phases
+
+| Phase | Scope | Exit criteria |
+|---|---|---|
+| **0. Tooling & scaffold** | Linker (O1); repo + license + Pages deploy (O2); Cargo workspace + Vite/Svelte app; wasm build integrated; CI (fmt, clippy, tests, wasm build, deploy); a sim that steps empty, plus a debug viewer | Push to main deploys a page that loads the WASM module and renders a field |
+| **1. Sim foundation** | Physics + 3D ball (air and ground); seeded random numbers; personnel/formation data; basic agents (routes, coverage, pursuit, blocking placeholders); events; harness skeleton; All-22 debug viewer with overlays | Deterministic 11-a-side plays run headless and watched; harness reports basic metrics |
+| **2. Passing game** | Concepts and progressions, trajectory solver, 3D catch contests, coverage structures and matchups, QB pocket movement | Passing plays look and measure plausibly; catch contests visibly varied |
+| **3. Trenches & run game** | Engagement model, rush moves, protections, run concepts, gap control, scrambles | Pressure and run game plausible; pass-rush win rate measured |
+| **4. Open field & loose balls** | Ball-carrier duels, tackling, yards after contact, fumbles, recovery scrums | Duels visible in replays; yards after contact and fumble rate measured |
+| **5. Game flow & play calling** | Clock, downs, OT, special teams, Smart/Tendency/Uniform modes, expected-points table, decision-point API | Full games simulate headless; ~50 ms per game target checked |
+| **6. League** | Ratings/OVR/grades, team generation, base rosters, draft + CPU logic, depth chart, schedule + playoffs, training, stamina/injury bookkeeping, stats/awards/percentiles, saves | A full run (draft → champion) works through the API and the harness |
+| **7. UI & presentation** | Svelte screens in the Q1 styles (tabletop cards for draft and rosters, film room for play calling and depth chart, broadcast package in game); broadcast camera + replays; the four watch modes (Q2) + highlight reel; audio (Q4, R1); phone check | A full season playable in the browser, under 2 hours (P2) |
+| **8. Realism & balance** | Enforce harness bands; tune draft difficulty and how much OVR predicts winning; balance coach mode against the AI | Bands enforced in CI; playtest sign-off |
+
+Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

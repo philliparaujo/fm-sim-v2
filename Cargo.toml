@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/sim", "crates/league", "crates/wasm", "crates/harness"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+sim = { path = "crates/sim" }
+league = { path = "crates/league" }
+libm = "0.2.16"
+# Pinned exactly: wasm-pack fetches the matching wasm-bindgen CLI for this version.
+wasm-bindgen = "=0.2.130"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# The sim converts between integer ticks/indices and f32 constantly; these are intended.
+cast_precision_loss = "allow"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

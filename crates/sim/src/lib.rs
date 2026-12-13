@@ -1,0 +1,21 @@
+//! FM Sim play and game simulation.
+//!
+//! The sim is deterministic: the same inputs and seed always produce the same
+//! result, on every platform (native harness and the browser's WASM build).
+//! That rule shapes the whole crate:
+//! - all randomness comes from [`rng::Pcg32`] streams derived from the game seed;
+//! - time advances in fixed ticks ([`units::TICK_HZ`]);
+//! - transcendental math goes through [`math`] (backed by `libm`), never the
+//!   platform's own `sin`/`cos`, which can differ between targets.
+//!
+//! World units are yards and seconds. Pixels only exist in the renderer.
+
+pub mod ball;
+pub mod drill;
+pub mod math;
+pub mod players;
+pub mod rng;
+pub mod units;
+pub mod world;
+
+pub use world::World;
