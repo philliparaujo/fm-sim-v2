@@ -331,7 +331,8 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 - **The camera is renderer-only:** a camera director works from interpolated snapshots and events, never touching the sim's random numbers.
 - **Modes:**
   - All-22 (overhead orthographic).
-  - Broadcast (high sideline, follows the play; default).
+  - Broadcast (high sideline, follows the play).
+  - Game (low behind the offense, which attacks up the screen; follows the ball; default).
   - Behind-QB, end zone and catch-point close-up (mostly replays).
 - **Director behavior:**
   - Frame the formation before the snap.
@@ -422,5 +423,19 @@ Phase 3 done (trenches and run game).
   - Time to throw is 2.1 s, short of the NFL's ~2.7.
   - Pressure counts only an unblocked defender within 2.5 yd, which is stricter than charted pressure (hurries).
   - Bull rush wins are a third of all wins, with spins and swims rare.
+
+Phase 3 follow-up (after the first playtest).
+- **Edge rush.** Ends lined up outside the tackles rush the arc (`trench::rush_aim`) instead of steering straight at the QB, so they win and lose one-on-one outside rather than piling into the middle. Ends and tackles now win about equally often (0.33 and 0.32 wins per dropback); before, ends won a third as often as tackles. A defender who slips contact while winning (`ESCAPE`) has beaten the block; otherwise a broken contest resumes if the pair meet again within `RESUME`.
+- **Run blocks move people.** A player braking is stronger than one pushing, so contact alone never moved a defender off his spot. Now whoever is losing a run block gives ground (`trench::give_ground`, `YIELD` × the winner's advantage): blockers drive defenders off the ball, and winning defenders penetrate. Climbing blockers lead their man (`LEAD_CAP`) instead of running past him, and push from where they have hold of him.
+- **Outside zone** aims `WIDE_AIM` outside the D gap at the line, from a wider mesh (`WIDE_MESH`), so the back's track runs flat before he turns up.
+- **Scrambles** are the passer's skill × `SCRAMBLE_ODDS` per decision.
+- **Game camera** (default): low behind the offense, attacking up the screen.
+- **Metrics** (20,000 Uniform plays):
+  - Pass rush: 14.2% win rate per rusher, 51.6% pass-block win rate, pressure on 20.8% of dropbacks, 4.5% sacks, 2.9% scrambles.
+  - Runs: 4.6 YPC, 18% stuffed, 13.5% going 10+, run-block win rate 68%. By concept: Inside Zone 4.6, Outside Zone 5.0, Power 4.9, Counter 4.6, Draw 4.0 YPC.
+- **Known gaps.**
+  - Wins rarely become sacks (22% of pressures): the passer gets the ball out at 2.1 s.
+  - Draws are boom or bust: 41% stuffed, 15% going 10+.
+  - Streaks get open too often, likely from personnel mismatches (a linebacker on a tight end); not yet looked at.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

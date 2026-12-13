@@ -455,6 +455,8 @@ mod tests {
             defensive_td: false,
             pass_rushers: 0,
             rush_wins: 0,
+            run_blocked: 0,
+            run_sheds: 0,
             pressure: None,
             scramble: false,
             contact_x: None,

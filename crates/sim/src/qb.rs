@@ -25,7 +25,7 @@
 //!
 //! - Scramble: once he's reading and feels pressure, if a lane gives him
 //!   `SCRAMBLE_GAIN` of clear ground upfield, he takes off with his `scramble`
-//!   odds per decision. He runs it like a ball carrier, still looking to
+//!   skill times `SCRAMBLE_ODDS` per decision. He runs it like a ball carrier, still looking to
 //!   throw (to anyone open enough) until he nears the line.
 
 use crate::agents;
@@ -95,6 +95,9 @@ const LATE: f32 = 4.0;
 /// A scramble lane must give him this much clear ground (yards upfield
 /// before anyone can get to him).
 const SCRAMBLE_GAIN: f32 = 6.0;
+/// Scales the passer's `scramble` skill into odds per decision (ten a
+/// second while he's under fire).
+const SCRAMBLE_ODDS: f32 = 0.35;
 /// A scrambler stops looking to throw this close to the line.
 const SCRAMBLE_LAST_LOOK: f32 = 1.0;
 
@@ -111,7 +114,10 @@ pub(crate) fn think(p: &mut Play) {
     let hit = time_to_hit(p, me);
     if !p.scramble && t >= concept.read_at && hit < UNDER_FIRE {
         let (_, gained) = agents::lane(p, p.qb);
-        if gained >= SCRAMBLE_GAIN && p.rng.chance(p.players.skills[p.qb].scramble) {
+        if gained >= SCRAMBLE_GAIN
+            && p.rng
+                .chance(p.players.skills[p.qb].scramble * SCRAMBLE_ODDS)
+        {
             p.scramble = true;
             p.event(EventKind::Scramble { passer: p.qb as u8 });
         }

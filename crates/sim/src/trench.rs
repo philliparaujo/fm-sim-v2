@@ -25,6 +25,13 @@
 //!   `BULL_PUSH` × his power advantage. As `edge` grows the rusher works
 //!   round the blocker's shoulder faster (`ROUND_SPEED`) and the blocker
 //!   gives up that side (`GIVE`).
+//! - An edge rusher (lined up outside the tackles) rushes the arc: up the
+//!   field to a point `EDGE_ARC` outside the QB until he's within `ARC_TURN`
+//!   of the QB's depth, then turns in ([`rush_aim`]), so ends win or lose
+//!   on the outside rather than crashing into the middle.
+//! - A defender who breaks contact (`DISENGAGE_RANGE` in `play`) with at
+//!   least `ESCAPE` of `edge` has beaten the block; otherwise the contest
+//!   resumes where it was if the two meet again soon (`RESUME` in `play`).
 //! - Pass sets: a blocker meets his man between him and the QB
 //!   (`SET_CONTACT`), then absorbs rather than drives (`SET_ABSORB`),
 //!   mirroring where the rusher is going (`MIRROR_LEAD`), never closer to
@@ -34,7 +41,9 @@
 //!   (`RUN_DRIFT`, `RUN_SPREAD`). A defender sheds faster when the ball
 //!   carrier comes near him (`NEAR_BALL`). The run blocker comes off the
 //!   ball faster than the defender holds his spot (`FIRE` over `HOLD`), and
-//!   faster again while he's winning (`DRIVE`), so the line moves.
+//!   faster again while he's winning (`DRIVE`). A defender losing a run
+//!   block gives ground at `YIELD` × the blocker's advantage, and a blocker
+//!   losing one gives ground the same way, so the line moves both ways.
 //! - A pass contest becomes a run contest once the rusher stops rushing (he
 //!   has read a draw, or the ball is gone).
 //!
@@ -48,7 +57,7 @@ use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
 /// Mean `edge` gain per rep at even skill, and per unit of skill advantage.
-const DRIFT: f32 = 0.022;
+const DRIFT: f32 = 0.017;
 const SKILL: f32 = 0.12;
 /// Per unit of the move's physical advantage (a ratio, about ±0.3).
 const PHYS: f32 = 0.1;
@@ -58,6 +67,9 @@ const PUNCH: f32 = 0.5;
 const PUNCH_SPREAD: f32 = 0.15;
 /// The most a blocker can bank against a rusher.
 const FLOOR: f32 = -0.6;
+/// A defender who breaks contact (`DISENGAGE_RANGE` in `play`) with at least
+/// this much `edge` has slipped the block: he's beaten it.
+pub(crate) const ESCAPE: f32 = 0.5;
 /// A second blocker on the defender.
 const HELP_SCALE: f32 = 0.35;
 const HELP_DRAG: f32 = 0.06;
@@ -76,6 +88,10 @@ const BULL_PUSH: f32 = 2.2;
 /// side (yards at `edge` 1).
 const ROUND_SPEED: f32 = 2.5;
 const GIVE: f32 = 0.8;
+/// An edge rusher's arc runs this far outside the QB, until he's within
+/// `ARC_TURN` of the QB's depth and turns in.
+const EDGE_ARC: f32 = 2.5;
+const ARC_TURN: f32 = 1.0;
 /// How far behind the line (yards) a tackle and an interior lineman set.
 const SET_TACKLE: f32 = 1.5;
 const SET_INSIDE: f32 = 0.7;
@@ -88,9 +104,9 @@ const SET_ABSORB: f32 = 0.9;
 /// Seconds of the rusher's run a blocker mirrors ahead.
 const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
-const RUN_DRIFT: f32 = -0.01;
+const RUN_DRIFT: f32 = 0.005;
 const RUN_SPREAD: f32 = 0.16;
-const NEAR_BALL: f32 = 0.15;
+const NEAR_BALL: f32 = 0.45;
 const NEAR_BALL_RANGE: f32 = 2.5;
 /// How fast an engaged run defender fights toward his spot, how much
 /// faster a run blocker comes off the ball (he knows the snap count), and
@@ -98,6 +114,9 @@ const NEAR_BALL_RANGE: f32 = 2.5;
 const HOLD: f32 = 0.6;
 const FIRE: f32 = 0.8;
 const DRIVE: f32 = 1.6;
+/// How fast (yards/s per unit of the blocker's advantage, `-edge`) a
+/// defender losing a run block is moved off his spot.
+const YIELD: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RushMove {
@@ -348,12 +367,34 @@ pub(crate) fn scales(p: &Play, i: usize) -> (f32, f32) {
         }
     } else {
         let winning = (-c.edge).max(0.0);
-        if i == d {
-            ((HOLD + 1.5 * c.edge.max(0.0)) / top, 0.8)
+        if i == d && c.edge < 0.0 {
+            // Losing it: he gives ground (see `give_ground`).
+            ((YIELD * winning) / top, 0.8)
+        } else if i == d {
+            ((HOLD + 1.5 * c.edge) / top, 0.8)
+        } else if c.edge > 0.0 {
+            ((YIELD * c.edge) / top, 1.0)
         } else {
             ((HOLD + FIRE + DRIVE * winning) / top, 1.0)
         }
     }
+}
+
+/// Where player `i`, losing a run block to `other`, goes: wherever he's
+/// being moved (away from `other`, never toward `other`'s side of the
+/// line), at `YIELD` × the winner's advantage. Movement has to be given
+/// this way because a player braking (turning against his motion) is
+/// stronger than one pushing, so contact alone would let him hold any spot.
+pub(crate) fn give_ground(p: &Play, i: usize, other: usize) -> Goal {
+    let me = p.players.pos[i];
+    let mut away = (me - p.players.pos[other]).normalized_or_zero();
+    // The defender gives ground downfield (+x), the blocker into his
+    // backfield.
+    away.x = match Side::of(i) {
+        Side::Defense => away.x.max(0.0),
+        Side::Offense => away.x.min(0.0),
+    };
+    Goal::through(me + away.normalized_or_zero() * 2.0)
 }
 
 /// Where an engaged pass rusher pushes: into his blocker and around the
@@ -364,6 +405,16 @@ pub(crate) fn rush_goal(p: &Play, c: &Contest, qb: Vec2) -> Goal {
     let lateral = across(to_qb, c.lane * c.mv.side());
     let round = 0.35 + 0.65 * c.edge.clamp(0.0, 1.0);
     Goal::through(b + to_qb * 0.6 + lateral * round)
+}
+
+/// Where a rusher is heading: the QB, or for an edge rusher still short of
+/// the QB's depth, a point `EDGE_ARC` outside him at that depth (the arc).
+pub(crate) fn rush_aim(me: Vec2, qb: Vec2, lane: f32, edge: bool) -> Vec2 {
+    if edge && me.x > qb.x + ARC_TURN {
+        Vec2::new(qb.x - 0.5, qb.y + lane * EDGE_ARC)
+    } else {
+        qb
+    }
 }
 
 /// The unit vector across `dir` whose y has the sign of `side`.
@@ -416,12 +467,13 @@ mod tests {
     use crate::units::{FIELD_WIDTH, yard_line_to_x};
 
     fn pass_play(seed: u64) -> Play {
+        scrimmage(seed, OffensePlay::Pass { concept: 0 })
+    }
+
+    fn scrimmage(seed: u64, play: OffensePlay) -> Play {
         let mut rng = Pcg32::derive(seed, 7);
         let squads = [Squad::placeholder(&mut rng), Squad::placeholder(&mut rng)];
-        let offense = OffenseCall {
-            formation: 0,
-            play: OffensePlay::Pass { concept: 0 },
-        };
+        let offense = OffenseCall { formation: 0, play };
         let defense = DefenseCall {
             package: DefPackage::Nickel,
             coverage: Coverage::Cover3,
@@ -527,5 +579,54 @@ mod tests {
         reps(&mut p);
         let advance = p.contest[d].map_or(0.0, |c| c.advance);
         assert!(advance > ADVANCE + 1.0, "bull rush advance {advance}");
+    }
+
+    #[test]
+    fn an_edge_rusher_arcs_outside_the_qb_then_turns_in() {
+        let qb = Vec2::new(30.0, 26.0);
+        let deep = rush_aim(Vec2::new(36.0, 20.0), qb, -1.0, true);
+        assert!(deep.y < qb.y - 2.0 && deep.x < qb.x, "aims at {deep:?}");
+        let level = rush_aim(Vec2::new(30.5, 22.0), qb, -1.0, true);
+        assert_eq!(level, qb);
+        let inside = rush_aim(Vec2::new(36.0, 24.0), qb, -1.0, false);
+        assert_eq!(inside, qb);
+    }
+
+    #[test]
+    fn a_winning_run_block_drives_the_defender_back() {
+        let (mut moved, mut blocks) = (0.0, 0);
+        for seed in 0..20 {
+            let mut p = scrimmage(
+                seed,
+                OffensePlay::Run {
+                    concept: 0,
+                    right: true,
+                },
+            );
+            // Let the line get into its blocks, then rig them all won.
+            while p.tick < 24 {
+                p.step();
+            }
+            let held: Vec<(usize, Vec2)> = DEFENSE
+                .filter(|&d| p.contest[d].is_some_and(|c| !c.pass))
+                .map(|d| (d, p.players.pos[d]))
+                .collect();
+            for _ in 0..30 {
+                for &(d, _) in &held {
+                    if let Some(c) = &mut p.contest[d] {
+                        c.edge = FLOOR;
+                    }
+                }
+                p.step();
+            }
+            for (d, at) in held {
+                if p.contest[d].is_some() {
+                    moved += p.players.pos[d].x - at.x;
+                    blocks += 1;
+                }
+            }
+        }
+        let avg = moved / blocks.max(1) as f32;
+        assert!(blocks > 20 && avg > 0.6, "{blocks} blocks, moved {avg} yd");
     }
 }

@@ -74,6 +74,9 @@ const ENGAGE_RANGE: f32 = 1.05;
 /// A pass blocker's reach: he punches a rusher this close.
 const PASS_ENGAGE_RANGE: f32 = 1.3;
 const DISENGAGE_RANGE: f32 = 1.7;
+/// Blocker and defender who meet again within this many seconds of
+/// breaking contact pick their contest up where it was.
+const RESUME: f32 = 1.0;
 const HANDOFF_RANGE: f32 = 1.2;
 /// A blocked defender can only arm-tackle, and only once he's holding his
 /// own in the block (`edge` ≥ 0): his tackle odds scale by this, rising to
@@ -221,6 +224,9 @@ pub(crate) enum Job {
     Carrier,
     Rush {
         lane: f32,
+        /// Lined up outside the tackles: he rushes the arc, up the field to
+        /// the QB's depth outside him, then in.
+        edge: bool,
         /// A stunt: go through this point until this tick first.
         via: Option<(Vec2, u32)>,
     },
@@ -316,6 +322,8 @@ pub struct Play {
     pub(crate) engaged: Vec<Option<usize>>,
     /// The block each engaged defender is in.
     pub(crate) contest: Vec<Option<Contest>>,
+    /// The block each defender last broke contact in, and when.
+    broken: Vec<Option<(Contest, u32)>>,
     /// The line's eight gaps (y), left to right, measured at the snap.
     pub(crate) gaps: [f32; 8],
     /// Each defender's run fit: (gap index, contain).
@@ -331,6 +339,9 @@ pub struct Play {
     /// Defenders (bits) who engaged a pass blocker, and who beat one in the window.
     rush_engaged: u32,
     rush_won: u32,
+    /// The same for run blocks on a run play: engaged, and shed in the window.
+    run_engaged: u32,
+    run_shed: u32,
     contact_x: Option<f32>,
     pub(crate) stun_until: Vec<u32>,
     pub(crate) slip_until: Vec<u32>,
@@ -414,6 +425,7 @@ impl Play {
             pending: vec![None; ON_FIELD],
             engaged: vec![None; ON_FIELD],
             contest: vec![None; ON_FIELD],
+            broken: vec![None; ON_FIELD],
             gaps: [0.0; 8],
             fit: vec![None; ON_FIELD],
             scheme: None,
@@ -423,6 +435,8 @@ impl Play {
             pressure_at: None,
             rush_engaged: 0,
             rush_won: 0,
+            run_engaged: 0,
+            run_shed: 0,
             contact_x: None,
             stun_until: vec![0; ON_FIELD],
             slip_until: vec![0; ON_FIELD],
@@ -532,7 +546,11 @@ impl Play {
                     } else {
                         side_sign(dy)
                     };
-                    Job::Rush { lane, via: None }
+                    Job::Rush {
+                        lane,
+                        edge: self.outside_tackles(me.y),
+                        via: None,
+                    }
                 }
                 Assignment::Man(r) => Job::Man {
                     man: r,
@@ -566,12 +584,23 @@ impl Play {
         let inside = Vec2::new(self.los_x() - 1.0, self.players.pos[t].y - out * 0.8);
         self.job[t] = Job::Rush {
             lane: out,
+            edge: true,
             via: None,
         };
         self.job[e] = Job::Rush {
             lane: -out,
+            edge: false,
             via: Some((inside, seconds_to_ticks(LOOP_TIME))),
         };
+    }
+
+    /// Whether a defender at `y` is lined up outside the offensive tackles.
+    pub(crate) fn outside_tackles(&self, y: f32) -> bool {
+        let wide = OFFENSE
+            .filter(|&o| self.roles[o].is_lineman())
+            .map(|o| (self.players.pos[o].y - self.ball_y()).abs())
+            .fold(0.0, f32::max);
+        (y - self.ball_y()).abs() > wide + 0.3
     }
 
     fn assign_offense(&mut self, read: &OffenseRead) {
@@ -641,7 +670,12 @@ impl Play {
                 let side = if right { 1.0 } else { -1.0 };
                 let c = &RUN_CONCEPTS[concept];
                 let gap_y = self.gaps[run_game::gap_index(c.gap, side)];
-                let aim = Vec2::new(los + 1.0, gap_y);
+                let wide = run_game::is_wide(c);
+                let aim = if wide {
+                    Vec2::new(los, gap_y + side * run_game::WIDE_AIM)
+                } else {
+                    Vec2::new(los + 1.0, gap_y)
+                };
                 let carrier = OFFENSE
                     .clone()
                     .find(|&i| self.roles[i] == Role::Rb)
@@ -658,8 +692,13 @@ impl Play {
                     self.qb_mesh = Vec2::new(drop, ball_y);
                     self.mesh = self.qb_mesh + Vec2::new(0.6, rb_side * 0.7);
                 } else if under_center {
-                    self.mesh = Vec2::new(los - 4.2, ball_y + side * 0.9);
-                    self.qb_mesh = Vec2::new(los - 3.6, ball_y + side * 0.25);
+                    let (rb, qb) = if wide {
+                        (run_game::WIDE_MESH, run_game::WIDE_QB)
+                    } else {
+                        (0.9, 0.25)
+                    };
+                    self.mesh = Vec2::new(los - 4.2, ball_y + side * rb);
+                    self.qb_mesh = Vec2::new(los - 3.6, ball_y + side * qb);
                 } else {
                     // The back takes the ball at the QB's hip on his own side, then
                     // cuts to the aiming point.
@@ -1372,9 +1411,25 @@ impl Play {
                     || self.holder == Some(i)
                     || self.holder == Some(j))
             {
+                let (d, b) = if Side::of(i) == Side::Defense {
+                    (i, j)
+                } else {
+                    (j, i)
+                };
+                let apart = self.players.pos[i].distance(self.players.pos[j]) > DISENGAGE_RANGE;
+                match self.contest[d] {
+                    // He slipped off the block while winning it: beaten.
+                    Some(c) if apart && c.edge >= trench::ESCAPE => {
+                        self.shed(d, b);
+                        continue;
+                    }
+                    // Otherwise the fight picks up where it was if they
+                    // meet again soon.
+                    Some(c) => self.broken[d] = Some((c, self.tick)),
+                    None => {}
+                }
                 self.engaged[i] = None;
                 self.engaged[j] = None;
-                let d = if Side::of(i) == Side::Defense { i } else { j };
                 self.contest[d] = None;
             }
         }
@@ -1400,9 +1455,18 @@ impl Play {
             if free && self.players.pos[b].distance(self.players.pos[d]) < reach {
                 self.engaged[b] = Some(d);
                 self.engaged[d] = Some(b);
-                let c = trench::engage(self, b, d);
+                let c = match self.broken[d].take() {
+                    Some((c, at))
+                        if c.blocker == b && self.tick < at + seconds_to_ticks(RESUME) =>
+                    {
+                        c
+                    }
+                    _ => trench::engage(self, b, d),
+                };
                 if c.pass {
                     self.rush_engaged |= 1 << d;
+                } else if !self.is_pass() {
+                    self.run_engaged |= 1 << d;
                 }
                 self.contest[d] = Some(c);
             }
@@ -1541,10 +1605,15 @@ impl Play {
                     using: c.mv.label(),
                 });
             }
-            _ => self.event(EventKind::Shed {
-                player: d as u8,
-                blocker: b as u8,
-            }),
+            _ => {
+                if self.tick as f32 * DT <= RUSH_WIN_WINDOW {
+                    self.run_shed |= self.run_engaged & (1 << d);
+                }
+                self.event(EventKind::Shed {
+                    player: d as u8,
+                    blocker: b as u8,
+                });
+            }
         }
     }
 
@@ -1584,6 +1653,8 @@ impl Play {
             defensive_td,
             pass_rushers: self.rush_engaged.count_ones() as u8,
             rush_wins: self.rush_won.count_ones() as u8,
+            run_blocked: self.run_engaged.count_ones() as u8,
+            run_sheds: self.run_shed.count_ones() as u8,
             pressure: self.pressure_at,
             scramble: self.scramble,
             contact_x: self.contact_x,

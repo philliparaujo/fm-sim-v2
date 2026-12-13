@@ -4,6 +4,11 @@
 // feeds anything back into the sim. Sim coordinates (x, y, z = height) map to
 // Three.js as (x, z, y): Three is y-up, and the turf is the XZ plane.
 //
+// Cameras: All-22 (the whole field from above, offense attacking right), a
+// high sideline broadcast camera, and a game camera behind the offense,
+// zoomed in, the offense attacking up the screen. The moving cameras ease
+// after the ball and jump to the new spot between plays.
+//
 // Layers: field, the line of scrimmage and line to gain (always on), debug
 // overlays drawn from the play's diagram (routes, zones, man matchups, run
 // path, the pass's aim point and flight; toggleable), then tokens and the
@@ -15,7 +20,7 @@ import * as THREE from "three";
 import { H, P, type PlayEvent, type PlayInfo, type PlayLog, type SimMeta, type Vec2 } from "../lib/sim";
 import { paintField } from "./fieldTexture";
 
-export type CameraMode = "all22" | "broadcast";
+export type CameraMode = "all22" | "broadcast" | "game";
 
 const OFFENSE_COLOR = "#2f7de1";
 const DEFENSE_COLOR = "#e04a3c";
@@ -29,6 +34,9 @@ const TOKEN_RADIUS = 0.55;
 const TOKEN_HEIGHT = 0.45;
 /** The real ball is ~0.3 yd long; drawn larger so it reads from the All-22 view. */
 const BALL_SCALE = 2.2;
+/** Game camera: how far behind and above the point it looks at, how far
+ * past the ball that point is, and how much it follows the ball across. */
+const GAME_CAM = { back: 19, up: 15, ahead: 4, follow: 0.75, fov: 46 };
 /** Heights (yards) that keep flat overlays stacked above the turf without z-fighting. */
 const LAYER = { lines: 0.02, zones: 0.03, routes: 0.04, rings: 0.05 };
 
@@ -37,6 +45,10 @@ export class FieldScene {
   private readonly scene = new THREE.Scene();
   private readonly all22: THREE.OrthographicCamera;
   private readonly broadcast: THREE.PerspectiveCamera;
+  private readonly game: THREE.PerspectiveCamera;
+  private readonly gameLook = new THREE.Vector3();
+  /** The moving cameras jump rather than ease on their next frame. */
+  private cut = true;
   private readonly tokens: Token[] = [];
   private readonly ball: THREE.Mesh;
   private readonly shadow: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
@@ -146,10 +158,12 @@ export class FieldScene {
 
     this.broadcast = new THREE.PerspectiveCamera(32, 1, 0.5, 500);
     this.lookAt.set(field.length / 2, 0, field.width / 2);
+    this.game = new THREE.PerspectiveCamera(GAME_CAM.fov, 1, 0.5, 500);
   }
 
   setMode(mode: CameraMode) {
     this.mode = mode;
+    this.cut = true;
   }
 
   setOverlays(on: boolean) {
@@ -168,6 +182,7 @@ export class FieldScene {
     this.throwMarker.visible = false;
     this.arc.visible = false;
     this.arcTick = -1;
+    this.cut = true;
 
     clearGroup(this.overlay);
     const d = info.diagram;
@@ -227,6 +242,8 @@ export class FieldScene {
     this.all22.updateProjectionMatrix();
     this.broadcast.aspect = this.aspect;
     this.broadcast.updateProjectionMatrix();
+    this.game.aspect = this.aspect;
+    this.game.updateProjectionMatrix();
   }
 
   /**
@@ -267,10 +284,13 @@ export class FieldScene {
     this.shadow.material.opacity = 0.35 / (1 + bz * 0.25);
 
     if (this.mode === "broadcast") this.directBroadcast(bx, by, frameSeconds);
+    if (this.mode === "game") this.directGame(bx, by, frameSeconds);
+    this.cut = false;
   }
 
   render() {
-    this.renderer.render(this.scene, this.mode === "all22" ? this.all22 : this.broadcast);
+    const camera = { all22: this.all22, broadcast: this.broadcast, game: this.game }[this.mode];
+    this.renderer.render(this.scene, camera);
   }
 
   dispose() {
@@ -281,13 +301,29 @@ export class FieldScene {
   /** Placeholder camera director: a high sideline camera that eases after the ball. */
   private directBroadcast(ballX: number, ballY: number, frameSeconds: number) {
     const { field } = this.meta;
-    const ease = 1 - Math.exp(-frameSeconds * 2.5);
+    const ease = this.cut ? 1 : 1 - Math.exp(-frameSeconds * 2.5);
     const goalX = ballX + 6; // lead slightly toward the direction of attack
     const goalZ = (ballY + field.width / 2) / 2;
     this.lookAt.x += (goalX - this.lookAt.x) * ease;
     this.lookAt.z += (goalZ - this.lookAt.z) * ease;
     this.broadcast.position.set(this.lookAt.x, 34, field.width + 42);
     this.broadcast.lookAt(this.lookAt);
+  }
+
+  /**
+   * Game camera: behind the offense (sim −x), looking up the field, so the
+   * offense attacks up the screen with its left on the left.
+   */
+  private directGame(ballX: number, ballY: number, frameSeconds: number) {
+    const { field } = this.meta;
+    const ease = this.cut ? 1 : 1 - Math.exp(-frameSeconds * 3);
+    const middle = field.width / 2;
+    const goalX = ballX + GAME_CAM.ahead;
+    const goalZ = middle + (ballY - middle) * GAME_CAM.follow;
+    this.gameLook.x += (goalX - this.gameLook.x) * ease;
+    this.gameLook.z += (goalZ - this.gameLook.z) * ease;
+    this.game.position.set(this.gameLook.x - GAME_CAM.back, GAME_CAM.up, this.gameLook.z);
+    this.game.lookAt(this.gameLook);
   }
 }
 

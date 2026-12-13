@@ -184,6 +184,10 @@ pub struct PlayResult {
     /// it within 2.5 s of the snap.
     pub pass_rushers: u8,
     pub rush_wins: u8,
+    /// Run plays: defenders who engaged a run blocker, and how many shed
+    /// him within 2.5 s of the snap.
+    pub run_blocked: u8,
+    pub run_sheds: u8,
     /// Seconds after the snap an unblocked defender first got close to the
     /// passer, if one did before the ball was out.
     pub pressure: Option<f32>,

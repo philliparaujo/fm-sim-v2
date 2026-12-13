@@ -27,9 +27,11 @@
 //!   he pursues. Blocks decide who controls each gap.
 //! - The back aims at the designed gap. He scores lanes by the ground he
 //!   can gain before a tackler gets there (see `agents`); `vision` sets how
-//!   badly he misjudges them (`VISION_ERROR`), and the scheme sets how
-//!   strongly he sticks to the design ([`design_pull`]): a zone back cuts
-//!   back or bounces freely, a gap-scheme back hits his hole.
+//!   badly he misjudges them (`VISION_ERROR`). He presses the aiming point
+//!   until he's near the line (`PRESS_DEPTH`), then the scheme sets how
+//!   strongly he sticks to it ([`design_pull`]): a zone back cuts back or
+//!   bounces freely, a gap-scheme back hits his hole. The outside zone's
+//!   mesh and aiming point are wider and flatter (`WIDE_AIM`, `WIDE_MESH`).
 //!
 //! Tuning knobs are the constants below.
 
@@ -41,13 +43,20 @@ use crate::players::{DEFENSE, Goal, OFFENSE, Position};
 
 /// How far (yards) a back's read of a lane can be off, for vision 0.
 pub(crate) const VISION_ERROR: f32 = 2.5;
-/// Score cost per yard of straying from the designed gap behind the line.
-pub(crate) fn design_pull(scheme: RunScheme) -> f32 {
+/// Score cost per yard of straying from the designed gap: while the back
+/// is still pressing it (more than `PRESS_DEPTH` behind the line) he sticks
+/// to it hard; at the line the scheme decides how freely he cuts.
+pub(crate) fn design_pull(scheme: RunScheme, pressing: bool) -> f32 {
+    if pressing {
+        return PRESS_PULL;
+    }
     match scheme {
         RunScheme::Zone | RunScheme::Draw => 0.25,
         RunScheme::Power | RunScheme::Counter => 0.55,
     }
 }
+pub(crate) const PRESS_DEPTH: f32 = 1.5;
+const PRESS_PULL: f32 = 0.9;
 /// Seconds before the back starts to the mesh: the draw's delay, the
 /// counter step.
 pub(crate) fn carrier_delay(scheme: RunScheme) -> f32 {
@@ -120,6 +129,19 @@ pub(crate) fn gaps(p: &Play) -> [f32; 8] {
         rc,
         rd,
     ]
+}
+
+/// The outside zone stretches the defense: the back aims `WIDE_AIM` outside
+/// the D gap, at the line rather than past it, so his track runs flat to
+/// the sideline before he turns up; under center he takes the ball
+/// `WIDE_MESH` off the ball (the QB reaching `WIDE_QB` toward him).
+pub(crate) const WIDE_AIM: f32 = 1.5;
+pub(crate) const WIDE_MESH: f32 = 2.0;
+pub(crate) const WIDE_QB: f32 = 1.1;
+
+/// Whether `concept` is the stretch play (zone to the D gap).
+pub(crate) fn is_wide(concept: &RunConcept) -> bool {
+    concept.scheme == RunScheme::Zone && concept.gap == Gap::D
 }
 
 /// Index into [`gaps`] of `gap` on side `side` (+1 right, −1 left).

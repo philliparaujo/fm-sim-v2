@@ -6,13 +6,14 @@
   import { FieldScene, type CameraMode } from "./render/scene";
 
   // Optional URL overrides for debugging and sharing views:
-  // ?cam=broadcast&seed=7&speed=4&overlays=0
+  // ?cam=game&seed=7&speed=4&overlays=0 (cam: all22, broadcast, game)
   const params = new URLSearchParams(window.location.search);
 
   let canvas = $state<HTMLCanvasElement>();
   let stage = $state<HTMLDivElement>();
   let status = $state("Loading simulation…");
-  let mode = $state<CameraMode>(params.get("cam") === "broadcast" ? "broadcast" : "all22");
+  const cams: CameraMode[] = ["all22", "broadcast", "game"];
+  let mode = $state<CameraMode>(cams.find((c) => c === params.get("cam")) ?? "game");
   let speed = $state(Number(params.get("speed")) || 1);
   let paused = $state(false);
   let overlays = $state(params.get("overlays") !== "0");
@@ -220,6 +221,7 @@
         <button class:active={mode === "broadcast"} onclick={() => setCamera("broadcast")}>
           Broadcast
         </button>
+        <button class:active={mode === "game"} onclick={() => setCamera("game")}>Game</button>
       </div>
       <div class="group" role="group" aria-label="Speed">
         <button class:active={paused} onclick={() => (paused = !paused)}>

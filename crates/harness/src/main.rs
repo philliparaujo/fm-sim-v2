@@ -24,7 +24,7 @@ use league::{LeagueConfig, schedule};
 use sim::World;
 use sim::events::{EventKind, Outcome, PlayKind, PlayResult};
 use sim::math::Vec3;
-use sim::personnel::Squad;
+use sim::personnel::{Role, Squad};
 use sim::play::{Play, PlaySetup};
 use sim::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS};
 use sim::rng::Pcg32;
@@ -450,6 +450,13 @@ struct Trench {
     scramble_yards: f32,
     /// Pass-rush wins by move.
     moves: std::collections::BTreeMap<&'static str, u32>,
+    /// Pass-rush wins within 2.5 s by ends and by interior linemen.
+    edge_wins: u32,
+    inside_wins: u32,
+    /// Run plays: defenders engaged by a run blocker, and those who shed
+    /// within 2.5 s.
+    run_blocked: u32,
+    run_sheds: u32,
     sheds: u32,
     /// Runs by concept, and yards before first contact per concept.
     by_concept: Vec<(Line, f32, u32)>,
@@ -463,7 +470,16 @@ impl Trench {
     fn add(&mut self, play: &Play, r: &PlayResult) {
         for e in &play.events {
             match e.kind {
-                EventKind::BeatBlock { using, .. } => *self.moves.entry(using).or_default() += 1,
+                EventKind::BeatBlock { using, rusher, .. } => {
+                    *self.moves.entry(using).or_default() += 1;
+                    if e.tick as f32 <= 2.5 * TICK_HZ as f32 {
+                        match play.roles[usize::from(rusher)] {
+                            Role::DeL | Role::DeR => self.edge_wins += 1,
+                            Role::DtL | Role::DtR => self.inside_wins += 1,
+                            _ => {}
+                        }
+                    }
+                }
                 EventKind::Shed { .. } => self.sheds += 1,
                 _ => {}
             }
@@ -491,6 +507,8 @@ impl Trench {
                         .map(|_| (Line::default(), 0.0, 0))
                         .collect();
                 }
+                self.run_blocked += u32::from(r.run_blocked);
+                self.run_sheds += u32::from(r.run_sheds);
                 let row = &mut self.by_concept[concept];
                 row.0.add(r);
                 if let Some(x) = r.contact_x {
@@ -540,6 +558,11 @@ impl Trench {
             Line::pct(self.scrambles, self.dropbacks),
             Line::per(self.scramble_yards, self.scrambles),
         );
+        println!(
+            "  wins within 2.5 s per dropback: ends {:.2}, tackles {:.2}",
+            Line::per(self.edge_wins as f32, self.dropbacks),
+            Line::per(self.inside_wins as f32, self.dropbacks),
+        );
         let total: u32 = self.moves.values().sum();
         let moves: Vec<String> = self
             .moves
@@ -554,9 +577,11 @@ impl Trench {
             .map(|(k, n)| format!("{k} {:.0}%", Line::pct(n, carries)))
             .collect();
         println!(
-            "run: yards {}; run-defense sheds {:.2} per run",
+            "run: yards {}; run-defense sheds {:.2} per run; run-block win rate {:.1}% \
+             (blocks held 2.5 s)",
             bins.join(", "),
-            Line::per(self.sheds as f32, carries)
+            Line::per(self.sheds as f32, carries),
+            100.0 - Line::pct(self.run_sheds, self.run_blocked),
         );
         let tackles: u32 = self.tacklers.values().map(|t| t.0).sum();
         let by: Vec<String> = self
