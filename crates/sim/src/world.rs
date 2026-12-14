@@ -13,7 +13,7 @@
 use serde::Serialize;
 
 use crate::ball::BallState;
-use crate::body::{body, stature};
+use crate::body::body;
 use crate::events::{Event, Outcome, PlayResult};
 use crate::personnel::Squad;
 use crate::play::{GOAL_OFFENSE, Phase, Play, PlaySetup};
@@ -311,7 +311,6 @@ impl World {
                     label: p.roles[i].label(),
                     position: p.players.position[i].label(),
                     offense: i < 11,
-                    height: stature(p.players.skills[i].height),
                     mass: p.players.phys[i].mass,
                 })
                 .collect(),
@@ -367,8 +366,6 @@ pub struct PlayerInfo {
     pub label: &'static str,
     pub position: &'static str,
     pub offense: bool,
-    /// Yards tall.
-    pub height: f32,
     /// Pounds.
     pub mass: f32,
 }

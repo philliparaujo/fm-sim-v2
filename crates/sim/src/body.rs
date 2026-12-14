@@ -18,8 +18,6 @@
 //!   wrapping, the carrier driving), a block, and the passer's throwing
 //!   motion. Their time is how close it is (0 to 1).
 //!
-//! - Size: [`stature`] is his height from his standing reach.
-//!
 //! Tuning knobs are the constants below.
 
 use crate::duel::{Move, Tech};
@@ -39,13 +37,6 @@ const CONTACT: f32 = 1.4;
 const BACKPEDAL: f32 = 5.0;
 /// Below this speed (yards/s) a player faces the ball.
 const STILL: f32 = 0.8;
-/// Standing reach over height: a 6'3" player reaches about 8'3".
-const REACH_OVER_HEIGHT: f32 = 1.32;
-
-/// A player's height (yards) from his standing reach (`Skills::height`).
-pub fn stature(reach: f32) -> f32 {
-    reach / REACH_OVER_HEIGHT
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pose {

@@ -94,8 +94,8 @@ export type PlayInfo = {
   play: string;
   package: string;
   coverage: string;
-  /** `height` in yards, `mass` in pounds. */
-  players: { label: string; position: string; offense: boolean; height: number; mass: number }[];
+  /** `mass` in pounds. */
+  players: { label: string; position: string; offense: boolean; mass: number }[];
   diagram: Diagram;
 };
 

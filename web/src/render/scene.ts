@@ -15,12 +15,12 @@
 // ball. Rings at a player's feet show who has the ball, who is blocked or
 // stunned, who is tracking a pass, and whom the QB is reading.
 //
-// Players are cylinders at their real size: his height, about his width
-// (from his weight). The sim sends each body's facing and pose (see
-// sim/src/body.rs), and the cylinder tips with it: a lean when running, into
+// Players are pucks about as wide as the player (from his weight), kept short
+// so the field reads at a glance. The sim sends each body's facing and pose
+// (see sim/src/body.rs), and the puck tips with it: a lean when running, into
 // a block, a hit or a truck, toward the tackler as he plants for a juke and
-// into the cut after it, low on a dive; off the turf over a hurdle; and a
-// fall, toppling the way he's going down and lying flat until he gets up.
+// into the cut after it, low on a dive; off the turf over a hurdle. A player
+// on the ground tips over the way he fell and turns darker until he's up.
 // Callouts (floating words for a move that worked, a big hit or a fumble)
 // are toggleable.
 
@@ -41,6 +41,9 @@ const FIRST_DOWN_COLOR = "#f2d14b";
 /** Facing turn rate (radians per sim second) and how long a fall takes to hit the turf. */
 const TURN_RATE = 14;
 const TOPPLE_SECONDS = 0.35;
+/** Puck height (yards), and how far a downed player's puck tips over (radians). */
+const PUCK_HEIGHT = 0.45;
+const DOWN_TILT = 0.55;
 const GET_UP_RATE = 5;
 /** The real ball is ~0.3 yd long; drawn larger so it reads from the All-22 view. */
 const BALL_SCALE = 2.2;
@@ -198,7 +201,7 @@ export class FieldScene {
 
   /** A new play: relabel tokens, move the lines, redraw the play's diagram. */
   setPlay(info: PlayInfo) {
-    info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.height, p.mass));
+    info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.mass));
     this.losLine.position.x = info.los_x;
     this.firstDownLine.position.x = info.first_down_x;
     this.firstDownLine.visible = info.first_down_x < this.meta.field.length - this.meta.field.endzone;
@@ -423,16 +426,21 @@ const TEAM = {
   offense: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
   defense: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
 };
+/** A player on the ground: his team color, darker. */
+const TEAM_DOWN = {
+  offense: new THREE.MeshLambertMaterial({ color: new THREE.Color(OFFENSE_COLOR).multiplyScalar(0.5) }),
+  defense: new THREE.MeshLambertMaterial({ color: new THREE.Color(DEFENSE_COLOR).multiplyScalar(0.5) }),
+};
 
 /**
- * One player: a cylinder his real height and about his width, a role label,
- * and a ring showing his state. `group` sits at his feet; `yaw` turns him to
- * face; `body` tips about his feet (leans, falls). In `yaw`'s frame +x is
- * ahead and +z to his left.
+ * One player: a puck about his width, a role label, and a ring showing his
+ * state. `group` sits at his feet; `yaw` turns him to face; `body` tips about
+ * his feet (leans, falls). In `yaw`'s frame +x is ahead and +z to his left.
  */
 class Token {
   readonly group = new THREE.Group();
-  height = 2.05;
+  readonly height = PUCK_HEIGHT;
+  private readonly team: "offense" | "defense";
   private readonly yaw = new THREE.Group();
   private readonly body: THREE.Mesh;
   private readonly label: THREE.Sprite;
@@ -444,6 +452,7 @@ class Token {
   private fall: { yaw: number; sign: number } | null = null;
 
   constructor(offense: boolean) {
+    this.team = offense ? "offense" : "defense";
     this.ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9 }));
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.visible = false;
@@ -453,17 +462,16 @@ class Token {
     this.label.scale.set(1.6, 0.8, 1);
     this.label.renderOrder = 10;
     this.group.add(this.ring, this.yaw, this.label);
-    this.setPlayer("?", 2.05, 220);
+    this.setPlayer("?", 220);
   }
 
-  /** Who he is this play: his role label, height (yards) and weight (pounds). */
-  setPlayer(label: string, height: number, mass: number) {
+  /** Who he is this play: his role label and weight (pounds). */
+  setPlayer(label: string, mass: number) {
     this.label.material = labelMaterial(label);
     // About 18 inches across for a 200 lb player, 22 for a lineman.
     const radius = Math.min(0.32, Math.max(0.24, 0.25 + (mass - 200) * 0.0006));
-    this.height = height;
-    this.body.scale.set(radius, height, radius);
-    this.label.position.y = height + 0.7;
+    this.body.scale.set(radius, PUCK_HEIGHT, radius);
+    this.label.position.y = PUCK_HEIGHT + 0.6;
   }
 
   /** `seconds`: sim time since the last frame (`Infinity` snaps him into place). */
@@ -497,16 +505,14 @@ class Token {
     let tilt: Tilt;
     if (this.fall) {
       this.heading = this.fall.yaw;
-      tilt = { pitch: (Math.PI / 2) * easeOut(this.over) * this.fall.sign, roll: 0, crouch: 0 };
-      // Slide back as he goes over, so he lands centered on his spot.
-      this.body.position.x = -Math.sin(tilt.pitch) * this.height * 0.5;
+      tilt = { pitch: DOWN_TILT * easeOut(this.over) * this.fall.sign, roll: 0, crouch: 0 };
     } else {
       tilt = this.tilt(f);
-      this.body.position.x = 0;
     }
+    this.body.material = (f.pose === "fall" ? TEAM_DOWN : TEAM)[this.team];
     this.yaw.rotation.y = -this.heading;
     this.body.rotation.set(tilt.roll, 0, -tilt.pitch, "XYZ");
-    this.body.scale.y = this.height * (1 - 0.2 * tilt.crouch);
+    this.body.scale.y = PUCK_HEIGHT * (1 - 0.2 * tilt.crouch);
   }
 
   /** How a pose tips him. */
