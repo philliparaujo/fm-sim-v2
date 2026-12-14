@@ -485,12 +485,12 @@ Phase 4 follow-up (after the first playtest).
   - Seams against man complete 23%.
 
 Phase 4 second follow-up (after the second playtest).
-- **Real-size players.** The viewer draws each player at his height (from his standing reach, `body::stature`) and build (shoulder width from his weight), with legs, a torso, arms and a helmet whose facemask shows which way he faces. The old pucks were squashed to show a player on the ground, which read as sinking into the turf.
+- **Real-size players.** The viewer draws each player as a cylinder of his real height (from his standing reach, `body::stature`) and about his width (from his weight), instead of a squat puck twice his width. The old puck was squashed to show a player on the ground, which read as sinking into the turf. (Jointed figures with limbs were tried and dropped: they looked worse than the cylinders.)
 - **Bodies (`body`).** The sim tells the viewer each player's facing and pose; nothing in it moves anyone.
   - Facing: the QB squares up to his read; blockers, tacklers and men in a pile face their man; backpedaling defenders face the ball; everyone else faces where he's going.
   - Recorded poses: the moves that beat a tackler (juke, spin, stiff-arm, truck, hurdle), the beaten tackler's lunge, a big hit and falls.
-  - Poses read each tick: a carrier setting up his move as the tackler closes (a plant for a juke or spin, the arm cocked, the shoulder dropped), tacklers breaking down or diving, a pile, blocks, and the throwing motion.
-  - The viewer animates them: the plant then the cut, a full turn for a spin, the arm out, the shoulder down, a stride and lean when running, and a topple the way he goes down. Callouts can be turned off (`Callouts`, `?callouts=0`), and `?skip=N&pause=1` opens on a given tick.
+  - Poses read each tick: a carrier setting up his move as the tackler closes, tacklers breaking down or diving, a pile, blocks, and the throwing motion.
+  - The cylinder tips with them: it leans when running and into a block, a hit or a truck. It leans toward the tackler as he plants for a juke, then into the cut, and goes low on a dive. On a fall it topples the way he's going down and lies flat. Callouts can be turned off (`Callouts`, `?callouts=0`), and `?skip=N&pause=1` opens on a given tick.
 - **Jukes and spins.** They work more often (escapes: juke 27% → 34%, spin 27% → 31%), at the cost of plain run-throughs (11% → 9%), so missed tackles stay near the NFL rate (0.17 per play). A juke cuts 6.5 yd/s for 0.3 s and a spin swings for 0.45 s. A test checks that a carrier is carried well off his line by one (1.4 yd sideways in 0.3 s on average).
 - **Deep throws need more room.** Past `DEEP_FROM` (20 yd), a throw needs `DEEP_NEED` more yards of openness per yard of length, since long throws miss by more (2.1 yd from the aim against 0.7 yd short). Targets 20+ yd downfield fell from 32% to 17%, and their completion rate rose from 36% to 38%. Go, seam and post targets fell by about 40%.
 - **Blocking backs.** Stalk blocks are for receivers only; fullbacks and tight ends kicking out or leading attack their man again.

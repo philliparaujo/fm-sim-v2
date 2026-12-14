@@ -15,16 +15,14 @@
 // ball. Rings at a player's feet show who has the ball, who is blocked or
 // stunned, who is tracking a pass, and whom the QB is reading.
 //
-// Players are drawn at their real size (height and build from the roster):
-// legs, a torso with shoulder pads, arms, a helmet with a facemask showing
-// which way he faces. The sim sends each body's facing and pose (see
-// sim/src/body.rs); the figure animates them: a runner's stride and lean, a
-// plant and lean before a juke and the hard cut after it, a full turn for a
-// spin, the arm out for a stiff-arm, the shoulder down for a truck, tucked
-// legs over a hurdle, a tackler breaking down or diving, arms wrapped in a
-// pile, the passer's throwing arm, and a fall: he topples the way he's going
-// down and lies flat until he gets up. Callouts (floating words for a move
-// that worked, a big hit or a fumble) are toggleable.
+// Players are cylinders at their real size: his height, about his width
+// (from his weight). The sim sends each body's facing and pose (see
+// sim/src/body.rs), and the cylinder tips with it: a lean when running, into
+// a block, a hit or a truck, toward the tackler as he plants for a juke and
+// into the cut after it, low on a dive; off the turf over a hurdle; and a
+// fall, toppling the way he's going down and lying flat until he gets up.
+// Callouts (floating words for a move that worked, a big hit or a fumble)
+// are toggleable.
 
 import * as THREE from "three";
 import { H, P, type PlayEvent, type PlayInfo, type PlayLog, type Pose, type SimMeta, type Vec2 } from "../lib/sim";
@@ -44,8 +42,6 @@ const FIRST_DOWN_COLOR = "#f2d14b";
 const TURN_RATE = 14;
 const TOPPLE_SECONDS = 0.35;
 const GET_UP_RATE = 5;
-/** Stride length (yards per leg cycle) for the running animation. */
-const STRIDE = 2.2;
 /** The real ball is ~0.3 yd long; drawn larger so it reads from the All-22 view. */
 const BALL_SCALE = 2.2;
 /** Game camera: how far behind and above the point it looks at, how far
@@ -414,148 +410,68 @@ type BodyFrame = {
   flags: number;
 };
 
-/** How the figure is posed this frame (radians; `crouch` 0–1). */
-type Stance = {
-  pitch: number;
-  roll: number;
-  twist: number;
-  crouch: number;
-  /**
-   * Arms: raised forward (0 down, π/2 straight out, π overhead), then turned
-   * toward his left by the second angle, and spread out sideways by the third.
-   */
-  armL: [number, number, number];
-  armR: [number, number, number];
-  /** Legs: forward swing each; `tuck` draws both up (hurdle). */
-  legL: number;
-  legR: number;
-  tuck: number;
-  wide: number;
-};
+/** How the cylinder is tipped this frame: forward (`pitch`), to his left (`roll`), squatting (`crouch`, 0–1). */
+type Tilt = { pitch: number; roll: number; crouch: number };
 
-const unitBox = (() => {
-  const g = new THREE.BoxGeometry(1, 1, 1);
+const bodyGeometry = (() => {
+  const g = new THREE.CylinderGeometry(1, 1, 1, 24);
   g.translate(0, 0.5, 0);
   return g;
 })();
-const hangingBox = (() => {
-  const g = new THREE.BoxGeometry(1, 1, 1);
-  g.translate(0, -0.5, 0);
-  return g;
-})();
-const helmetGeometry = new THREE.SphereGeometry(1, 16, 12);
-const shadowGeometry = new THREE.CircleGeometry(1, 20);
-const ringGeometry = new THREE.RingGeometry(0.62, 0.8, 28);
-
-const PANTS = new THREE.MeshLambertMaterial({ color: "#d9d9d2" });
-const MASK = new THREE.MeshLambertMaterial({ color: "#9aa0a6" });
-const SHADOW = new THREE.MeshBasicMaterial({ color: "#000000", transparent: true, opacity: 0.28, depthWrite: false });
+const ringGeometry = new THREE.RingGeometry(0.5, 0.68, 28);
 const TEAM = {
-  offense: {
-    jersey: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
-    helmet: new THREE.MeshLambertMaterial({ color: "#1d4f93" }),
-  },
-  defense: {
-    jersey: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
-    helmet: new THREE.MeshLambertMaterial({ color: "#8f2a20" }),
-  },
+  offense: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
+  defense: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
 };
 
 /**
- * One player at real size. `group` sits at his feet; `yaw` turns him to face;
- * `body` tips about his feet (lean, fall); limbs hang from hip and shoulder
- * pivots. Sim directions map onto his local frame as +x forward and +z to his
- * left (the facing turned a quarter turn counterclockwise in the sim frame).
+ * One player: a cylinder his real height and about his width, a role label,
+ * and a ring showing his state. `group` sits at his feet; `yaw` turns him to
+ * face; `body` tips about his feet (leans, falls). In `yaw`'s frame +x is
+ * ahead and +z to his left.
  */
 class Token {
   readonly group = new THREE.Group();
   height = 2.05;
   private readonly yaw = new THREE.Group();
-  private readonly body = new THREE.Group();
-  private readonly torso: THREE.Mesh;
-  private readonly helmet: THREE.Mesh;
-  private readonly mask: THREE.Mesh;
-  private readonly arms: [THREE.Group, THREE.Group];
-  private readonly legs: [THREE.Group, THREE.Group];
+  private readonly body: THREE.Mesh;
   private readonly label: THREE.Sprite;
   private readonly ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
-  private readonly shadow: THREE.Mesh;
-  private width = 0.55;
-  /** Smoothed facing (sim radians), the stride phase, and how far over he is (0 up, 1 flat). */
+  /** Smoothed facing (sim radians), and how far over he is (0 up, 1 flat). */
   private heading = 0;
-  private stride = 0;
   private over = 0;
-  /** The fall he's in: which way he's going down (sim radians), and forward (+1) or backward (−1). */
+  /** The fall he's in: which way he's going down (sim radians), forward (+1) or backward (−1). */
   private fall: { yaw: number; sign: number } | null = null;
 
   constructor(offense: boolean) {
-    const team = offense ? TEAM.offense : TEAM.defense;
-    this.shadow = new THREE.Mesh(shadowGeometry, SHADOW);
-    this.shadow.rotation.x = -Math.PI / 2;
-    this.group.add(this.shadow);
     this.ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9 }));
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.visible = false;
-    this.group.add(this.ring);
-    this.group.add(this.yaw);
+    this.body = new THREE.Mesh(bodyGeometry, offense ? TEAM.offense : TEAM.defense);
     this.yaw.add(this.body);
-
-    const limb = (material: THREE.Material) => {
-      const pivot = new THREE.Group();
-      pivot.add(new THREE.Mesh(hangingBox, material));
-      this.body.add(pivot);
-      return pivot;
-    };
-    this.legs = [limb(PANTS), limb(PANTS)];
-    this.arms = [limb(team.jersey), limb(team.jersey)];
-    this.torso = new THREE.Mesh(unitBox, team.jersey);
-    this.helmet = new THREE.Mesh(helmetGeometry, team.helmet);
-    this.mask = new THREE.Mesh(unitBox, MASK);
-    this.body.add(this.torso, this.helmet, this.mask);
-
     this.label = new THREE.Sprite(labelMaterial("?"));
     this.label.scale.set(1.6, 0.8, 1);
     this.label.renderOrder = 10;
-    this.group.add(this.label);
+    this.group.add(this.ring, this.yaw, this.label);
     this.setPlayer("?", 2.05, 220);
   }
 
   /** Who he is this play: his role label, height (yards) and weight (pounds). */
   setPlayer(label: string, height: number, mass: number) {
     this.label.material = labelMaterial(label);
-    const h = height;
-    // Shoulder pads: about 20 inches on a 200 lb player, 23 on a lineman.
-    const w = Math.min(0.68, Math.max(0.5, 0.55 + (mass - 200) * 0.0011));
-    const depth = w * 0.55;
-    this.height = h;
-    this.width = w;
-    const hip = h * 0.48;
-    const shoulder = h * 0.8;
-    this.legs.forEach((leg, k) => {
-      leg.position.set(0, hip, (k === 0 ? 1 : -1) * w * 0.2);
-      leg.children[0].scale.set(depth * 0.6, hip, w * 0.32);
-    });
-    this.arms.forEach((arm, k) => {
-      arm.position.set(0, shoulder - 0.04, (k === 0 ? 1 : -1) * (w / 2 + 0.05));
-      arm.children[0].scale.set(0.13, h * 0.34, 0.13);
-    });
-    this.torso.position.set(0, hip, 0);
-    this.torso.scale.set(depth, shoulder - hip, w);
-    const r = 0.14;
-    this.helmet.position.set(0, h - r, 0);
-    this.helmet.scale.setScalar(r);
-    this.mask.position.set(r * 0.9, h - r * 1.7, 0);
-    this.mask.scale.set(0.06, r * 1.1, r * 1.3);
-    this.label.position.y = h + 0.7;
-    this.shadow.scale.setScalar(w * 0.65);
+    // About 18 inches across for a 200 lb player, 22 for a lineman.
+    const radius = Math.min(0.32, Math.max(0.24, 0.25 + (mass - 200) * 0.0006));
+    this.height = height;
+    this.body.scale.set(radius, height, radius);
+    this.label.position.y = height + 0.7;
   }
 
   /** `seconds`: sim time since the last frame (`Infinity` snaps him into place). */
   place(f: BodyFrame, flags: SimMeta["flags"], seconds: number) {
     const dt = Math.min(seconds, 0.25);
+    const snap = !Number.isFinite(seconds);
     this.group.position.set(f.x, f.z, f.y);
-    // His shadow and state ring stay on the turf when he leaves it.
-    this.shadow.position.y = 0.012 - f.z;
+    // His state ring stays on the turf when he leaves it.
     this.ring.position.y = LAYER.rings - f.z;
     const order = ["carrier", "engaged", "stunned", "tracking", "read"] as const;
     const state = order.find((k) => f.flags & flags[k]) ?? null;
@@ -563,184 +479,97 @@ class Token {
     if (state) this.ring.material.color.set(RING_COLORS[state]);
 
     // Facing: turn toward the sim's, at a human rate.
-    if (!Number.isFinite(seconds)) this.heading = f.facing;
+    if (snap) this.heading = f.facing;
     else this.heading += clampAngle(wrapAngle(f.facing - this.heading), TURN_RATE * dt);
-    if (f.speed > 0.3) this.stride += ((f.speed * dt) / STRIDE) * Math.PI * 2;
 
     // Falls: he topples the way he's going down, and gets back up after.
-    let yaw = this.heading;
     if (f.pose === "fall") {
       if (!this.fall) {
         const forward = Math.cos(f.dir - this.heading) >= 0;
         this.fall = { yaw: forward ? f.dir : f.dir + Math.PI, sign: forward ? 1 : -1 };
       }
-      this.over = Number.isFinite(seconds) ? Math.min(1, Math.max(this.over, f.t / TOPPLE_SECONDS)) : 1;
+      this.over = snap ? 1 : Math.min(1, Math.max(this.over, f.t / TOPPLE_SECONDS));
     } else {
-      this.over = Number.isFinite(seconds) ? Math.max(0, this.over - GET_UP_RATE * dt) : 0;
+      this.over = snap ? 0 : Math.max(0, this.over - GET_UP_RATE * dt);
       if (this.over === 0) this.fall = null;
     }
-    if (this.fall) {
-      yaw = this.fall.yaw;
-      this.heading = yaw;
-    }
 
-    const s = this.stance(f);
+    let tilt: Tilt;
     if (this.fall) {
-      // Toppling: pitch over toward the ground about his feet, sliding so
-      // he lands centered on his spot.
-      const a = (Math.PI / 2) * easeOut(this.over) * this.fall.sign;
-      s.pitch = a;
-      s.roll = 0;
-      s.crouch = 0;
-      s.armL = [1.2, 0, 0.3];
-      s.armR = [1.2, 0, 0.3];
-      s.legL = s.legR = 0;
-      this.body.position.set(-Math.sin(a) * this.height * 0.45, 0, 0);
+      this.heading = this.fall.yaw;
+      tilt = { pitch: (Math.PI / 2) * easeOut(this.over) * this.fall.sign, roll: 0, crouch: 0 };
+      // Slide back as he goes over, so he lands centered on his spot.
+      this.body.position.x = -Math.sin(tilt.pitch) * this.height * 0.5;
     } else {
-      this.body.position.set(0, 0, 0);
+      tilt = this.tilt(f);
+      this.body.position.x = 0;
     }
-    this.yaw.rotation.y = -(yaw + s.twist);
-    this.body.rotation.set(s.roll, 0, -s.pitch, "XYZ");
-    this.body.scale.set(1, 1 - 0.18 * s.crouch, 1);
-    const [armL, armR] = this.arms;
-    armL.rotation.set(-s.armL[2], -s.armL[1], s.armL[0], "XYZ");
-    armR.rotation.set(s.armR[2], -s.armR[1], s.armR[0], "XYZ");
-    const [legL, legR] = this.legs;
-    legL.rotation.set(-s.wide, 0, s.legL, "XYZ");
-    legR.rotation.set(s.wide, 0, s.legR, "XYZ");
-    const tucked = 1 - 0.4 * Math.sin(Math.min(s.tuck, Math.PI / 2));
-    legL.scale.y = legR.scale.y = tucked;
+    this.yaw.rotation.y = -this.heading;
+    this.body.rotation.set(tilt.roll, 0, -tilt.pitch, "XYZ");
+    this.body.scale.y = this.height * (1 - 0.2 * tilt.crouch);
   }
 
-  /** The figure's stance for a pose. */
-  private stance(f: BodyFrame): Stance {
-    const run = Math.min(f.speed / 9, 1);
-    const swing = Math.sin(this.stride) * 0.75 * run;
-    const s: Stance = {
-      pitch: 0.18 * run,
-      roll: 0,
-      twist: 0,
-      crouch: 0,
-      armL: [0.15 - swing * 0.8, 0, 0.08],
-      armR: [0.15 + swing * 0.8, 0, 0.08],
-      legL: swing,
-      legR: -swing,
-      tuck: 0,
-      wide: 0.04,
-    };
-    // The pose's direction in his own frame: ahead (`fwd`) and to his left (`left`).
-    const rel = wrapAngle(f.dir - this.heading);
-    const fwd = Math.cos(rel);
-    const left = Math.sin(rel);
-    const toward = (raise: number): [number, number, number] => [raise, rel, 0];
-    const side = left >= 0 ? 1 : -1;
+  /** How a pose tips him. */
+  private tilt(f: BodyFrame): Tilt {
+    const s: Tilt = { pitch: 0.12 * Math.min(f.speed / 9, 1), roll: 0, crouch: 0 };
+    // Which side of him the pose's direction is on (+1 his left).
+    const side = Math.sin(wrapAngle(f.dir - this.heading)) >= 0 ? 1 : -1;
     const t = Math.min(Math.max(f.t, 0), 1);
     const arc = Math.sin(Math.PI * t);
     switch (f.pose) {
       case "block":
-        s.pitch = 0.3;
-        s.crouch = 0.35;
-        s.armL = [1.35, 0.15, 0];
-        s.armR = [1.35, -0.15, 0];
-        s.legL = 0.35;
-        s.legR = -0.25;
-        s.wide = 0.15;
+        s.pitch = 0.25;
+        s.crouch = 0.3;
         break;
       case "setJuke":
-        // Plants and sells it toward the tackler.
-        s.roll = side * 0.4 * t;
-        s.crouch = 0.3 * t;
-        s.wide = 0.1 + 0.25 * t;
-        s.armL = [0.5, 0, 0.3 * t];
-        s.armR = [0.5, 0, 0.3 * t];
+        // Plants and sells it toward the tackler...
+        s.roll = side * 0.3 * t;
+        s.crouch = 0.25 * t;
         break;
       case "juke":
-        // Then cuts hard the other way, leaning into it.
-        s.roll = side * 0.55 * arc;
-        s.twist = side * 0.35 * arc;
-        s.crouch = 0.3 * arc;
-        s.wide = 0.25 * arc;
-        if (side > 0) s.armL = [0.4, 0, 0.9 * arc];
-        else s.armR = [0.4, 0, 0.9 * arc];
+        // ...then leans hard into the cut the other way.
+        s.roll = side * 0.45 * arc;
+        s.crouch = 0.25 * arc;
         break;
       case "spin":
-        // A full turn, away from the tackler, arms out.
-        s.twist = side * Math.PI * 2 * easeInOut(t);
         s.crouch = 0.25;
-        s.armL = [0.6, 0, 0.9];
-        s.armR = [0.6, 0, 0.9];
         break;
       case "setStiffArm":
-      case "stiffArm": {
-        const reach = f.pose === "stiffArm" ? Math.min(1, t * 3 + 0.6) : 0.55 * t;
-        const arm = toward(0.4 + 1.2 * reach);
-        if (side > 0) s.armL = arm;
-        else s.armR = arm;
-        s.roll = -side * 0.2 * reach;
+      case "stiffArm":
+        s.roll = -side * 0.2;
         break;
-      }
       case "setTruck":
-      case "truck": {
-        const lower = f.pose === "truck" ? 1 - 0.5 * t : t;
-        s.pitch = 0.2 + 0.45 * lower;
-        s.crouch = 0.3 * lower;
-        s.roll = side * 0.2 * lower;
-        s.armL = [0.9, 0.3, 0];
-        s.armR = [0.9, -0.3, 0];
+        s.pitch = 0.2 + 0.3 * t;
+        s.crouch = 0.25 * t;
         break;
-      }
+      case "truck":
+        s.pitch = 0.5 - 0.25 * t;
+        s.crouch = 0.25;
+        break;
       case "hurdle":
-        s.tuck = 1.4 * arc;
-        s.legL = 1.1 * arc;
-        s.legR = -0.6 * arc;
-        s.pitch = 0.35 * arc;
-        s.armL = [1.0, 0, 0.5];
-        s.armR = [1.0, 0, 0.5];
+        s.pitch = 0.3 * arc;
         break;
       case "lunge":
-        // Grabbing at air as he goes past.
-        s.pitch = 0.25 + 0.55 * Math.sin(Math.PI * Math.min(t * 1.4, 1));
-        s.armL = [1.6, 0.2, 0];
-        s.armR = [1.6, -0.2, 0];
+        s.pitch = 0.25 + 0.6 * Math.sin(Math.PI * Math.min(t * 1.4, 1));
         break;
       case "bigHit":
         s.pitch = 0.45;
-        s.crouch = 0.35;
-        s.roll = side * 0.25;
-        s.armL = [0.9, 0.3, 0];
-        s.armR = [0.9, -0.3, 0];
+        s.crouch = 0.3;
         break;
       case "breakDown":
-        s.pitch = 0.2;
-        s.crouch = 0.5 * t;
-        s.wide = 0.3 * t;
-        s.armL = [0.9, 0, 0.35];
-        s.armR = [0.9, 0, 0.35];
-        s.legL = s.legR = 0;
+        s.pitch = 0.15;
+        s.crouch = 0.45 * t;
         break;
       case "dive":
         s.pitch = 0.3 + 1.0 * t;
-        s.armL = [1.4 + 1.2 * t, 0, 0];
-        s.armR = [1.4 + 1.2 * t, 0, 0];
-        s.legL = s.legR = -0.3 * t;
         break;
       case "wrap":
         s.pitch = 0.4;
-        s.crouch = 0.3;
-        s.armL = [1.4, -0.5, 0];
-        s.armR = [1.4, 0.5, 0];
+        s.crouch = 0.25;
         break;
       case "held":
-        s.pitch = 0.4 * Math.max(fwd, 0.3);
-        s.crouch = 0.25;
-        s.armL = [0.5, 0, 0.1];
-        s.armR = [0.5, 0, 0.1];
-        break;
-      case "throw":
-        // Cocks the ball behind his head, then whips it forward.
-        s.armR = t < 0.55 ? [-2.0 * (t / 0.55), 0, 0.3] : [-2.0 + 3.4 * ((t - 0.55) / 0.45), 0, 0.3];
-        s.armL = [1.0, -0.4, 0];
-        s.twist = t < 0.55 ? 0.3 : 0.3 - 0.6 * ((t - 0.55) / 0.45);
+        s.pitch = 0.3;
+        s.crouch = 0.2;
         break;
       default:
         break;
@@ -763,10 +592,6 @@ function lerpAngle(a: number, b: number, alpha: number): number {
 
 function easeOut(t: number): number {
   return 1 - (1 - t) * (1 - t);
-}
-
-function easeInOut(t: number): number {
-  return t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
 }
 
 /** Points along a pass's flight from its release until it lands or passes its aim point. */
