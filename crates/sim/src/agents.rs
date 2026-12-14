@@ -29,8 +29,9 @@
 //!   him only while it's open (`DESIGN_OPEN`). He runs flat out into
 //!   daylight and throttles back (`PATIENCE`) when his lane closes within
 //!   `OPEN_LANE` seconds, so he can cut. A scrambling QB runs the same way.
-//! - Receivers and backs run-blocking in space stalk: they set up between
-//!   their man and the ball (`STALK`) and mirror him instead of charging.
+//! - Receivers run-blocking in space stalk: they set up between their man
+//!   and the ball (`STALK`) and mirror him instead of charging. Backs and
+//!   tight ends attack their man (a kick-out, a lead block).
 //! - Duels with the ball carrier are in `duel`.
 
 use crate::coverage;
@@ -62,8 +63,8 @@ const PATIENCE: f32 = 0.8;
 /// The designed lane pulls a back fully when it gains this many yards, and
 /// a fifth as hard when it's filled.
 const DESIGN_OPEN: f32 = 3.0;
-/// A receiver or back stalk-blocking sets up this far from his man, on his
-/// way to the ball.
+/// A receiver stalk-blocking sets up this far from his man, on his way to
+/// the ball.
 const STALK: f32 = 1.0;
 /// A run blocker on his way to a defender aims where the defender will be
 /// when he gets there, looking at most this far ahead (seconds).
@@ -348,9 +349,9 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
             let drive = Vec2::new(1.0, away * 0.8).normalized_or_zero();
             let me = p.players.pos[b];
             if p.engaged[b] != Some(d) {
-                if p.players.position[b] != Position::Ol {
-                    // A stalk block: get in his path to the ball and
-                    // mirror him, rather than chase him.
+                if p.players.position[b] == Position::Wr {
+                    // A receiver's stalk block: get in his path to the ball
+                    // and mirror him, rather than chase him.
                     let ball = p
                         .holder
                         .map_or(p.aim.unwrap_or(p.mesh), |h| p.players.pos[h]);

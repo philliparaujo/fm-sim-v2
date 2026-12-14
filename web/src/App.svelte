@@ -6,8 +6,10 @@
   import { FieldScene, type CameraMode } from "./render/scene";
 
   // Optional URL overrides for debugging and sharing views:
-  // ?cam=game&seed=7&speed=4&overlays=0 (cam: all22, broadcast, game)
+  // ?cam=game&seed=7&speed=4&overlays=0&callouts=0 (cam: all22, broadcast, game);
+  // &skip=600 starts that many ticks in, &pause=1 starts paused (to look at a moment).
   const params = new URLSearchParams(window.location.search);
+  const skip = Math.max(0, Math.floor(Number(params.get("skip")) || 0));
 
   let canvas = $state<HTMLCanvasElement>();
   let stage = $state<HTMLDivElement>();
@@ -15,8 +17,9 @@
   const cams: CameraMode[] = ["all22", "broadcast", "game"];
   let mode = $state<CameraMode>(cams.find((c) => c === params.get("cam")) ?? "game");
   let speed = $state(Number(params.get("speed")) || 1);
-  let paused = $state(false);
+  let paused = $state(params.get("pause") === "1");
   let overlays = $state(params.get("overlays") !== "0");
+  let callouts = $state(params.get("callouts") !== "0");
   let seed = $state(Number(params.get("seed")) || 1);
   let tick = $state(0);
   let hash = $state("");
@@ -39,8 +42,10 @@
     sim?.free();
     scene?.dispose();
     sim = new Sim(BigInt(Math.max(0, Math.floor(seed))));
+    if (skip > 1) sim.step(skip - 1);
+    prev = sim.snapshot();
+    if (skip > 0) sim.step(1);
     curr = sim.snapshot();
-    prev = curr;
     accumulator = 0;
     hash = "";
     summary = "";
@@ -49,6 +54,7 @@
     scene = new FieldScene(canvas, meta);
     scene.setMode(mode);
     scene.setOverlays(overlays);
+    scene.setCallouts(callouts);
     scene.resize(stage.clientWidth, stage.clientHeight);
     syncPlay();
   }
@@ -61,6 +67,11 @@
   function toggleOverlays() {
     overlays = !overlays;
     scene?.setOverlays(overlays);
+  }
+
+  function toggleCallouts() {
+    callouts = !callouts;
+    scene?.setCallouts(callouts);
   }
 
   /** Pulls per-play facts from the sim when the play or its event count changes. */
@@ -191,7 +202,7 @@
           steps++;
           syncPlay();
         }
-        scene.update(prev, curr, Math.min(accumulator / dt, 1), elapsed);
+        scene.update(prev, curr, Math.min(accumulator / dt, 1), elapsed, paused ? 0 : elapsed * speed);
         scene.render();
         tick = sim.tick();
       }
@@ -230,7 +241,7 @@
   <header>
     <div class="brand">
       <span class="name">FM SIM</span>
-      <span class="sub">v2 · scrimmage viewer (phase 3)</span>
+      <span class="sub">v2 · scrimmage viewer (phase 4)</span>
     </div>
     <div class="controls">
       <div class="group" role="group" aria-label="Camera">
@@ -251,6 +262,7 @@
         {/each}
       </div>
       <button class:active={overlays} onclick={toggleOverlays}>Overlays</button>
+      <button class:active={callouts} onclick={toggleCallouts}>Callouts</button>
       <label class="seed">
         Seed
         <input type="number" min="0" bind:value={seed} onchange={restart} />

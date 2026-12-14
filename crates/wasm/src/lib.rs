@@ -92,6 +92,15 @@ pub fn snapshot_flags() -> Vec<u8> {
     ]
 }
 
+/// Pose names in snapshot code order (see `sim::body`).
+#[wasm_bindgen(js_name = poseNames)]
+pub fn pose_names() -> Vec<String> {
+    sim::body::POSES
+        .iter()
+        .map(|p| p.label().to_string())
+        .collect()
+}
+
 /// [total length, width, end zone depth, hash inset] in yards.
 #[wasm_bindgen(js_name = fieldDims)]
 pub fn field_dims() -> Vec<f32> {

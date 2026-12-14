@@ -484,4 +484,25 @@ Phase 4 follow-up (after the first playtest).
   - Comebacks are rarely thrown (35 targets in 40,000 plays): the QB has moved on before they come back.
   - Seams against man complete 23%.
 
+Phase 4 second follow-up (after the second playtest).
+- **Real-size players.** The viewer draws each player at his height (from his standing reach, `body::stature`) and build (shoulder width from his weight), with legs, a torso, arms and a helmet whose facemask shows which way he faces. The old pucks were squashed to show a player on the ground, which read as sinking into the turf.
+- **Bodies (`body`).** The sim tells the viewer each player's facing and pose; nothing in it moves anyone.
+  - Facing: the QB squares up to his read; blockers, tacklers and men in a pile face their man; backpedaling defenders face the ball; everyone else faces where he's going.
+  - Recorded poses: the moves that beat a tackler (juke, spin, stiff-arm, truck, hurdle), the beaten tackler's lunge, a big hit and falls.
+  - Poses read each tick: a carrier setting up his move as the tackler closes (a plant for a juke or spin, the arm cocked, the shoulder dropped), tacklers breaking down or diving, a pile, blocks, and the throwing motion.
+  - The viewer animates them: the plant then the cut, a full turn for a spin, the arm out, the shoulder down, a stride and lean when running, and a topple the way he goes down. Callouts can be turned off (`Callouts`, `?callouts=0`), and `?skip=N&pause=1` opens on a given tick.
+- **Jukes and spins.** They work more often (escapes: juke 27% → 34%, spin 27% → 31%), at the cost of plain run-throughs (11% → 9%), so missed tackles stay near the NFL rate (0.17 per play). A juke cuts 6.5 yd/s for 0.3 s and a spin swings for 0.45 s. A test checks that a carrier is carried well off his line by one (1.4 yd sideways in 0.3 s on average).
+- **Deep throws need more room.** Past `DEEP_FROM` (20 yd), a throw needs `DEEP_NEED` more yards of openness per yard of length, since long throws miss by more (2.1 yd from the aim against 0.7 yd short). Targets 20+ yd downfield fell from 32% to 17%, and their completion rate rose from 36% to 38%. Go, seam and post targets fell by about 40%.
+- **Blocking backs.** Stalk blocks are for receivers only; fullbacks and tight ends kicking out or leading attack their man again.
+- **Playbook.** New routes: a hook (sit at 8 yd) and a back's angle route. Eight new short and intermediate concepts: Slant-Flat, Hank, Texas, Shallow Cross, Outs, Dig-Out, Double Ins, Curls. Snag now runs as drawn (#1 snag, #2 corner, #3 flat). Five new run schemes and six concepts: Trap, Duo, Iso and Lead Off-Tackle (lead block on the linebacker), Toss Sweep (pin and pull), Split Zone. That makes 27 pass concepts and 15 runs. Comebacks are read when the receiver comes back (2.7 s), not at his break.
+- **Metrics** (40,000 plays, squad pool):
+  - Passing: 68.4% completions, Y/A 8.4, 1.8% INT, 4.7% sacks, aDOT 7.8, YAC 4.4.
+  - Runs: 4.0 YPC, 8.7% stuffed.
+  - Concept spread: passes 4.7 (Shallow Cross) to 13.5 (Four Verticals) yd per play; runs 3.1 (Counter Inside) to 5.3 (Mid Zone, Lead Off-Tackle).
+- **Known gaps.**
+  - Backs get 35% of targets (NFL ~20%), and throws of 10–20 yd are 9% of targets (NFL ~25%). When the QB runs out of reads he throws to whoever is most open, which is usually the check-down. A read that comes open in a tight intermediate window rarely clears his bar.
+  - Comebacks are still rare (24 targets): the flat defender sits in the lane to the sideline, and the throw solver counts any defender who can get there once the ball is out.
+  - Completions are 68% (NFL ~65%) with the shorter mix; Y/A is 8.4 (NFL ~7).
+  - Trap and Duo gain 3.3–3.4 YPC; Draw is still stuffed 30% of the time.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

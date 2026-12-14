@@ -11,13 +11,23 @@
 //
 // Layers: field, the line of scrimmage and line to gain (always on), debug
 // overlays drawn from the play's diagram (routes, zones, man matchups, run
-// path, the pass's aim point and flight; toggleable), then tokens and the
-// ball. Tokens rise off the turf when a player leaps; rings show who has the
-// ball, who is blocked or stunned, who is tracking a pass, and whom the QB
-// is reading.
+// path, the pass's aim point and flight; toggleable), then players and the
+// ball. Rings at a player's feet show who has the ball, who is blocked or
+// stunned, who is tracking a pass, and whom the QB is reading.
+//
+// Players are drawn at their real size (height and build from the roster):
+// legs, a torso with shoulder pads, arms, a helmet with a facemask showing
+// which way he faces. The sim sends each body's facing and pose (see
+// sim/src/body.rs); the figure animates them: a runner's stride and lean, a
+// plant and lean before a juke and the hard cut after it, a full turn for a
+// spin, the arm out for a stiff-arm, the shoulder down for a truck, tucked
+// legs over a hurdle, a tackler breaking down or diving, arms wrapped in a
+// pile, the passer's throwing arm, and a fall: he topples the way he's going
+// down and lies flat until he gets up. Callouts (floating words for a move
+// that worked, a big hit or a fumble) are toggleable.
 
 import * as THREE from "three";
-import { H, P, type PlayEvent, type PlayInfo, type PlayLog, type SimMeta, type Vec2 } from "../lib/sim";
+import { H, P, type PlayEvent, type PlayInfo, type PlayLog, type Pose, type SimMeta, type Vec2 } from "../lib/sim";
 import { paintField } from "./fieldTexture";
 
 export type CameraMode = "all22" | "broadcast" | "game";
@@ -30,13 +40,20 @@ const RUN_COLOR = "#ffd23f";
 const ARC_COLOR = "#ffffff";
 const LOS_COLOR = "#4aa3ff";
 const FIRST_DOWN_COLOR = "#f2d14b";
-const TOKEN_RADIUS = 0.55;
-const TOKEN_HEIGHT = 0.45;
+/** Facing turn rate (radians per sim second) and how long a fall takes to hit the turf. */
+const TURN_RATE = 14;
+const TOPPLE_SECONDS = 0.35;
+const GET_UP_RATE = 5;
+/** Stride length (yards per leg cycle) for the running animation. */
+const STRIDE = 2.2;
 /** The real ball is ~0.3 yd long; drawn larger so it reads from the All-22 view. */
 const BALL_SCALE = 2.2;
 /** Game camera: how far behind and above the point it looks at, how far
  * past the ball that point is, and how much it follows the ball across. */
 const GAME_CAM = { back: 19, up: 15, ahead: 4, follow: 0.75, fov: 46 };
+/** Broadcast camera: height, distance past the far sideline, lens (framed
+ * for real-size players: about 50 yards across at the ball). */
+const BROADCAST_CAM = { up: 28, back: 32, fov: 22 };
 /** Heights (yards) that keep flat overlays stacked above the turf without z-fighting. */
 const LAYER = { lines: 0.02, zones: 0.03, routes: 0.04, rings: 0.05 };
 
@@ -64,6 +81,7 @@ export class FieldScene {
   private calloutTick = -1;
   private calloutPlayer = 0;
   private calloutAge = Infinity;
+  private callouts = true;
   private readonly lookAt = new THREE.Vector3();
   private man: [number, number][] = [];
   private mode: CameraMode = "all22";
@@ -137,11 +155,8 @@ export class FieldScene {
     this.arc.visible = false;
     this.scene.add(this.arc);
 
-    const tokenGeometry = new THREE.CylinderGeometry(TOKEN_RADIUS, TOKEN_RADIUS, TOKEN_HEIGHT, 28);
-    tokenGeometry.translate(0, TOKEN_HEIGHT / 2, 0);
-    const ringGeometry = new THREE.RingGeometry(TOKEN_RADIUS + 0.12, TOKEN_RADIUS + 0.32, 28);
     for (let i = 0; i < 22; i++) {
-      this.tokens.push(new Token(i < 11, tokenGeometry, ringGeometry));
+      this.tokens.push(new Token(i < 11));
       this.scene.add(this.tokens[i].group);
     }
 
@@ -164,7 +179,7 @@ export class FieldScene {
     this.all22.up.set(0, 0, -1); // screen-up = sim −y, so y = 0 is the top sideline
     this.all22.lookAt(field.length / 2, 0, field.width / 2);
 
-    this.broadcast = new THREE.PerspectiveCamera(32, 1, 0.5, 500);
+    this.broadcast = new THREE.PerspectiveCamera(BROADCAST_CAM.fov, 1, 0.5, 500);
     this.lookAt.set(field.length / 2, 0, field.width / 2);
     this.game = new THREE.PerspectiveCamera(GAME_CAM.fov, 1, 0.5, 500);
   }
@@ -172,6 +187,10 @@ export class FieldScene {
   setMode(mode: CameraMode) {
     this.mode = mode;
     this.cut = true;
+  }
+
+  setCallouts(on: boolean) {
+    this.callouts = on;
   }
 
   setOverlays(on: boolean) {
@@ -183,7 +202,7 @@ export class FieldScene {
 
   /** A new play: relabel tokens, move the lines, redraw the play's diagram. */
   setPlay(info: PlayInfo) {
-    info.players.forEach((p, i) => this.tokens[i]?.setLabel(p.label));
+    info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.height, p.mass));
     this.losLine.position.x = info.los_x;
     this.firstDownLine.position.x = info.first_down_x;
     this.firstDownLine.visible = info.first_down_x < this.meta.field.length - this.meta.field.endzone;
@@ -266,19 +285,37 @@ export class FieldScene {
 
   /**
    * Draws the state between two consecutive snapshots: `alpha` 0 → `prev`, 1 → `curr`.
-   * `frameSeconds` is real time since the last frame (for camera smoothing).
+   * `frameSeconds` is real time since the last frame (for camera smoothing);
+   * `simSeconds` is sim time since the last frame (for body animation).
    */
-  update(prev: Float32Array, curr: Float32Array, alpha: number, frameSeconds: number) {
+  update(prev: Float32Array, curr: Float32Array, alpha: number, frameSeconds: number, simSeconds: number) {
     const { header, stride } = this.meta.layout;
     const { flags } = this.meta;
     // Players are re-spotted between plays: don't slide them across the field.
-    if (prev[H.playIndex] !== curr[H.playIndex]) alpha = 1;
+    const newPlay = prev[H.playIndex] !== curr[H.playIndex];
+    if (newPlay) alpha = 1;
     const lerp = (i: number) => prev[i] + (curr[i] - prev[i]) * alpha;
 
     const count = Math.min(curr[H.players], this.tokens.length);
     for (let p = 0; p < count; p++) {
       const o = header + p * stride;
-      this.tokens[p].place(lerp(o + P.x), lerp(o + P.y), lerp(o + P.z), curr[o + P.flags], flags);
+      const code = curr[o + P.pose];
+      const samePose = prev[o + P.pose] === code;
+      this.tokens[p].place(
+        {
+          x: lerp(o + P.x),
+          y: lerp(o + P.y),
+          z: lerp(o + P.z),
+          speed: Math.hypot(lerp(o + P.vx), lerp(o + P.vy)),
+          facing: lerpAngle(prev[o + P.facing], curr[o + P.facing], alpha),
+          pose: this.meta.poses[code] ?? "stand",
+          t: samePose ? lerp(o + P.poseT) : curr[o + P.poseT],
+          dir: samePose ? lerpAngle(prev[o + P.poseDir], curr[o + P.poseDir], alpha) : curr[o + P.poseDir],
+          flags: curr[o + P.flags],
+        },
+        flags,
+        newPlay ? Infinity : simSeconds,
+      );
     }
 
     const pos = this.manLines.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
@@ -303,10 +340,10 @@ export class FieldScene {
 
     this.calloutAge += frameSeconds;
     const token = this.tokens[this.calloutPlayer];
-    this.callout.visible = this.calloutAge < CALLOUT_SECONDS && token !== undefined;
+    this.callout.visible = this.callouts && this.calloutAge < CALLOUT_SECONDS && token !== undefined;
     if (this.callout.visible && token) {
       const rise = this.calloutAge * 1.5;
-      this.callout.position.set(token.group.position.x, 3 + rise, token.group.position.z);
+      this.callout.position.set(token.group.position.x, token.height + 1.6 + rise, token.group.position.z);
       this.callout.material.opacity = 1 - this.calloutAge / CALLOUT_SECONDS;
     }
 
@@ -333,7 +370,7 @@ export class FieldScene {
     const goalZ = (ballY + field.width / 2) / 2;
     this.lookAt.x += (goalX - this.lookAt.x) * ease;
     this.lookAt.z += (goalZ - this.lookAt.z) * ease;
-    this.broadcast.position.set(this.lookAt.x, 34, field.width + 42);
+    this.broadcast.position.set(this.lookAt.x, BROADCAST_CAM.up, field.width + BROADCAST_CAM.back);
     this.broadcast.lookAt(this.lookAt);
   }
 
@@ -362,49 +399,375 @@ const RING_COLORS = {
   read: "#b98cff",
 };
 
-/** One player: a colored disc, a role label, and a ring showing his state. */
+/** One player's state for a frame, interpolated from the snapshots. */
+type BodyFrame = {
+  x: number;
+  y: number;
+  /** Feet off the turf (yards). */
+  z: number;
+  speed: number;
+  /** Radians, sim frame. */
+  facing: number;
+  pose: Pose;
+  t: number;
+  dir: number;
+  flags: number;
+};
+
+/** How the figure is posed this frame (radians; `crouch` 0–1). */
+type Stance = {
+  pitch: number;
+  roll: number;
+  twist: number;
+  crouch: number;
+  /**
+   * Arms: raised forward (0 down, π/2 straight out, π overhead), then turned
+   * toward his left by the second angle, and spread out sideways by the third.
+   */
+  armL: [number, number, number];
+  armR: [number, number, number];
+  /** Legs: forward swing each; `tuck` draws both up (hurdle). */
+  legL: number;
+  legR: number;
+  tuck: number;
+  wide: number;
+};
+
+const unitBox = (() => {
+  const g = new THREE.BoxGeometry(1, 1, 1);
+  g.translate(0, 0.5, 0);
+  return g;
+})();
+const hangingBox = (() => {
+  const g = new THREE.BoxGeometry(1, 1, 1);
+  g.translate(0, -0.5, 0);
+  return g;
+})();
+const helmetGeometry = new THREE.SphereGeometry(1, 16, 12);
+const shadowGeometry = new THREE.CircleGeometry(1, 20);
+const ringGeometry = new THREE.RingGeometry(0.62, 0.8, 28);
+
+const PANTS = new THREE.MeshLambertMaterial({ color: "#d9d9d2" });
+const MASK = new THREE.MeshLambertMaterial({ color: "#9aa0a6" });
+const SHADOW = new THREE.MeshBasicMaterial({ color: "#000000", transparent: true, opacity: 0.28, depthWrite: false });
+const TEAM = {
+  offense: {
+    jersey: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
+    helmet: new THREE.MeshLambertMaterial({ color: "#1d4f93" }),
+  },
+  defense: {
+    jersey: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
+    helmet: new THREE.MeshLambertMaterial({ color: "#8f2a20" }),
+  },
+};
+
+/**
+ * One player at real size. `group` sits at his feet; `yaw` turns him to face;
+ * `body` tips about his feet (lean, fall); limbs hang from hip and shoulder
+ * pivots. Sim directions map onto his local frame as +x forward and +z to his
+ * left (the facing turned a quarter turn counterclockwise in the sim frame).
+ */
 class Token {
   readonly group = new THREE.Group();
+  height = 2.05;
+  private readonly yaw = new THREE.Group();
+  private readonly body = new THREE.Group();
+  private readonly torso: THREE.Mesh;
+  private readonly helmet: THREE.Mesh;
+  private readonly mask: THREE.Mesh;
+  private readonly arms: [THREE.Group, THREE.Group];
+  private readonly legs: [THREE.Group, THREE.Group];
   private readonly label: THREE.Sprite;
-  private readonly body: THREE.Mesh;
   private readonly ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  private readonly shadow: THREE.Mesh;
+  private width = 0.55;
+  /** Smoothed facing (sim radians), the stride phase, and how far over he is (0 up, 1 flat). */
+  private heading = 0;
+  private stride = 0;
+  private over = 0;
+  /** The fall he's in: which way he's going down (sim radians), and forward (+1) or backward (−1). */
+  private fall: { yaw: number; sign: number } | null = null;
 
-  constructor(offense: boolean, body: THREE.BufferGeometry, ring: THREE.RingGeometry) {
-    this.body = new THREE.Mesh(body, offense ? TEAM.offense : TEAM.defense);
-    this.group.add(this.body);
-    this.label = new THREE.Sprite(labelMaterial("?"));
-    this.label.scale.set(1.6, 0.8, 1);
-    this.label.position.y = TOKEN_HEIGHT + 0.6;
-    this.label.renderOrder = 10;
-    this.group.add(this.label);
-    this.ring = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9 }));
+  constructor(offense: boolean) {
+    const team = offense ? TEAM.offense : TEAM.defense;
+    this.shadow = new THREE.Mesh(shadowGeometry, SHADOW);
+    this.shadow.rotation.x = -Math.PI / 2;
+    this.group.add(this.shadow);
+    this.ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9 }));
     this.ring.rotation.x = -Math.PI / 2;
-    this.ring.position.y = LAYER.rings;
     this.ring.visible = false;
     this.group.add(this.ring);
+    this.group.add(this.yaw);
+    this.yaw.add(this.body);
+
+    const limb = (material: THREE.Material) => {
+      const pivot = new THREE.Group();
+      pivot.add(new THREE.Mesh(hangingBox, material));
+      this.body.add(pivot);
+      return pivot;
+    };
+    this.legs = [limb(PANTS), limb(PANTS)];
+    this.arms = [limb(team.jersey), limb(team.jersey)];
+    this.torso = new THREE.Mesh(unitBox, team.jersey);
+    this.helmet = new THREE.Mesh(helmetGeometry, team.helmet);
+    this.mask = new THREE.Mesh(unitBox, MASK);
+    this.body.add(this.torso, this.helmet, this.mask);
+
+    this.label = new THREE.Sprite(labelMaterial("?"));
+    this.label.scale.set(1.6, 0.8, 1);
+    this.label.renderOrder = 10;
+    this.group.add(this.label);
+    this.setPlayer("?", 2.05, 220);
   }
 
-  setLabel(text: string) {
-    this.label.material = labelMaterial(text);
+  /** Who he is this play: his role label, height (yards) and weight (pounds). */
+  setPlayer(label: string, height: number, mass: number) {
+    this.label.material = labelMaterial(label);
+    const h = height;
+    // Shoulder pads: about 20 inches on a 200 lb player, 23 on a lineman.
+    const w = Math.min(0.68, Math.max(0.5, 0.55 + (mass - 200) * 0.0011));
+    const depth = w * 0.55;
+    this.height = h;
+    this.width = w;
+    const hip = h * 0.48;
+    const shoulder = h * 0.8;
+    this.legs.forEach((leg, k) => {
+      leg.position.set(0, hip, (k === 0 ? 1 : -1) * w * 0.2);
+      leg.children[0].scale.set(depth * 0.6, hip, w * 0.32);
+    });
+    this.arms.forEach((arm, k) => {
+      arm.position.set(0, shoulder - 0.04, (k === 0 ? 1 : -1) * (w / 2 + 0.05));
+      arm.children[0].scale.set(0.13, h * 0.34, 0.13);
+    });
+    this.torso.position.set(0, hip, 0);
+    this.torso.scale.set(depth, shoulder - hip, w);
+    const r = 0.14;
+    this.helmet.position.set(0, h - r, 0);
+    this.helmet.scale.setScalar(r);
+    this.mask.position.set(r * 0.9, h - r * 1.7, 0);
+    this.mask.scale.set(0.06, r * 1.1, r * 1.3);
+    this.label.position.y = h + 0.7;
+    this.shadow.scale.setScalar(w * 0.65);
   }
 
-  /** `z` is how high his feet are off the turf (when he leaps). */
-  place(x: number, y: number, z: number, flagBits: number, flags: SimMeta["flags"]) {
-    this.group.position.set(x, z, y);
-    // A player knocked off his feet lies flat.
-    const down = (flagBits & flags.down) !== 0;
-    this.body.scale.set(down ? 1.25 : 1, down ? 0.3 : 1, down ? 1.25 : 1);
+  /** `seconds`: sim time since the last frame (`Infinity` snaps him into place). */
+  place(f: BodyFrame, flags: SimMeta["flags"], seconds: number) {
+    const dt = Math.min(seconds, 0.25);
+    this.group.position.set(f.x, f.z, f.y);
+    // His shadow and state ring stay on the turf when he leaves it.
+    this.shadow.position.y = 0.012 - f.z;
+    this.ring.position.y = LAYER.rings - f.z;
     const order = ["carrier", "engaged", "stunned", "tracking", "read"] as const;
-    const state = order.find((k) => flagBits & flags[k]) ?? null;
+    const state = order.find((k) => f.flags & flags[k]) ?? null;
     this.ring.visible = state !== null;
     if (state) this.ring.material.color.set(RING_COLORS[state]);
+
+    // Facing: turn toward the sim's, at a human rate.
+    if (!Number.isFinite(seconds)) this.heading = f.facing;
+    else this.heading += clampAngle(wrapAngle(f.facing - this.heading), TURN_RATE * dt);
+    if (f.speed > 0.3) this.stride += ((f.speed * dt) / STRIDE) * Math.PI * 2;
+
+    // Falls: he topples the way he's going down, and gets back up after.
+    let yaw = this.heading;
+    if (f.pose === "fall") {
+      if (!this.fall) {
+        const forward = Math.cos(f.dir - this.heading) >= 0;
+        this.fall = { yaw: forward ? f.dir : f.dir + Math.PI, sign: forward ? 1 : -1 };
+      }
+      this.over = Number.isFinite(seconds) ? Math.min(1, Math.max(this.over, f.t / TOPPLE_SECONDS)) : 1;
+    } else {
+      this.over = Number.isFinite(seconds) ? Math.max(0, this.over - GET_UP_RATE * dt) : 0;
+      if (this.over === 0) this.fall = null;
+    }
+    if (this.fall) {
+      yaw = this.fall.yaw;
+      this.heading = yaw;
+    }
+
+    const s = this.stance(f);
+    if (this.fall) {
+      // Toppling: pitch over toward the ground about his feet, sliding so
+      // he lands centered on his spot.
+      const a = (Math.PI / 2) * easeOut(this.over) * this.fall.sign;
+      s.pitch = a;
+      s.roll = 0;
+      s.crouch = 0;
+      s.armL = [1.2, 0, 0.3];
+      s.armR = [1.2, 0, 0.3];
+      s.legL = s.legR = 0;
+      this.body.position.set(-Math.sin(a) * this.height * 0.45, 0, 0);
+    } else {
+      this.body.position.set(0, 0, 0);
+    }
+    this.yaw.rotation.y = -(yaw + s.twist);
+    this.body.rotation.set(s.roll, 0, -s.pitch, "XYZ");
+    this.body.scale.set(1, 1 - 0.18 * s.crouch, 1);
+    const [armL, armR] = this.arms;
+    armL.rotation.set(-s.armL[2], -s.armL[1], s.armL[0], "XYZ");
+    armR.rotation.set(s.armR[2], -s.armR[1], s.armR[0], "XYZ");
+    const [legL, legR] = this.legs;
+    legL.rotation.set(-s.wide, 0, s.legL, "XYZ");
+    legR.rotation.set(s.wide, 0, s.legR, "XYZ");
+    const tucked = 1 - 0.4 * Math.sin(Math.min(s.tuck, Math.PI / 2));
+    legL.scale.y = legR.scale.y = tucked;
+  }
+
+  /** The figure's stance for a pose. */
+  private stance(f: BodyFrame): Stance {
+    const run = Math.min(f.speed / 9, 1);
+    const swing = Math.sin(this.stride) * 0.75 * run;
+    const s: Stance = {
+      pitch: 0.18 * run,
+      roll: 0,
+      twist: 0,
+      crouch: 0,
+      armL: [0.15 - swing * 0.8, 0, 0.08],
+      armR: [0.15 + swing * 0.8, 0, 0.08],
+      legL: swing,
+      legR: -swing,
+      tuck: 0,
+      wide: 0.04,
+    };
+    // The pose's direction in his own frame: ahead (`fwd`) and to his left (`left`).
+    const rel = wrapAngle(f.dir - this.heading);
+    const fwd = Math.cos(rel);
+    const left = Math.sin(rel);
+    const toward = (raise: number): [number, number, number] => [raise, rel, 0];
+    const side = left >= 0 ? 1 : -1;
+    const t = Math.min(Math.max(f.t, 0), 1);
+    const arc = Math.sin(Math.PI * t);
+    switch (f.pose) {
+      case "block":
+        s.pitch = 0.3;
+        s.crouch = 0.35;
+        s.armL = [1.35, 0.15, 0];
+        s.armR = [1.35, -0.15, 0];
+        s.legL = 0.35;
+        s.legR = -0.25;
+        s.wide = 0.15;
+        break;
+      case "setJuke":
+        // Plants and sells it toward the tackler.
+        s.roll = side * 0.4 * t;
+        s.crouch = 0.3 * t;
+        s.wide = 0.1 + 0.25 * t;
+        s.armL = [0.5, 0, 0.3 * t];
+        s.armR = [0.5, 0, 0.3 * t];
+        break;
+      case "juke":
+        // Then cuts hard the other way, leaning into it.
+        s.roll = side * 0.55 * arc;
+        s.twist = side * 0.35 * arc;
+        s.crouch = 0.3 * arc;
+        s.wide = 0.25 * arc;
+        if (side > 0) s.armL = [0.4, 0, 0.9 * arc];
+        else s.armR = [0.4, 0, 0.9 * arc];
+        break;
+      case "spin":
+        // A full turn, away from the tackler, arms out.
+        s.twist = side * Math.PI * 2 * easeInOut(t);
+        s.crouch = 0.25;
+        s.armL = [0.6, 0, 0.9];
+        s.armR = [0.6, 0, 0.9];
+        break;
+      case "setStiffArm":
+      case "stiffArm": {
+        const reach = f.pose === "stiffArm" ? Math.min(1, t * 3 + 0.6) : 0.55 * t;
+        const arm = toward(0.4 + 1.2 * reach);
+        if (side > 0) s.armL = arm;
+        else s.armR = arm;
+        s.roll = -side * 0.2 * reach;
+        break;
+      }
+      case "setTruck":
+      case "truck": {
+        const lower = f.pose === "truck" ? 1 - 0.5 * t : t;
+        s.pitch = 0.2 + 0.45 * lower;
+        s.crouch = 0.3 * lower;
+        s.roll = side * 0.2 * lower;
+        s.armL = [0.9, 0.3, 0];
+        s.armR = [0.9, -0.3, 0];
+        break;
+      }
+      case "hurdle":
+        s.tuck = 1.4 * arc;
+        s.legL = 1.1 * arc;
+        s.legR = -0.6 * arc;
+        s.pitch = 0.35 * arc;
+        s.armL = [1.0, 0, 0.5];
+        s.armR = [1.0, 0, 0.5];
+        break;
+      case "lunge":
+        // Grabbing at air as he goes past.
+        s.pitch = 0.25 + 0.55 * Math.sin(Math.PI * Math.min(t * 1.4, 1));
+        s.armL = [1.6, 0.2, 0];
+        s.armR = [1.6, -0.2, 0];
+        break;
+      case "bigHit":
+        s.pitch = 0.45;
+        s.crouch = 0.35;
+        s.roll = side * 0.25;
+        s.armL = [0.9, 0.3, 0];
+        s.armR = [0.9, -0.3, 0];
+        break;
+      case "breakDown":
+        s.pitch = 0.2;
+        s.crouch = 0.5 * t;
+        s.wide = 0.3 * t;
+        s.armL = [0.9, 0, 0.35];
+        s.armR = [0.9, 0, 0.35];
+        s.legL = s.legR = 0;
+        break;
+      case "dive":
+        s.pitch = 0.3 + 1.0 * t;
+        s.armL = [1.4 + 1.2 * t, 0, 0];
+        s.armR = [1.4 + 1.2 * t, 0, 0];
+        s.legL = s.legR = -0.3 * t;
+        break;
+      case "wrap":
+        s.pitch = 0.4;
+        s.crouch = 0.3;
+        s.armL = [1.4, -0.5, 0];
+        s.armR = [1.4, 0.5, 0];
+        break;
+      case "held":
+        s.pitch = 0.4 * Math.max(fwd, 0.3);
+        s.crouch = 0.25;
+        s.armL = [0.5, 0, 0.1];
+        s.armR = [0.5, 0, 0.1];
+        break;
+      case "throw":
+        // Cocks the ball behind his head, then whips it forward.
+        s.armR = t < 0.55 ? [-2.0 * (t / 0.55), 0, 0.3] : [-2.0 + 3.4 * ((t - 0.55) / 0.45), 0, 0.3];
+        s.armL = [1.0, -0.4, 0];
+        s.twist = t < 0.55 ? 0.3 : 0.3 - 0.6 * ((t - 0.55) / 0.45);
+        break;
+      default:
+        break;
+    }
+    return s;
   }
 }
 
-const TEAM = {
-  offense: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
-  defense: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
-};
+function wrapAngle(a: number): number {
+  return a - Math.PI * 2 * Math.round(a / (Math.PI * 2));
+}
+
+function clampAngle(a: number, max: number): number {
+  return Math.max(-max, Math.min(max, a));
+}
+
+function lerpAngle(a: number, b: number, alpha: number): number {
+  return a + wrapAngle(b - a) * alpha;
+}
+
+function easeOut(t: number): number {
+  return 1 - (1 - t) * (1 - t);
+}
+
+function easeInOut(t: number): number {
+  return t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
+}
 
 /** Points along a pass's flight from its release until it lands or passes its aim point. */
 function flight(e: PlayEvent, gravity: number): THREE.Vector3[] {

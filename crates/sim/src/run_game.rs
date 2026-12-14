@@ -12,7 +12,13 @@
 //!   guard and tackle pull; the guard kicks out, the tackle leads. Draw: the
 //!   line pass-sets (riding rushers upfield, no doubles) until the late
 //!   handoff, then run-blocks whoever it has; the rush is fooled for
-//!   `DRAW_READ` × `diagnose`.
+//!   `DRAW_READ` × `diagnose`. Trap: the play-side tackle is left free and
+//!   the back-side guard pulls to kick him out. Duo: everyone takes the man
+//!   in front (doubles where nobody is), straight ahead. Lead: the same,
+//!   with a fullback (or tight end) leading on the play-side linebacker.
+//!   Sweep: the play side blocks down, the play-side guard pulls around
+//!   them, and the back runs wide like the outside zone. Split zone: zone,
+//!   with a fullback or tight end crossing to kick out the back-side end.
 //! - Fits ([`assign_fits`]): before the snap every front defender owns a
 //!   gap. Ends own the C gaps; the rest take the closest free gaps within
 //!   `FIT_REACH` (a box safety or nickel only an outside one), and anyone
@@ -51,18 +57,24 @@ pub(crate) fn design_pull(scheme: RunScheme, pressing: bool) -> f32 {
         return PRESS_PULL;
     }
     match scheme {
-        RunScheme::Zone | RunScheme::Draw => 0.25,
-        RunScheme::Power | RunScheme::Counter => 0.55,
+        RunScheme::Zone | RunScheme::SplitZone | RunScheme::Draw => 0.25,
+        RunScheme::Sweep => 0.35,
+        RunScheme::Power
+        | RunScheme::Counter
+        | RunScheme::Trap
+        | RunScheme::Duo
+        | RunScheme::Lead => 0.55,
     }
 }
 pub(crate) const PRESS_DEPTH: f32 = 1.5;
 const PRESS_PULL: f32 = 0.9;
 /// Seconds before the back starts to the mesh: the draw's delay, the
-/// counter step.
+/// counter step, the trap's jab step (so the puller gets there first).
 pub(crate) fn carrier_delay(scheme: RunScheme) -> f32 {
     match scheme {
         RunScheme::Draw => 0.3,
         RunScheme::Counter => 0.3,
+        RunScheme::Trap => 0.2,
         _ => 0.0,
     }
 }
@@ -139,9 +151,10 @@ pub(crate) const WIDE_AIM: f32 = 1.5;
 pub(crate) const WIDE_MESH: f32 = 2.0;
 pub(crate) const WIDE_QB: f32 = 1.1;
 
-/// Whether `concept` is the stretch play (zone to the D gap).
+/// Whether `concept` runs wide: the stretch (zone to the D gap) or a sweep.
 pub(crate) fn is_wide(concept: &RunConcept) -> bool {
-    concept.scheme == RunScheme::Zone && concept.gap == Gap::D
+    (concept.scheme == RunScheme::Zone && concept.gap == Gap::D)
+        || concept.scheme == RunScheme::Sweep
 }
 
 /// Index into [`gaps`] of `gap` on side `side` (+1 right, −1 left).
@@ -321,18 +334,34 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
         ol.iter().rev().copied().collect()
     };
     let pullers: Vec<usize> = match concept.scheme {
-        RunScheme::Power => vec![ol_back[1]],
+        RunScheme::Power | RunScheme::Trap => vec![ol_back[1]],
         RunScheme::Counter => vec![ol_back[1], ol_back[0]],
+        RunScheme::Sweep => vec![ol_back[3]],
         _ => Vec::new(),
     };
     let front = front(p);
-    let emol = front
-        .iter()
-        .copied()
-        .filter(|&d| p.players.position[d] == Position::Dl)
-        .max_by(|&a, &b| (p.players.pos[a].y * side).total_cmp(&(p.players.pos[b].y * side)));
+    let line_end = |out: f32| {
+        front
+            .iter()
+            .copied()
+            .filter(|&d| p.players.position[d] == Position::Dl)
+            .max_by(|&a, &b| (p.players.pos[a].y * out).total_cmp(&(p.players.pos[b].y * out)))
+    };
+    let emol = line_end(side);
+    // Nearest the hole: the tackle a trap kicks out, the linebacker a lead
+    // block takes on.
+    let nearest = |want: &dyn Fn(usize) -> bool| {
+        front.iter().copied().filter(|&d| want(d)).min_by(|&a, &b| {
+            p.players.pos[a]
+                .distance(hole)
+                .total_cmp(&p.players.pos[b].distance(hole))
+        })
+    };
+    let tackle = nearest(&|d| matches!(p.roles[d], Role::DtL | Role::DtR));
+    let backer = nearest(&|d| p.players.position[d] == Position::Lb);
     // Who kicks out the end man: a fullback, else a play-side tight end;
-    // on counter the pulling guard.
+    // on counter and trap the pulling guard. A lead blocker takes the
+    // linebacker; split zone's crosses back to the back-side end.
     let fullback = OFFENSE
         .clone()
         .find(|&i| p.roles[i] == Role::Fb && i != carrier);
@@ -341,10 +370,14 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
         .copied()
         .filter(|&i| p.roles[i].is_tight_end() && (p.players.pos[i].y - p.ball_y()) * side > 0.0)
         .max_by(|&a, &b| (p.players.pos[a].y * side).total_cmp(&(p.players.pos[b].y * side)));
-    let kicker = match concept.scheme {
-        RunScheme::Power => fullback.or(play_te),
-        RunScheme::Counter => Some(pullers[0]),
-        _ => None,
+    let any_te = line.iter().copied().find(|&i| p.roles[i].is_tight_end());
+    let (kicker, kicked) = match concept.scheme {
+        RunScheme::Power => (fullback.or(play_te), emol),
+        RunScheme::Counter => (Some(pullers[0]), emol),
+        RunScheme::Trap => (Some(pullers[0]), tackle.or(emol)),
+        RunScheme::Lead => (fullback.or(play_te), backer.or(emol)),
+        RunScheme::SplitZone => (fullback.or(any_te), line_end(-side)),
+        _ => (None, None),
     };
     let draw = concept.scheme == RunScheme::Draw;
     let kind = if draw {
@@ -379,17 +412,18 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
         };
     }
     let mut free_front: Vec<usize> = front.clone();
-    if let (Some(k), Some(e)) = (kicker, emol) {
+    if let (Some(k), Some(e)) = (kicker, kicked) {
         if let Job::Block { target, .. } = &mut p.job[k] {
             *target = Some(e);
         }
         free_front.retain(|&d| d != e);
     }
-    // Front blockers: zone steps play side, gap schemes block down.
+    // Front blockers: zone steps play side, gap schemes block down, the
+    // downhill schemes take the man in front.
     let step = match concept.scheme {
-        RunScheme::Zone => side * 0.9,
-        RunScheme::Power | RunScheme::Counter => -side * 0.9,
-        RunScheme::Draw => 0.0,
+        RunScheme::Zone | RunScheme::SplitZone => side * 0.9,
+        RunScheme::Power | RunScheme::Counter | RunScheme::Trap | RunScheme::Sweep => -side * 0.9,
+        RunScheme::Draw | RunScheme::Duo | RunScheme::Lead => 0.0,
     };
     let blockers: Vec<usize> = line
         .iter()

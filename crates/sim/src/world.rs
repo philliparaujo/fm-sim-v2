@@ -13,6 +13,7 @@
 use serde::Serialize;
 
 use crate::ball::BallState;
+use crate::body::{body, stature};
 use crate::events::{Event, Outcome, PlayResult};
 use crate::personnel::Squad;
 use crate::play::{GOAL_OFFENSE, Phase, Play, PlaySetup};
@@ -26,8 +27,10 @@ use crate::units::{FIELD_WIDTH, HASH_INSET, yard_line_to_x};
 /// (0 pre-snap, 1 live, 2 dead), event count, line of scrimmage x, first-down x.
 pub const SNAPSHOT_HEADER: usize = 10;
 /// Per-player record: x, y, vx, vy, flags (`FLAG_*` bits), height of his
-/// feet off the turf (jumping).
-pub const SNAPSHOT_STRIDE: usize = 6;
+/// feet off the turf (jumping), then his body (see [`crate::body`]): facing
+/// (radians), pose code (index into [`crate::body::POSES`]), pose time, pose
+/// direction (radians).
+pub const SNAPSHOT_STRIDE: usize = 10;
 pub const FLAG_CARRIER: u8 = 1;
 pub const FLAG_ENGAGED: u8 = 2;
 pub const FLAG_STUNNED: u8 = 4;
@@ -252,7 +255,19 @@ impl World {
             if p.phase == Phase::Backfield && p.eyes == Some(i) {
                 flags |= FLAG_READ;
             }
-            out.extend_from_slice(&[pos.x, pos.y, vel.x, vel.y, f32::from(flags), p.players.z[i]]);
+            let b = body(p, i);
+            out.extend_from_slice(&[
+                pos.x,
+                pos.y,
+                vel.x,
+                vel.y,
+                f32::from(flags),
+                p.players.z[i],
+                b.facing,
+                f32::from(b.pose.code()),
+                b.t,
+                b.dir,
+            ]);
         }
     }
 
@@ -296,6 +311,8 @@ impl World {
                     label: p.roles[i].label(),
                     position: p.players.position[i].label(),
                     offense: i < 11,
+                    height: stature(p.players.skills[i].height),
+                    mass: p.players.phys[i].mass,
                 })
                 .collect(),
             diagram: &p.diagram,
@@ -350,6 +367,10 @@ pub struct PlayerInfo {
     pub label: &'static str,
     pub position: &'static str,
     pub offense: bool,
+    /// Yards tall.
+    pub height: f32,
+    /// Pounds.
+    pub mass: f32,
 }
 
 #[derive(Serialize)]

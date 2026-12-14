@@ -15,7 +15,9 @@
 //!   throw with anticipation). For the receiver he's on, he asks the
 //!   trajectory solver for the best throw, and lets it go if the throw is
 //!   open enough. The bar starts high and drops the longer he holds the ball,
-//!   and drops further when he's about to be hit. A receiver who is clearly
+//!   and drops further when he's about to be hit. A long throw misses by
+//!   more, so it needs more room: the bar rises `DEEP_NEED` per yard past
+//!   `DEEP_FROM`. A receiver who is clearly
 //!   covered gets a quick glance; others get `READ_TIME`.
 //! - Hot: if a rusher comes free early, he goes straight to his quickest
 //!   route and takes what's there.
@@ -109,6 +111,10 @@ const OPEN_DECAY: f32 = 0.5;
 const OPEN_LATE: f32 = 0.0;
 const OPEN_PRESSURED: f32 = -0.3;
 const OPEN_DESPERATE: f32 = -0.8;
+/// A throw longer than `DEEP_FROM` yards needs `DEEP_NEED` more room per
+/// extra yard.
+const DEEP_FROM: f32 = 20.0;
+const DEEP_NEED: f32 = 0.06;
 /// Seconds to hit that count as pressured, and as about to be hit.
 const UNDER_FIRE: f32 = 0.8;
 const PANIC: f32 = 0.35;
@@ -205,7 +211,7 @@ pub(crate) fn think(p: &mut Play) {
     if t >= open_at(p, r) - ANTICIPATE {
         let plan = plan_for(p, r);
         if let Some(plan) = plan
-            && plan.open >= need
+            && plan.open >= need + deep(&plan)
         {
             p.start_throw(Some(plan.target));
             return;
@@ -224,13 +230,18 @@ pub(crate) fn think(p: &mut Play) {
             .clone()
             .into_iter()
             .filter_map(|r| plan_for(p, r))
-            .max_by(|a, b| a.open.total_cmp(&b.open));
+            .max_by(|a, b| (a.open - deep(a)).total_cmp(&(b.open - deep(b))));
         match best {
             Some(plan) if plan.open >= OPEN_DESPERATE => p.start_throw(Some(plan.target)),
             _ if hit < PANIC * 0.7 || t > late + 1.0 => p.start_throw(None),
             _ => {}
         }
     }
+}
+
+/// The extra room a throw needs for its length.
+fn deep(plan: &ThrowPlan) -> f32 {
+    (plan.from.xy().distance(plan.catch.xy()) - DEEP_FROM).max(0.0) * DEEP_NEED
 }
 
 /// The best throw to receiver `r` right now, if he's running a route.

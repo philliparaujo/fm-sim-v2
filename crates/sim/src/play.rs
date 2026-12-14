@@ -51,6 +51,7 @@ use serde::Serialize;
 
 use crate::agents;
 use crate::ball::{Ball, BallState, REST_HEIGHT, launch_velocity};
+use crate::body::Pose;
 use crate::collide;
 use crate::coverage;
 use crate::defense::{self, Assignment, Zone, ZoneKind};
@@ -379,6 +380,9 @@ pub struct Play {
     pub(crate) floored: Vec<u32>,
     /// Velocity he's carried along at, whatever his goal, until a tick.
     burst: Vec<Option<(Vec2, u32)>>,
+    /// A move or knock his body is showing, for the viewer: the pose, its
+    /// first and end ticks, and its direction (see `body`).
+    pub(crate) pose: Vec<Option<(Pose, u32, u32, Vec2)>>,
     /// A tackle going down: the carrier, his tackler, and when they land.
     falling: Option<(usize, usize, u32)>,
     pub(crate) slip_until: Vec<u32>,
@@ -488,6 +492,7 @@ impl Play {
             stun_until: vec![0; ON_FIELD],
             floored: vec![0; ON_FIELD],
             burst: vec![None; ON_FIELD],
+            pose: vec![None; ON_FIELD],
             falling: None,
             slip_until: vec![0; ON_FIELD],
             tackle_ready: vec![0; ON_FIELD],
@@ -1145,10 +1150,22 @@ impl Play {
     }
 
     /// Knocks player `i` off his feet for `seconds` (he can't move or tackle).
+    /// He falls the way he's being carried.
     pub(crate) fn floor(&mut self, i: usize, seconds: f32) {
         let until = self.tick + seconds_to_ticks(seconds);
+        if self.tick >= self.floored[i] {
+            let dir = self.burst[i].map_or(self.players.vel[i], |(v, _)| v);
+            self.pose[i] = Some((Pose::Fall, self.tick, until, dir));
+        }
         self.floored[i] = self.floored[i].max(until);
         self.stun_until[i] = self.stun_until[i].max(until);
+    }
+
+    /// Shows a pose on player `i` for `seconds` (the viewer's; it moves
+    /// nothing).
+    pub(crate) fn show(&mut self, i: usize, pose: Pose, seconds: f32, dir: Vec2) {
+        let end = self.tick + seconds_to_ticks(seconds).max(1);
+        self.pose[i] = Some((pose, self.tick, end, dir));
     }
 
     pub(crate) fn falling(&self) -> bool {
@@ -1176,6 +1193,10 @@ impl Play {
         for i in [h, d] {
             self.burst(i, pile, FALL_TIME);
             self.floor(i, FALL_TIME + 0.6);
+        }
+        // The tackler lands on him.
+        if let Some(fall) = &mut self.pose[d] {
+            fall.3 = self.players.pos[h] - self.players.pos[d] + pile * 0.2;
         }
         self.falling = Some((h, d, self.tick + seconds_to_ticks(FALL_TIME)));
     }

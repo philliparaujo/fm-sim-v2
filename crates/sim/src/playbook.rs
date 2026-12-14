@@ -51,6 +51,8 @@ pub enum RouteKind {
     Slant,
     Hitch,
     Curl,
+    /// Sits down at about 8 yards, facing the QB.
+    Hook,
     QuickOut,
     Out,
     Dig,
@@ -68,6 +70,9 @@ pub enum RouteKind {
     Flat,
     Swing,
     Wheel,
+    /// A back's route: out of the backfield to the outside, then breaking
+    /// back inside underneath.
+    Angle,
     /// Back checks for blitz, then releases short.
     Check,
     /// Stays in to pass block.
@@ -83,6 +88,7 @@ impl RouteKind {
             RouteKind::Slant => "slant",
             RouteKind::Hitch => "hitch",
             RouteKind::Curl => "curl",
+            RouteKind::Hook => "hook",
             RouteKind::QuickOut => "quick out",
             RouteKind::Out => "out",
             RouteKind::Dig => "dig",
@@ -96,6 +102,7 @@ impl RouteKind {
             RouteKind::Flat => "flat",
             RouteKind::Swing => "swing",
             RouteKind::Wheel => "wheel",
+            RouteKind::Angle => "angle",
             RouteKind::Check => "check",
             RouteKind::Block => "block",
         }
@@ -111,6 +118,7 @@ impl RouteKind {
             RouteKind::Slant => &[(1.5, 0.0), (7.0, -6.0), (10.0, -18.0)],
             RouteKind::Hitch => &[(6.0, 0.0), (5.0, -0.3)],
             RouteKind::Curl => &[(12.0, 0.0), (10.5, -1.5)],
+            RouteKind::Hook => &[(8.0, 0.0), (7.0, -1.0)],
             RouteKind::QuickOut => &[(5.0, 0.0), (5.0, 20.0)],
             RouteKind::Out => &[(10.0, 0.0), (10.0, 20.0)],
             RouteKind::Dig => &[(12.0, 0.0), (12.0, -30.0)],
@@ -124,6 +132,7 @@ impl RouteKind {
             RouteKind::Flat => &[(1.0, 4.0), (3.0, 20.0)],
             RouteKind::Swing => &[(-2.0, 4.0), (0.0, 10.0), (4.0, 20.0)],
             RouteKind::Wheel => &[(0.0, 5.0), (3.0, 11.0), (45.0, 13.0)],
+            RouteKind::Angle => &[(0.0, 3.0), (5.0, -4.0)],
             RouteKind::Check => &[(2.0, 1.5), (4.0, 2.5)],
             RouteKind::Block => &[],
         }
@@ -146,14 +155,18 @@ impl RouteKind {
             RouteKind::Swing => 1.1,
             RouteKind::Hitch | RouteKind::Shallow => 1.2,
             RouteKind::In => 1.4,
+            RouteKind::Hook => 1.5,
+            RouteKind::Angle => 1.6,
             RouteKind::Drag => 1.6,
             RouteKind::Out | RouteKind::Check => 1.7,
             RouteKind::Curl => 1.9,
             RouteKind::Seam => 2.0,
             RouteKind::Dig => 2.1,
             RouteKind::Fade => 2.2,
-            RouteKind::Comeback => 2.3,
             RouteKind::Go | RouteKind::Post | RouteKind::Corner | RouteKind::Cross => 2.4,
+            // He gets to the break at about 2.3 s, but is only coming back
+            // to the ball a beat later.
+            RouteKind::Comeback => 2.7,
             RouteKind::Wheel => 2.6,
             RouteKind::Block => f32::INFINITY,
         }
@@ -470,12 +483,12 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
     },
     PassConcept {
         name: "Snag",
-        strong: [Corner, Curl, Flat],
+        strong: [Hook, Corner, Flat],
         weak: [Slant, Hitch, Flat],
         back: Check,
         drop: 6.0,
         read_at: 1.1,
-        progression: &[Strong(0), Strong(1), Strong(2), Weak(0), Back],
+        progression: &[Strong(0), Strong(2), Strong(1), Weak(0), Back],
     },
     PassConcept {
         name: "Mills",
@@ -522,6 +535,78 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.4,
         progression: &[Strong(1), Strong(0), Strong(2), Weak(0), Back],
     },
+    PassConcept {
+        name: "Slant-Flat",
+        strong: [Slant, Flat, Hitch],
+        weak: [Slant, Flat, Hitch],
+        back: Check,
+        drop: 4.5,
+        read_at: 0.8,
+        progression: &[Strong(0), Strong(1), Weak(0), Weak(1), Back],
+    },
+    PassConcept {
+        name: "Hank",
+        strong: [Curl, Hook, Flat],
+        weak: [Curl, Hook, Flat],
+        back: Check,
+        drop: 6.0,
+        read_at: 1.2,
+        progression: &[Strong(1), Strong(0), Weak(1), Strong(2), Back],
+    },
+    PassConcept {
+        name: "Texas",
+        strong: [Hitch, Hook, Flat],
+        weak: [Slant, Hook, Flat],
+        back: Angle,
+        drop: 6.0,
+        read_at: 1.1,
+        progression: &[Back, Strong(1), Weak(1), Strong(0)],
+    },
+    PassConcept {
+        name: "Shallow Cross",
+        strong: [Hook, Shallow, Flat],
+        weak: [Dig, Hitch, Flat],
+        back: Check,
+        drop: 6.0,
+        read_at: 1.0,
+        progression: &[Strong(1), Weak(0), Strong(0), Back],
+    },
+    PassConcept {
+        name: "Outs",
+        strong: [Out, Hook, Flat],
+        weak: [Out, Slant, Flat],
+        back: Check,
+        drop: 6.5,
+        read_at: 1.3,
+        progression: &[Strong(0), Weak(0), Strong(1), Back],
+    },
+    PassConcept {
+        name: "Dig-Out",
+        strong: [Dig, Out, Flat],
+        weak: [Hitch, In, Flat],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.4,
+        progression: &[Strong(0), Strong(1), Weak(1), Back],
+    },
+    PassConcept {
+        name: "Double Ins",
+        strong: [In, Hook, Flat],
+        weak: [In, Hitch, Flat],
+        back: Check,
+        drop: 5.5,
+        read_at: 1.0,
+        progression: &[Strong(0), Weak(0), Strong(1), Back],
+    },
+    PassConcept {
+        name: "Curls",
+        strong: [Curl, Curl, Flat],
+        weak: [Curl, Curl, Flat],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.4,
+        progression: &[Strong(0), Weak(0), Strong(1), Weak(1), Back],
+    },
 ];
 
 /// Gaps along the line, counted out from the center on one side: A between
@@ -562,6 +647,21 @@ pub enum RunScheme {
     /// The line sets as if to pass, the QB drops, and the back takes a late
     /// handoff into the rush lanes that opened.
     Draw,
+    /// The play-side tackle (or end) is left unblocked; the back-side guard
+    /// pulls and kicks him out, and the line blocks down past him.
+    Trap,
+    /// Downhill: the line drives the man in front of it, doubles where it
+    /// can, and the back presses the hole.
+    Duo,
+    /// A fullback (or tight end) leads through the hole on the play-side
+    /// linebacker; the line blocks the man in front of it.
+    Lead,
+    /// Pin and pull to the perimeter: the play side blocks down, the
+    /// play-side guard pulls around them, and the back runs wide.
+    Sweep,
+    /// Zone one way, with a fullback or tight end crossing back to kick out
+    /// the back-side end, so the back can cut back.
+    SplitZone,
 }
 
 #[derive(Clone, Debug)]
@@ -616,6 +716,36 @@ pub const RUN_CONCEPTS: &[RunConcept] = &[
         name: "Counter Inside",
         gap: Gap::B,
         scheme: RunScheme::Counter,
+    },
+    RunConcept {
+        name: "Trap",
+        gap: Gap::B,
+        scheme: RunScheme::Trap,
+    },
+    RunConcept {
+        name: "Duo",
+        gap: Gap::A,
+        scheme: RunScheme::Duo,
+    },
+    RunConcept {
+        name: "Iso",
+        gap: Gap::B,
+        scheme: RunScheme::Lead,
+    },
+    RunConcept {
+        name: "Lead Off-Tackle",
+        gap: Gap::C,
+        scheme: RunScheme::Lead,
+    },
+    RunConcept {
+        name: "Toss Sweep",
+        gap: Gap::D,
+        scheme: RunScheme::Sweep,
+    },
+    RunConcept {
+        name: "Split Zone",
+        gap: Gap::B,
+        scheme: RunScheme::SplitZone,
     },
 ];
 

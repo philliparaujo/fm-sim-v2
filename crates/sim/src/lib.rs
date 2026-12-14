@@ -12,6 +12,7 @@
 
 mod agents;
 pub mod ball;
+pub mod body;
 mod collide;
 mod coverage;
 pub mod defense;

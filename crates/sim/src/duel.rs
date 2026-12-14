@@ -24,7 +24,7 @@
 //!   works plays out as a burst the viewer can see: a juke cuts `JUKE_CUT`
 //!   yards/s sideways, a spin swings him around the tackler, who lunges
 //!   past; a stiff-arm or a truck drives the tackler back (`SHOVE`) and puts
-//!   him on the ground.
+//!   him on the ground. Each also shows as a pose on the bodies (`body`).
 //! - Big hits come from momentum: a defender picks one more the faster he
 //!   closes (`IMPACT`), and more on a receiver still securing the catch.
 //!   The hit's force, for the duel and the ball, is his mass × closing
@@ -47,11 +47,12 @@
 //!
 //! Tuning knobs are the constants below.
 
+use crate::body::Pose;
 use crate::events::EventKind;
 use crate::math::{Vec2, logistic};
 use crate::play::{Phase, Play};
 use crate::players::{Goal, Side};
-use crate::units::{DECISION_INTERVAL, DT, FIELD_WIDTH, seconds_to_ticks};
+use crate::units::{DECISION_INTERVAL, DT, FIELD_WIDTH, GRAVITY, seconds_to_ticks};
 
 /// A defender this close and closing starts a duel; one trailing within
 /// `TRAIL_RANGE` does even if he isn't gaining (he'll dive).
@@ -113,11 +114,12 @@ const FUMBLE_PROTECT: f32 = 0.25;
 const FUMBLE_POCKET: f32 = 9.0;
 /// Takeoff speed of a hurdle (yards/s up).
 const HURDLE_VZ: f32 = 3.4;
-/// A juke's sideways cut (yards/s) and how long it lasts; a spin's swing.
-const JUKE_CUT: f32 = 6.0;
-const JUKE_TIME: f32 = 0.25;
-const SPIN_SWING: f32 = 4.0;
-const SPIN_TIME: f32 = 0.35;
+/// A juke's sideways cut (yards/s) and how long it lasts; a spin's swing
+/// around the tackler (the body turns a full circle in `SPIN_TIME`).
+const JUKE_CUT: f32 = 6.5;
+const JUKE_TIME: f32 = 0.3;
+const SPIN_SWING: f32 = 3.8;
+const SPIN_TIME: f32 = 0.45;
 /// How hard a stiff-arm or a truck drives the tackler back (yards/s), for
 /// `SHOVE_TIME`.
 const SHOVE: f32 = 5.5;
@@ -258,18 +260,18 @@ pub(crate) fn edge(mv: Move, tech: Tech) -> f32 {
     use Tech as T;
     match (mv, tech) {
         (M::None, T::BreakDown) => -0.5,
-        (M::None, T::WrapUp) => -0.3,
+        (M::None, T::WrapUp) => -0.4,
         (M::None, T::BigHit) => -0.1,
-        (M::None, T::Dive) => -0.2,
+        (M::None, T::Dive) => -0.3,
         (M::None, T::PushOut) => -0.3,
-        (M::Juke, T::BreakDown) => -0.4,
-        (M::Juke, T::WrapUp) => 0.3,
-        (M::Juke, T::BigHit) => 0.6,
-        (M::Juke, T::Dive) => 0.2,
-        (M::Juke, T::PushOut) => 0.3,
-        (M::Spin, T::BreakDown) => -0.1,
-        (M::Spin, T::WrapUp) => 0.4,
-        (M::Spin, T::BigHit) => 0.2,
+        (M::Juke, T::BreakDown) => -0.2,
+        (M::Juke, T::WrapUp) => 0.5,
+        (M::Juke, T::BigHit) => 0.7,
+        (M::Juke, T::Dive) => 0.3,
+        (M::Juke, T::PushOut) => 0.4,
+        (M::Spin, T::BreakDown) => 0.0,
+        (M::Spin, T::WrapUp) => 0.55,
+        (M::Spin, T::BigHit) => 0.3,
         (M::Spin, T::Dive) => -0.5,
         (M::Spin, T::PushOut) => 0.0,
         (M::StiffArm, T::BreakDown) => 0.1,
@@ -697,6 +699,10 @@ fn resolve(p: &mut Play, h: usize, d: usize, duel: Duel, stretch: f32) -> bool {
         // Hit in the air: he goes down hard.
         p.players.vel[h] = p.players.vel[h] * 0.3;
     }
+    if duel.tech == Tech::BigHit {
+        let to = p.players.pos[h] - p.players.pos[d];
+        p.show(d, Pose::BigHit, 0.3, to);
+    }
     if hit(
         p,
         h,
@@ -766,28 +772,36 @@ fn escaped(p: &mut Play, h: usize, d: usize, duel: Duel) {
     let dv = p.players.vel[d];
     let lunge = dv.normalized_or_zero() * dv.length().max(3.0) * 0.8;
     p.stun_until[d] = p.tick + seconds_to_ticks(floored);
+    let at_him = -away;
     match duel.mv {
         Move::Juke => {
             p.burst(h, heading * speed * 0.5 + side * JUKE_CUT, JUKE_TIME);
+            p.show(h, Pose::Juke, JUKE_TIME + 0.1, side);
             p.burst(d, lunge, 0.3);
+            p.show(d, Pose::Lunge, 0.5, lunge);
         }
         Move::Spin => {
             p.burst(h, heading * speed * 0.45 + side * SPIN_SWING, SPIN_TIME);
+            p.show(h, Pose::Spin, SPIN_TIME, side);
             p.burst(d, lunge, 0.3);
+            p.show(d, Pose::Lunge, 0.5, lunge);
         }
         Move::StiffArm => {
             p.burst(d, -away * SHOVE, SHOVE_TIME);
             p.floor(d, floored);
             p.burst(h, keep + side * 1.0, 0.15);
+            p.show(h, Pose::StiffArm, 0.4, at_him);
         }
         Move::Truck => {
             p.burst(d, -away * SHOVE + heading * 1.5, SHOVE_TIME + 0.1);
             p.floor(d, floored);
             p.burst(h, keep, 0.2);
+            p.show(h, Pose::Truck, 0.4, at_him);
         }
         Move::Hurdle => {
             p.players.vel[h] = keep;
             p.players.vz[h] = HURDLE_VZ;
+            p.show(h, Pose::Hurdle, 2.0 * HURDLE_VZ / GRAVITY, heading);
             p.burst(d, lunge, 0.3);
             p.floor(d, floored);
         }
@@ -797,6 +811,8 @@ fn escaped(p: &mut Play, h: usize, d: usize, duel: Duel) {
             p.burst(d, lunge, 0.25);
             if duel.tech == Tech::Dive {
                 p.floor(d, floored);
+            } else {
+                p.show(d, Pose::Lunge, 0.4, lunge);
             }
         }
     }
@@ -981,6 +997,63 @@ mod tests {
         }
         // Skilled movers also reach for moves more.
         assert!(moves_tried(&good) > moves_tried(&poor) + 0.1);
+    }
+
+    #[test]
+    fn jukes_and_spins_move_the_carrier_sideways() {
+        // After a juke or spin that works, the carrier is carried well off
+        // the line he was running (not just slowed for a tick).
+        let mut lateral = Vec::new();
+        for seed in 0..300 {
+            let mut rng = Pcg32::derive(seed, 11);
+            let squads = [Squad::placeholder(&mut rng), Squad::placeholder(&mut rng)];
+            let offense = OffenseCall::uniform(&mut rng);
+            let defense = DefenseCall::uniform(offense.formation().personnel, &mut rng);
+            let setup = PlaySetup::new(
+                yard_line_to_x(30.0),
+                FIELD_WIDTH / 2.0,
+                offense,
+                defense,
+                &squads[0],
+                &squads[1],
+            );
+            let mut p = Play::new(setup, rng);
+            for i in OFFENSE {
+                let s = &mut p.players.skills[i];
+                (s.flair, s.juke, s.spin) = (1.0, 1.0, 1.0);
+            }
+            let mut seen = 0;
+            let mut watch: Vec<(usize, Vec2, Vec2, u32)> = Vec::new();
+            while p.result.is_none() {
+                let before = p.players.vel.clone();
+                p.step();
+                for e in &p.events[seen..] {
+                    if let EventKind::Duel {
+                        carrier,
+                        mv: "juke" | "spin",
+                        result: "escaped",
+                        ..
+                    } = e.kind
+                    {
+                        let h = carrier as usize;
+                        let heading = before[h].normalized_or_zero();
+                        watch.push((h, p.players.pos[h], heading, p.tick + 9));
+                    }
+                }
+                seen = p.events.len();
+                watch.retain(|&(h, from, heading, at)| {
+                    if p.tick < at {
+                        return true;
+                    }
+                    let side = Vec2::new(-heading.y, heading.x);
+                    lateral.push((p.players.pos[h] - from).dot(side).abs());
+                    false
+                });
+            }
+        }
+        assert!(lateral.len() > 30, "only {} jukes and spins", lateral.len());
+        let mean = lateral.iter().sum::<f32>() / lateral.len() as f32;
+        assert!(mean > 1.0, "carried {mean} yd sideways in 0.3 s");
     }
 
     #[test]
