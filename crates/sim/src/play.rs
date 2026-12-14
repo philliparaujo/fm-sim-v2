@@ -34,7 +34,7 @@
 //! Tackles are duels (`duel`). A tackled runner and his tackler go down
 //! over `FALL_TIME`, moving with their combined momentum, and a runner
 //! still driving leans forward (`FALL_LEAN` × his drive): so he falls
-//! forward for a yard or so, and a big hit drives him back. The ball is
+//! forward a little (half a yard or so), and a big hit drives him back. The ball is
 //! spotted where he lands. Moves and shoves play out as short bursts
 //! (`burst`) the movement model doesn't steer, and a player knocked off his
 //! feet stays down (`floor`) for a while.
@@ -46,6 +46,13 @@
 //! his `hands` and his mass. A recoverer running clear of opponents scoops
 //! it and keeps going; otherwise he falls on it and the play is dead. A
 //! ball out of bounds stays with the team that fumbled it.
+//!
+//! Kick plays (`kicking`) are plays too: [`PlaySetup::kick`] lines up the
+//! kicking and receiving units, and the kick, the catch and the return run
+//! on the same ball, bodies and duels. The QB taking a knee or spiking the
+//! ball are plays as well (`OffensePlay::Kneel`, `OffensePlay::Spike`):
+//! the defense stands, and he's down (`KNEEL_TIME`) or the ball is
+//! (`SPIKE_TIME`).
 
 use serde::Serialize;
 
@@ -58,6 +65,7 @@ use crate::defense::{self, Assignment, Zone, ZoneKind};
 use crate::duel::{self, Duel, Wrap};
 use crate::events::{Event, EventKind, Outcome, PlayKind, PlayResult};
 use crate::formation::{LINE_DEPTH, OffenseRead};
+use crate::kicking::{self, KickKind, KickState};
 use crate::math::{Vec2, Vec3, side_sign};
 use crate::passing::{self, Attempt, ThrowPlan, Touch};
 use crate::personnel::{Role, Squad};
@@ -87,8 +95,11 @@ const HANDOFF_RANGE: f32 = 1.2;
 /// Seconds a tackled runner and his tackler fall before they're down, and
 /// the forward lean (yards/s) of a runner still driving.
 const FALL_TIME: f32 = 0.45;
-const FALL_LEAN: f32 = 1.8;
+const FALL_LEAN: f32 = 1.4;
 const MAX_PLAY_SECONDS: f32 = 25.0;
+/// Seconds after the snap a kneeling QB is down, and a spike hits the turf.
+const KNEEL_TIME: f32 = 0.8;
+const SPIKE_TIME: f32 = 0.6;
 /// Loose balls: who goes after it, and how close (and low) a player must
 /// get to grab it; anyone within `SCRUM_RANGE` then fights for it. A
 /// recoverer this fast with no opponent within `SCOOP_CLEAR` picks it up
@@ -176,10 +187,15 @@ pub(crate) const GOAL_DEFENSE: f32 = ENDZONE_DEPTH;
 pub struct PlaySetup {
     pub los_x: f32,
     pub ball_y: f32,
+    /// The calls (scrimmage plays; a kick play keeps the ones it was given
+    /// but doesn't read them).
     pub offense: OffenseCall,
     pub defense: DefenseCall,
     /// Player profiles in on-field order.
     pub profiles: [Profile; ON_FIELD],
+    /// A kick play: the receiving team is the offense (see `kicking`), and
+    /// `los_x` is the tee or the kicking team's line of scrimmage.
+    pub kick: Option<KickKind>,
 }
 
 impl PlaySetup {
@@ -203,6 +219,28 @@ impl PlaySetup {
             offense,
             defense,
             profiles,
+            kick: None,
+        }
+    }
+
+    /// A kick from `los_x` (play coordinates: the kick goes toward −x),
+    /// `receiving` in the offense slots.
+    pub fn kick(
+        kind: KickKind,
+        los_x: f32,
+        ball_y: f32,
+        offense: OffenseCall,
+        defense: DefenseCall,
+        receiving: &Squad,
+        kicking: &Squad,
+    ) -> Self {
+        Self {
+            los_x,
+            ball_y,
+            offense,
+            defense,
+            profiles: kicking::profiles(kind, receiving, kicking),
+            kick: Some(kind),
         }
     }
 }
@@ -222,6 +260,9 @@ pub enum Phase {
     Run,
     /// A fumble on the ground (or bouncing).
     Loose,
+    /// A kick play from the snap until someone has the ball to run with
+    /// (or it's loose).
+    Kick,
     Dead,
 }
 
@@ -231,6 +272,8 @@ pub(crate) enum BlockKind {
     Run,
     /// Pulling to the hole (`anchor`), then blocking whoever shows there.
     Pull,
+    /// A return block: set up at `anchor` until there's a returner to block for.
+    Return,
 }
 
 #[derive(Clone, Debug)]
@@ -276,6 +319,12 @@ pub(crate) enum Job {
     Escort,
     /// Go get the loose ball.
     Recover,
+    /// Kick coverage: down the field in his lane (`kicking`).
+    Cover {
+        lane: f32,
+    },
+    /// A returner getting under the kick.
+    Field,
     Idle,
 }
 
@@ -422,10 +471,15 @@ pub struct Play {
     catch_x: Option<f32>,
     intercepted: bool,
     throwaway: bool,
+    /// Kick plays: the kick's state.
+    pub(crate) kick: Option<KickState>,
 }
 
 impl Play {
     pub fn new(setup: PlaySetup, mut rng: Pcg32) -> Self {
+        if let Some(kind) = setup.kick {
+            return Self::new_kick(setup, kind, rng);
+        }
         let (los_x, ball_y) = (setup.los_x, setup.ball_y);
         let formation = setup.offense.formation();
         let off_roles = formation.roles();
@@ -442,25 +496,61 @@ impl Play {
         let mut roles = [Role::C; ON_FIELD];
         roles[..11].copy_from_slice(&off_roles);
         roles[11..].copy_from_slice(&defense.roles);
-        let mut players = Players::default();
-        for i in 0..ON_FIELD {
-            let spot = if i < 11 {
-                off_spots[i]
-            } else {
-                defense.spots[i - 11]
-            };
-            players.push(roles[i].position(), setup.profiles[i], spot);
-        }
-        let mut start = [(Vec2::ZERO, Vec2::ZERO); 11];
-        for (k, slot) in start.iter_mut().enumerate() {
-            *slot = (off_spots[k], Vec2::ZERO);
-        }
+        let mut spots = [Vec2::ZERO; ON_FIELD];
+        spots[..11].copy_from_slice(&off_spots);
+        spots[11..].copy_from_slice(&defense.spots);
         let qb = off_roles
             .iter()
             .position(|&r| r == Role::Qb)
             .expect("formations have a QB");
 
-        let mut play = Self {
+        let mut play = Self::blank(setup, roles, &spots, qb, rng);
+        play.assign_defense(&defense.jobs);
+        play.gaps = run_game::gaps(&play);
+        run_game::assign_fits(&mut play);
+        let read = OffenseRead::new(&off_roles, &off_spots, los_x, ball_y);
+        play.assign_offense(&read);
+        if matches!(
+            play.setup.offense.play,
+            OffensePlay::Kneel | OffensePlay::Spike
+        ) {
+            // Nobody contests a kneel or a spike.
+            for d in DEFENSE {
+                play.job[d] = Job::Idle;
+            }
+        }
+        play.build_diagram();
+        play
+    }
+
+    fn new_kick(setup: PlaySetup, kind: KickKind, rng: Pcg32) -> Self {
+        let roles = kicking::roles(kind);
+        let spots = kicking::spots(kind, setup.los_x, setup.ball_y);
+        let mut play = Self::blank(setup, roles, &spots, 11, rng);
+        kicking::assign(&mut play, kind);
+        play.build_diagram();
+        play
+    }
+
+    /// Players lined up at `spots`, nobody with a job yet. `qb` is the
+    /// passer (on a kick play, the kicker).
+    fn blank(
+        setup: PlaySetup,
+        roles: [Role; ON_FIELD],
+        spots: &[Vec2; ON_FIELD],
+        qb: usize,
+        rng: Pcg32,
+    ) -> Self {
+        let (los_x, ball_y) = (setup.los_x, setup.ball_y);
+        let mut players = Players::default();
+        for i in 0..ON_FIELD {
+            players.push(roles[i].position(), setup.profiles[i], spots[i]);
+        }
+        let mut start = [(Vec2::ZERO, Vec2::ZERO); 11];
+        for (k, slot) in start.iter_mut().enumerate() {
+            *slot = (spots[k], Vec2::ZERO);
+        }
+        Self {
             tick: 0,
             phase: Phase::PreSnap,
             roles,
@@ -506,7 +596,7 @@ impl Play {
             mesh: Vec2::ZERO,
             qb_mesh: Vec2::ZERO,
             aim: None,
-            pocket: off_spots[qb],
+            pocket: spots[qb],
             climbed: false,
             progression: Vec::new(),
             read_index: 0,
@@ -522,15 +612,9 @@ impl Play {
             catch_x: None,
             intercepted: false,
             throwaway: false,
+            kick: None,
             setup,
-        };
-        play.assign_defense(&defense.jobs);
-        play.gaps = run_game::gaps(&play);
-        run_game::assign_fits(&mut play);
-        let read = OffenseRead::new(&off_roles, &off_spots, los_x, ball_y);
-        play.assign_offense(&read);
-        play.build_diagram();
-        play
+        }
     }
 
     pub fn is_pass(&self) -> bool {
@@ -740,6 +824,17 @@ impl Play {
                     .collect();
                 self.match_blocks(&blockers, &rushers, |_, _| 0.0);
             }
+            OffensePlay::Kneel | OffensePlay::Spike => {
+                for i in OFFENSE.filter(|&i| self.roles[i].is_lineman()) {
+                    self.job[i] = Job::Block {
+                        kind: BlockKind::Pass,
+                        target: None,
+                        anchor: self.players.pos[i],
+                    };
+                }
+                let at = self.players.pos[self.qb];
+                self.qb_mesh = at + Vec2::new(-1.0, 0.0);
+            }
             OffensePlay::Run { concept, right } => {
                 let side = if right { 1.0 } else { -1.0 };
                 let c = &RUN_CONCEPTS[concept];
@@ -875,6 +970,10 @@ impl Play {
     // ---- Per tick ----
 
     fn snap(&mut self) {
+        if self.kick.is_some() {
+            kicking::snap(self);
+            return;
+        }
         self.event(EventKind::Snap);
         coverage::press(self);
         if !self.is_pass() && self.scheme != Some(RunScheme::Draw) {
@@ -952,6 +1051,14 @@ impl Play {
                 self.holder = Some(self.qb);
                 self.phase = Phase::Backfield;
             }
+            Phase::Backfield
+                if matches!(
+                    self.setup.offense.play,
+                    OffensePlay::Kneel | OffensePlay::Spike
+                ) =>
+            {
+                self.kneel_or_spike();
+            }
             Phase::Backfield => {
                 if let (false, Some(c)) = (self.is_pass(), self.carrier) {
                     let close =
@@ -998,6 +1105,7 @@ impl Play {
                 }
             }
             Phase::Loose => self.check_recovery(),
+            Phase::Kick => kicking::tick(self, prev_ball),
             Phase::Run => {
                 if self.secure.is_some() {
                     self.securing();
@@ -1025,6 +1133,24 @@ impl Play {
                     });
                 self.finish(Outcome::Whistle, spot);
             }
+        }
+    }
+
+    fn kneel_or_spike(&mut self) {
+        let qb = self.qb;
+        let at = self.players.pos[qb];
+        if self.setup.offense.play == OffensePlay::Kneel {
+            if self.tick >= seconds_to_ticks(KNEEL_TIME) {
+                self.event(EventKind::Kneel);
+                self.floor(qb, 1.0);
+                self.finish(Outcome::Downed, at);
+            }
+        } else if self.tick >= seconds_to_ticks(SPIKE_TIME) {
+            self.event(EventKind::Spike);
+            self.holder = None;
+            self.ball.pos = at.extend(1.0);
+            self.ball.launch(Vec3::new(0.0, 0.0, -6.0));
+            self.finish(Outcome::Incomplete, Vec2::new(self.los_x(), self.ball_y()));
         }
     }
 
@@ -1559,6 +1685,13 @@ impl Play {
         let vel = self.players.vel[h] * 0.4 + pop;
         self.ball.launch(vel.extend(self.rng.range(0.5, 3.0)));
         self.secured();
+        self.stun_until[h] = self.tick + seconds_to_ticks(0.15);
+        self.loose(at);
+    }
+
+    /// The ball is loose near `at`: players close to it go after it once
+    /// they react, everyone else pursues.
+    pub(crate) fn loose(&mut self, at: Vec2) {
         self.holder = None;
         self.wrap = None;
         self.windup = None;
@@ -1566,7 +1699,6 @@ impl Play {
         self.engaged.fill(None);
         self.contest.fill(None);
         self.phase = Phase::Loose;
-        self.stun_until[h] = self.tick + seconds_to_ticks(0.15);
         for i in 0..ON_FIELD {
             self.pending[i] = None;
             if self.players.pos[i].distance(at) < LOOSE_RANGE {
@@ -1581,7 +1713,7 @@ impl Play {
     /// Who gets the loose ball, if anyone yet.
     fn check_recovery(&mut self) {
         let ball = self.ball.pos;
-        if !in_bounds(ball.xy()) {
+        if !in_bounds(ball.xy()) || (self.kick.is_some() && ball.x < 0.0) {
             // Out of bounds: the fumbling team keeps it.
             self.event(EventKind::OutOfBounds { carrier: u8::MAX });
             let spot = Vec2::new(
@@ -1595,7 +1727,11 @@ impl Play {
             return;
         }
         let at = ball.xy();
-        let can = |i: usize| self.tick >= self.stun_until[i] && !self.players.airborne(i);
+        let can = |i: usize| {
+            self.tick >= self.stun_until[i]
+                && !self.players.airborne(i)
+                && self.kick.is_none_or(|k| k.may_recover(i, ball.x))
+        };
         if !(0..ON_FIELD).any(|i| can(i) && self.players.pos[i].distance(at) < RECOVER_RANGE) {
             return;
         }
@@ -1704,7 +1840,9 @@ impl Play {
             };
             // Pass sets and stalk blocks in space reach further than a
             // lineman firing off the ball.
-            let reach = if kind == BlockKind::Pass || self.players.position[b] != Position::Ol {
+            let reach = if matches!(kind, BlockKind::Pass | BlockKind::Return)
+                || self.players.position[b] != Position::Ol
+            {
                 PASS_ENGAGE_RANGE
             } else {
                 ENGAGE_RANGE
@@ -1717,6 +1855,14 @@ impl Play {
             if free && self.players.pos[b].distance(self.players.pos[d]) < reach {
                 self.engaged[b] = Some(d);
                 self.engaged[d] = Some(b);
+                if kind == BlockKind::Return {
+                    // Two players meeting at speed in the open field: they
+                    // collide and move together.
+                    let (mb, md) = (self.players.phys[b].mass, self.players.phys[d].mass);
+                    let v = (self.players.vel[b] * mb + self.players.vel[d] * md) / (mb + md);
+                    self.players.vel[b] = v;
+                    self.players.vel[d] = v;
+                }
                 let c = match self.broken[d].take() {
                     Some((c, at))
                         if c.blocker == b && self.tick < at + seconds_to_ticks(RESUME) =>
@@ -1884,7 +2030,7 @@ impl Play {
 
     // ---- Result ----
 
-    fn finish(&mut self, outcome: Outcome, spot: Vec2) {
+    pub(crate) fn finish(&mut self, outcome: Outcome, spot: Vec2) {
         self.secured();
         let los = self.los_x();
         let defensive_td = (self.intercepted || self.fumble_lost) && spot.x <= GOAL_DEFENSE;
@@ -1903,11 +2049,12 @@ impl Play {
             _ => spot.x - los,
         };
         let completion = self.catch_x.filter(|_| !self.intercepted);
-        self.result = Some(PlayResult {
-            kind: if self.is_pass() {
-                PlayKind::Pass
-            } else {
-                PlayKind::Run
+        let mut result = PlayResult {
+            kind: match self.setup.offense.play {
+                OffensePlay::Pass { .. } => PlayKind::Pass,
+                OffensePlay::Run { .. } => PlayKind::Run,
+                OffensePlay::Kneel => PlayKind::Kneel,
+                OffensePlay::Spike => PlayKind::Spike,
             },
             outcome,
             yards,
@@ -1929,7 +2076,10 @@ impl Play {
             scramble: self.scramble,
             contact_x: self.contact_x,
             fumble: self.fumble_x.is_some(),
-        });
+            kick: None,
+        };
+        kicking::finalize(self, &mut result);
+        self.result = Some(result);
         self.phase = Phase::Dead;
         self.players.goal.fill(None);
     }
@@ -1954,6 +2104,8 @@ impl Play {
             Job::Pursue => "pursue".to_string(),
             Job::Escort => "escort".to_string(),
             Job::Recover => "recover".to_string(),
+            Job::Cover { .. } => "cover".to_string(),
+            Job::Field => "field".to_string(),
             Job::Idle => "idle".to_string(),
         };
         let block = match self.engaged[i] {
@@ -1976,6 +2128,14 @@ impl Play {
     /// One line describing how the play ended, for logs and the viewer.
     pub fn summary(&self) -> Option<String> {
         let r = self.result.as_ref()?;
+        if let Some(k) = &r.kick {
+            return Some(kicking::summary(r, k));
+        }
+        match r.kind {
+            PlayKind::Kneel => return Some("QB kneels".to_string()),
+            PlayKind::Spike => return Some("QB spikes the ball".to_string()),
+            _ => {}
+        }
         let who = |i: Option<u8>| i.map_or("?", |i| self.roles[usize::from(i)].label());
         let yards = |y: f32| {
             let n = y.round() as i32;
@@ -2094,6 +2254,7 @@ mod tests {
                     runs += 1;
                     handoffs += usize::from(has(|k| matches!(k, EventKind::Handoff { .. })));
                 }
+                kind => panic!("seed {seed}: a scrimmage call ended as {kind:?}"),
             }
         }
         assert!(

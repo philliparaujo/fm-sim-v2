@@ -84,10 +84,14 @@ pub enum Position {
     Lb,
     Cb,
     S,
+    /// Placekicker: kickoffs, field goals, extra points.
+    K,
+    /// Punter; he also holds for kicks.
+    P,
 }
 
 impl Position {
-    pub const ALL: [Position; 9] = [
+    pub const ALL: [Position; 11] = [
         Position::Qb,
         Position::Rb,
         Position::Wr,
@@ -97,6 +101,8 @@ impl Position {
         Position::Lb,
         Position::Cb,
         Position::S,
+        Position::K,
+        Position::P,
     ];
 
     pub fn label(self) -> &'static str {
@@ -110,6 +116,8 @@ impl Position {
             Position::Lb => "LB",
             Position::Cb => "CB",
             Position::S => "S",
+            Position::K => "K",
+            Position::P => "P",
         }
     }
 }
@@ -140,6 +148,8 @@ impl Physical {
             Position::Lb => (9.1, 7.8, 240.0),
             Position::Cb => (9.9, 8.6, 196.0),
             Position::S => (9.6, 8.2, 206.0),
+            Position::K => (8.2, 7.0, 196.0),
+            Position::P => (8.2, 7.0, 212.0),
         };
         let accel = accel + rng.normal() * 0.35;
         Self {

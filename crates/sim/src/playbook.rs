@@ -20,8 +20,8 @@
 //!   how it is blocked ([`RunScheme`]); `run_game` turns that into blocks,
 //!   pulls and the back's aiming point.
 //!
-//! Calls here are Uniform mode (random among legal calls). Smart and
-//! Tendency modes arrive with game flow in Phase 5.
+//! [`OffenseCall::uniform`] and [`DefenseCall::uniform`] are Uniform mode
+//! (random among legal calls); Smart and Tendency modes live in `calling`.
 
 use serde::Serialize;
 
@@ -135,6 +135,30 @@ impl RouteKind {
             RouteKind::Angle => &[(0.0, 3.0), (5.0, -4.0)],
             RouteKind::Check => &[(2.0, 1.5), (4.0, 2.5)],
             RouteKind::Block => &[],
+        }
+    }
+
+    /// About how far downfield (yards) the ball is caught on this route,
+    /// for play calling.
+    pub fn depth(self) -> f32 {
+        match self {
+            RouteKind::Go => 25.0,
+            RouteKind::Seam | RouteKind::Post => 22.0,
+            RouteKind::Fade => 20.0,
+            RouteKind::Corner | RouteKind::Wheel => 18.0,
+            RouteKind::Cross => 14.0,
+            RouteKind::Comeback => 13.0,
+            RouteKind::Dig => 12.0,
+            RouteKind::Curl => 11.0,
+            RouteKind::Out => 10.0,
+            RouteKind::Hook => 8.0,
+            RouteKind::Slant | RouteKind::Hitch | RouteKind::Drag | RouteKind::In => 6.0,
+            RouteKind::QuickOut => 5.0,
+            RouteKind::Angle => 4.0,
+            RouteKind::Shallow | RouteKind::Check => 3.0,
+            RouteKind::Flat => 2.0,
+            RouteKind::Swing => 1.0,
+            RouteKind::Block => 0.0,
         }
     }
 
@@ -344,6 +368,25 @@ pub enum Read {
     Strong(u8),
     Weak(u8),
     Back,
+}
+
+impl PassConcept {
+    /// How deep the concept throws (yards): the mean depth of its first
+    /// three reads.
+    pub fn depth(&self) -> f32 {
+        let route = |r: &Read| match *r {
+            Read::Strong(n) => self.strong[usize::from(n)],
+            Read::Weak(n) => self.weak[usize::from(n)],
+            Read::Back => self.back,
+        };
+        let reads: Vec<f32> = self
+            .progression
+            .iter()
+            .take(3)
+            .map(|r| route(r).depth())
+            .collect();
+        reads.iter().sum::<f32>() / reads.len().max(1) as f32
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -800,8 +843,17 @@ impl Coverage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffensePlay {
-    Pass { concept: usize },
-    Run { concept: usize, right: bool },
+    Pass {
+        concept: usize,
+    },
+    Run {
+        concept: usize,
+        right: bool,
+    },
+    /// The QB takes a knee (victory formation).
+    Kneel,
+    /// The QB spikes the ball to stop the clock.
+    Spike,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -843,6 +895,8 @@ impl OffenseCall {
                 RUN_CONCEPTS[concept].name,
                 if right { "Right" } else { "Left" }
             ),
+            OffensePlay::Kneel => "Kneel".to_string(),
+            OffensePlay::Spike => "Spike".to_string(),
         }
     }
 }

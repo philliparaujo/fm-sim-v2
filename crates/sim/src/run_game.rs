@@ -608,7 +608,7 @@ mod tests {
     fn counter_pulls_the_back_side_guard_and_tackle() {
         let p = run_play(5, "Singleback", "Counter", false);
         let mut pulled = pullers(&p);
-        pulled.sort_by_key(|r| *r as u8);
+        pulled.sort_by_key(|r| r.label());
         assert_eq!(pulled, vec![Role::Rg, Role::Rt]);
     }
 

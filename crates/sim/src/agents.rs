@@ -33,9 +33,14 @@
 //!   and the ball (`STALK`) and mirror him instead of charging. Backs and
 //!   tight ends attack their man (a kick-out, a lead block).
 //! - Duels with the ball carrier are in `duel`.
+//! - Kick plays (`kicking`): cover men run their lanes to the ball,
+//!   returners get under it, and return blockers set up, then block like
+//!   run blockers once there's a returner (dropping a man who's got behind
+//!   them). On a dynamic kickoff nobody else moves until the ball is down.
 
 use crate::coverage;
 use crate::duel;
+use crate::kicking;
 use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
 use crate::play::{BlockKind, Job, Phase, Play};
@@ -157,7 +162,22 @@ fn retarget_blocks(p: &mut Play) {
         if p.engaged[b].is_some() || p.tick < p.stun_until[b] {
             continue;
         }
-        if target.is_some_and(|d| p.engaged[d].is_none()) {
+        if kind == BlockKind::Return {
+            if p.holder.is_none() && target.is_none() {
+                // Setting up the return; nobody to block for yet.
+                continue;
+            }
+            let me = p.players.pos[b];
+            if let Some(d) = target
+                && (p.players.pos[d].x < me.x - 2.0 || p.players.pos[d].distance(me) > 12.0)
+            {
+                if let Job::Block { target, .. } = &mut p.job[b] {
+                    *target = None;
+                }
+            } else if target.is_some_and(|d| p.engaged[d].is_none()) {
+                continue;
+            }
+        } else if target.is_some_and(|d| p.engaged[d].is_none()) {
             continue;
         }
         if kind == BlockKind::Pull {
@@ -171,10 +191,13 @@ fn retarget_blocks(p: &mut Play) {
         let range = match kind {
             BlockKind::Pass => 4.5,
             BlockKind::Run | BlockKind::Pull => 9.0,
+            BlockKind::Return => 10.0,
         };
         let threat = |d: usize| match kind {
             BlockKind::Pass => matches!(p.job[d], Job::Rush { .. }),
-            BlockKind::Run | BlockKind::Pull => p.players.pos[d].x - me.x > -1.5,
+            BlockKind::Run | BlockKind::Pull | BlockKind::Return => {
+                p.players.pos[d].x - me.x > -1.5
+            }
         };
         let pick = DEFENSE
             .filter(|&d| {
@@ -242,6 +265,9 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
     if p.holder == Some(i) && p.phase == Phase::Run {
         return Some(steer(p, i));
     }
+    if kicking::held(p, i) {
+        return None;
+    }
     if let Some(goal) = duel::wrap_goal(p, i) {
         return Some(goal);
     }
@@ -298,6 +324,10 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
         Job::Pursue => Some(pursue_goal(p, i)),
         Job::Escort => escort_goal(p, i),
         Job::Recover => Some(recover_goal(p)),
+        Job::Cover { lane } => {
+            Some(kicking::cover_goal(p, i, *lane).unwrap_or_else(|| pursue_goal(p, i)))
+        }
+        Job::Field => Some(kicking::field_goal(p, i)),
         Job::Idle => None,
     }
 }
@@ -332,19 +362,23 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
             // Nobody to block nearby: climb to the second level.
             BlockKind::Run => Goal::arrive(Vec2::new(anchor.x + 3.0, anchor.y)),
             BlockKind::Pull => run_game::pull_goal(p, b, anchor),
+            BlockKind::Return => Goal::arrive(anchor),
         };
     };
     let mut them = p.players.pos[d];
     match kind {
         BlockKind::Pass => trench::pass_set(p, b, d, qb_spot(p)),
-        BlockKind::Run | BlockKind::Pull => {
+        BlockKind::Run | BlockKind::Pull | BlockKind::Return => {
             if p.engaged[b].is_none() {
                 // Meet him where he's going, not where he is.
                 let me = p.players.pos[b];
                 let lead = (them.distance(me) / p.players.phys[b].speed).min(LEAD_CAP);
                 them += p.players.vel[d] * lead;
             }
-            let lane_y = p.aim.map_or(p.ball_y(), |a| a.y);
+            let lane_y = match kind {
+                BlockKind::Return => p.holder.map_or(anchor.y, |h| p.players.pos[h].y),
+                _ => p.aim.map_or(p.ball_y(), |a| a.y),
+            };
             let away = side_sign(them.y - lane_y);
             let drive = Vec2::new(1.0, away * 0.8).normalized_or_zero();
             let me = p.players.pos[b];

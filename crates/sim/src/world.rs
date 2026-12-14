@@ -1,31 +1,35 @@
-//! The world the viewer watches: a running scrimmage of real plays.
+//! The world the viewer watches: a full game (`game`), play by play.
 //!
-//! One offense drives against one defense (placeholder squads) with Uniform
-//! play calls. Downs and distance advance from each play's result; a score,
-//! turnover or failed 4th down starts a new drive from the 25. Between plays
-//! the world holds a dead-ball pause and a pre-snap look so a watcher can
-//! read the formation. Full game flow (clock, kicks, possessions) is Phase 5.
+//! Between plays the world holds a dead-ball pause and a pre-snap look so a
+//! watcher can read the formation. When a coached team has a decision to
+//! make the world waits for [`World::answer`]; when the game ends it shows
+//! the final for `FINAL_TICKS`, then starts the next game (seed + 1).
 //!
-//! Play `n` of a world uses random stream `derive(seed, n)` for its calls and
-//! everything that happens in it, so any play replays on its own from its
-//! setup and index.
+//! Play `n` of a game uses random stream `derive(seed, n)` for everything
+//! that happens in it, so any play replays on its own from its setup and
+//! index.
 
 use serde::Serialize;
 
 use crate::ball::BallState;
 use crate::body::body;
-use crate::events::{Event, Outcome, PlayResult};
+use crate::events::{Event, PlayResult};
+use crate::game::{Answer, Coach, Decision, Game, GameConfig, clock_label};
 use crate::personnel::Squad;
-use crate::play::{GOAL_OFFENSE, Phase, Play, PlaySetup};
+use crate::play::{Phase, Play, PlaySetup};
 use crate::playbook::{DefenseCall, OffenseCall};
 use crate::players::ON_FIELD;
 use crate::rng::Pcg32;
-use crate::units::{FIELD_WIDTH, HASH_INSET, yard_line_to_x};
+use crate::units::{DT, ENDZONE_DEPTH, FIELD_WIDTH, TOTAL_LENGTH, yard_line_to_x};
 
 /// Snapshot layout: a header, then one fixed-size record per player.
 /// Header: ball x, y, z, ball state, player count, play index, stage
-/// (0 pre-snap, 1 live, 2 dead), event count, line of scrimmage x, first-down x.
-pub const SNAPSHOT_HEADER: usize = 10;
+/// (0 pre-snap, 1 live, 2 dead, 3 waiting on a decision, 4 final), event
+/// count, line of scrimmage x, first-down x (past the goal line when there
+/// is none), period, game clock (seconds), score of team 0, score of team
+/// 1, the team in the offense slots, the team with the ball (the kicking
+/// team on a kick).
+pub const SNAPSHOT_HEADER: usize = 16;
 /// Per-player record: x, y, vx, vy, flags (`FLAG_*` bits), height of his
 /// feet off the turf (jumping), then his body (see [`crate::body`]): facing
 /// (radians), pose code (index into [`crate::body::POSES`]), pose time, pose
@@ -41,132 +45,115 @@ pub const FLAG_READ: u8 = 16;
 /// Knocked off his feet (a truck, a stiff-arm, a tackle).
 pub const FLAG_DOWN: u8 = 32;
 
-/// Pause after the whistle, then the pre-snap look, in ticks.
+/// Pause after the whistle, then the pre-snap look, then the final, in ticks.
 const DEAD_BALL_TICKS: u64 = 45;
 const PRE_SNAP_TICKS: u64 = 36;
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Situation {
-    pub down: u8,
-    /// Yards to the line to gain.
-    pub distance: f32,
-    pub los_x: f32,
-    pub ball_y: f32,
-}
-
-impl Situation {
-    pub fn new_drive() -> Self {
-        Self {
-            down: 1,
-            distance: 10.0,
-            los_x: yard_line_to_x(25.0),
-            ball_y: FIELD_WIDTH / 2.0,
-        }
-    }
-
-    pub fn first_down_x(&self) -> f32 {
-        (self.los_x + self.distance).min(GOAL_OFFENSE)
-    }
-
-    /// e.g. "3rd & 4 at OWN 32", "1st & Goal at OPP 6".
-    pub fn label(&self) -> String {
-        let down = match self.down {
-            1 => "1st",
-            2 => "2nd",
-            3 => "3rd",
-            _ => "4th",
-        };
-        let yard = (self.los_x - yard_line_to_x(0.0)).round() as i32;
-        let spot = match yard {
-            50 => "the 50".to_string(),
-            y if y < 50 => format!("OWN {y}"),
-            y => format!("OPP {}", 100 - y),
-        };
-        let to_go = if self.first_down_x() >= GOAL_OFFENSE {
-            "Goal".to_string()
-        } else {
-            format!("{}", self.distance.round().max(1.0) as i32)
-        };
-        format!("{down} & {to_go} at {spot}")
-    }
-
-    /// The next situation after `r`.
-    pub fn after(&self, r: &PlayResult) -> Self {
-        match r.outcome {
-            Outcome::Touchdown | Outcome::Interception | Outcome::FumbleLost | Outcome::Safety => {
-                return Self::new_drive();
-            }
-            _ => {}
-        }
-        let incomplete = r.outcome == Outcome::Incomplete;
-        let los_x = if incomplete {
-            self.los_x
-        } else {
-            r.spot_x.clamp(yard_line_to_x(1.0), yard_line_to_x(99.0))
-        };
-        let ball_y = if incomplete {
-            self.ball_y
-        } else {
-            r.spot_y.clamp(HASH_INSET, FIELD_WIDTH - HASH_INSET)
-        };
-        let line_to_gain = self.first_down_x();
-        if los_x >= line_to_gain {
-            Self {
-                down: 1,
-                distance: (GOAL_OFFENSE - los_x).min(10.0),
-                los_x,
-                ball_y,
-            }
-        } else if self.down >= 4 {
-            Self::new_drive()
-        } else {
-            Self {
-                down: self.down + 1,
-                distance: line_to_gain - los_x,
-                los_x,
-                ball_y,
-            }
-        }
-    }
-}
+const FINAL_TICKS: u64 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     PreSnap { snap_at: u64 },
     Live,
     Dead { next_at: u64 },
+    Waiting,
+    Final { restart_at: u64 },
+}
+
+/// The scoreboard as of the snap of the current play.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Board {
+    pub score: [u16; 2],
+    pub period: u8,
+    /// Seconds left in the period at the snap.
+    pub clock: f32,
+    pub timeouts: [u8; 2],
+    /// The team with the ball (the kicking team on a kick).
+    pub possession: usize,
+    /// The team in the offense slots (the receiving team on a kick).
+    pub offense_slots: usize,
+    /// The down and distance, or the kind of play ("Kickoff", "2-point try").
+    pub situation: String,
+    /// The play's name ("Mesh", "Punt").
+    pub play: String,
+    pub los_x: f32,
+    /// Past the goal line when there's no line to gain (kicks, goal to go).
+    pub first_down_x: f32,
+    /// The clock runs during this play.
+    pub timed: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct World {
     pub seed: u64,
     pub tick: u64,
-    pub play_index: u64,
-    pub situation: Situation,
+    /// Games finished; game `n` is seeded `seed + n`.
+    pub games: u64,
+    /// The index of `play` in its game.
+    index: u64,
+    pub game: Game,
     pub play: Play,
-    pub squads: [Squad; 2],
+    pub board: Board,
+    config: GameConfig,
     stage: Stage,
 }
 
 impl World {
     pub fn new(seed: u64) -> Self {
-        let mut team_rng = Pcg32::derive(seed, u64::MAX);
-        let squads = [
-            Squad::placeholder(&mut team_rng),
-            Squad::placeholder(&mut team_rng),
-        ];
-        let situation = Situation::new_drive();
-        let play = scrimmage_play(seed, 0, &situation, &squads);
+        Self::with_config(seed, GameConfig::smart())
+    }
+
+    pub fn with_config(seed: u64, config: GameConfig) -> Self {
+        let mut game = new_game(seed, config.clone());
+        let play = game.next_play().expect("a new game opens with a kickoff");
+        let board = board(&game, &play);
         Self {
             seed,
             tick: 0,
-            play_index: 0,
-            situation,
+            games: 0,
+            index: 0,
+            game,
             play,
-            squads,
+            board,
+            config,
             stage: Stage::PreSnap {
                 snap_at: PRE_SNAP_TICKS,
             },
+        }
+    }
+
+    /// The index of the play on the field in its game.
+    pub fn play_index(&self) -> u64 {
+        self.index
+    }
+
+    /// Hands decisions for `team` to the watcher from the next one on
+    /// (`None`: the AI decides everything).
+    pub fn set_coach(&mut self, coach: Option<Coach>) {
+        self.config.coach = coach;
+        self.game.config.coach = coach;
+    }
+
+    /// The decision the world is waiting on.
+    pub fn decision(&self) -> Option<&Decision> {
+        match self.stage {
+            Stage::Waiting => self.game.decision(),
+            _ => None,
+        }
+    }
+
+    /// The decision with the situation it's for, for the viewer.
+    pub fn decision_info(&self) -> Option<DecisionInfo<'_>> {
+        self.decision().map(|decision| DecisionInfo {
+            decision,
+            situation: self.game.upcoming(),
+            clock: clock_label(self.game.clock),
+        })
+    }
+
+    pub fn answer(&mut self, answer: Answer) {
+        if self.stage == Stage::Waiting {
+            self.game.answer(answer);
+            self.next_play();
         }
     }
 
@@ -183,6 +170,7 @@ impl World {
             Stage::Live => {
                 self.play.step();
                 if self.play.is_over() {
+                    self.game.finish_play(&self.play);
                     self.stage = Stage::Dead {
                         next_at: self.tick + DEAD_BALL_TICKS,
                     };
@@ -195,18 +183,56 @@ impl World {
                     self.next_play();
                 }
             }
+            Stage::Waiting => {}
+            Stage::Final { restart_at } => {
+                if self.tick >= restart_at {
+                    self.games += 1;
+                    self.game = new_game(self.seed.wrapping_add(self.games), self.config.clone());
+                    self.next_play();
+                }
+            }
         }
     }
 
     fn next_play(&mut self) {
-        if let Some(r) = &self.play.result {
-            self.situation = self.situation.after(r);
+        match self.game.next_play() {
+            Some(play) => {
+                self.index = self.game.play_index;
+                self.board = board(&self.game, &play);
+                self.play = play;
+                self.stage = Stage::PreSnap {
+                    snap_at: self.tick + PRE_SNAP_TICKS,
+                };
+            }
+            None if self.game.over => {
+                self.board.score = self.game.score;
+                self.board.clock = 0.0;
+                self.board.situation = "Final".to_string();
+                self.stage = Stage::Final {
+                    restart_at: self.tick + FINAL_TICKS,
+                };
+            }
+            None => self.stage = Stage::Waiting,
         }
-        self.play_index += 1;
-        self.play = scrimmage_play(self.seed, self.play_index, &self.situation, &self.squads);
-        self.stage = Stage::PreSnap {
-            snap_at: self.tick + PRE_SNAP_TICKS,
-        };
+    }
+
+    /// The game clock now: the snap's, less the live play's time.
+    pub fn clock(&self) -> f32 {
+        match self.stage {
+            Stage::Live if self.board.timed => {
+                (self.board.clock - self.play.tick as f32 * DT).max(0.0)
+            }
+            Stage::Live | Stage::PreSnap { .. } => self.board.clock,
+            _ => self.game.clock,
+        }
+    }
+
+    /// The score now (it changes at the whistle).
+    fn score(&self) -> [u16; 2] {
+        match self.stage {
+            Stage::PreSnap { .. } | Stage::Live => self.board.score,
+            _ => self.game.score,
+        }
     }
 
     fn stage_code(&self) -> u8 {
@@ -214,6 +240,8 @@ impl World {
             Stage::PreSnap { .. } => 0,
             Stage::Live => 1,
             Stage::Dead { .. } => 2,
+            Stage::Waiting => 3,
+            Stage::Final { .. } => 4,
         }
     }
 
@@ -228,11 +256,17 @@ impl World {
             b.z,
             f32::from(p.ball.state as u8),
             p.players.len() as f32,
-            self.play_index as f32,
+            self.index as f32,
             f32::from(self.stage_code()),
             p.events.len() as f32,
-            self.situation.los_x,
-            self.situation.first_down_x(),
+            self.board.los_x,
+            self.board.first_down_x,
+            f32::from(self.board.period),
+            self.clock(),
+            f32::from(self.score()[0]),
+            f32::from(self.score()[1]),
+            self.board.offense_slots as f32,
+            self.board.possession as f32,
         ]);
         for i in 0..p.players.len() {
             let (pos, vel) = (p.players.pos[i], p.players.vel[i]);
@@ -275,7 +309,9 @@ impl World {
     pub fn state_hash(&self) -> u64 {
         let mut h = Fnv::default();
         h.u64(self.tick);
-        h.u64(self.play_index);
+        h.u64(self.index);
+        h.u64(u64::from(self.game.score[0]) << 16 | u64::from(self.game.score[1]));
+        h.f32s(&[self.game.clock]);
         let p = &self.play;
         for i in 0..p.players.len() {
             let (pos, vel) = (p.players.pos[i], p.players.vel[i]);
@@ -296,21 +332,51 @@ impl World {
     pub fn play_info(&self) -> PlayInfo<'_> {
         let p = &self.play;
         let formation = p.setup.offense.formation();
+        let kick = p.setup.kick;
+        let b = &self.board;
+        let slot_team = |i: usize| {
+            if i < 11 {
+                b.offense_slots
+            } else {
+                1 - b.offense_slots
+            }
+        };
         PlayInfo {
-            index: self.play_index,
-            situation: self.situation.label(),
-            los_x: self.situation.los_x,
-            first_down_x: self.situation.first_down_x(),
-            formation: formation.name,
-            personnel: formation.personnel.label(),
-            play: p.setup.offense.play_name(),
-            package: p.setup.defense.package.label(),
-            coverage: p.setup.defense.coverage.label(),
+            index: self.index,
+            game: self.games,
+            situation: b.situation.clone(),
+            score: b.score,
+            period: b.period,
+            clock: clock_label(b.clock),
+            timeouts: b.timeouts,
+            possession: b.possession,
+            offense_slots: b.offense_slots,
+            los_x: b.los_x,
+            first_down_x: b.first_down_x,
+            kick: kick.map(|k| k.label()),
+            formation: if kick.is_some() { "" } else { formation.name },
+            personnel: if kick.is_some() {
+                ""
+            } else {
+                formation.personnel.label()
+            },
+            play: b.play.clone(),
+            package: if kick.is_some() {
+                ""
+            } else {
+                p.setup.defense.package.label()
+            },
+            coverage: if kick.is_some() {
+                ""
+            } else {
+                p.setup.defense.coverage.label()
+            },
             players: (0..ON_FIELD)
                 .map(|i| PlayerInfo {
                     label: p.roles[i].label(),
                     position: p.players.position[i].label(),
                     offense: i < 11,
+                    team: slot_team(i),
                     mass: p.players.phys[i].mass,
                 })
                 .collect(),
@@ -321,7 +387,7 @@ impl World {
     /// What has happened on the current play so far.
     pub fn play_log(&self) -> PlayLog<'_> {
         PlayLog {
-            index: self.play_index,
+            index: self.index,
             events: &self.play.events,
             result: self.play.result.as_ref(),
             summary: self.play.summary(),
@@ -330,14 +396,53 @@ impl World {
     }
 }
 
-/// Play `index` of a scrimmage seeded `seed`: Uniform calls, its own random stream.
-pub fn scrimmage_play(seed: u64, index: u64, situation: &Situation, squads: &[Squad; 2]) -> Play {
+fn new_game(seed: u64, config: GameConfig) -> Game {
+    let mut team_rng = Pcg32::derive(seed, u64::MAX);
+    let squads = [
+        Squad::placeholder(&mut team_rng),
+        Squad::placeholder(&mut team_rng),
+    ];
+    Game::new(seed, squads, config)
+}
+
+fn board(game: &Game, play: &Play) -> Board {
+    let kick = game.current_kick();
+    let first_down_x = match kick {
+        Some(_) => TOTAL_LENGTH,
+        None if game.downs.goal_to_go() => TOTAL_LENGTH,
+        None => ENDZONE_DEPTH + game.downs.line_to_gain(),
+    };
+    let (label, situation) = game.current();
+    let timed = !matches!(kick, Some(k) if k == crate::kicking::KickKind::ExtraPoint)
+        && situation != crate::game::TWO_POINT_LABEL;
+    Board {
+        score: game.score,
+        period: game.period,
+        clock: game.clock,
+        timeouts: game.timeouts,
+        possession: game.offense,
+        offense_slots: game.offense_slots(),
+        situation: if situation.is_empty() {
+            label.to_string()
+        } else {
+            situation.to_string()
+        },
+        play: label.to_string(),
+        los_x: play.setup.los_x,
+        first_down_x,
+        timed,
+    }
+}
+
+/// A lone scrimmage play `index` seeded `seed` (1st and 10 at the 25,
+/// Uniform calls, its own random stream), for the harness's debug views.
+pub fn scrimmage_play(seed: u64, index: u64, squads: &[Squad; 2]) -> Play {
     let mut rng = Pcg32::derive(seed, index);
     let offense = OffenseCall::uniform(&mut rng);
     let defense = DefenseCall::uniform(offense.formation().personnel, &mut rng);
     let setup = PlaySetup::new(
-        situation.los_x,
-        situation.ball_y,
+        yard_line_to_x(25.0),
+        FIELD_WIDTH / 2.0,
         offense,
         defense,
         &squads[0],
@@ -347,11 +452,28 @@ pub fn scrimmage_play(seed: u64, index: u64, situation: &Situation, squads: &[Sq
 }
 
 #[derive(Serialize)]
+pub struct DecisionInfo<'a> {
+    #[serde(flatten)]
+    pub decision: &'a Decision,
+    pub situation: String,
+    pub clock: String,
+}
+
+#[derive(Serialize)]
 pub struct PlayInfo<'a> {
     pub index: u64,
+    /// Games finished before this one.
+    pub game: u64,
     pub situation: String,
+    pub score: [u16; 2],
+    pub period: u8,
+    pub clock: String,
+    pub timeouts: [u8; 2],
+    pub possession: usize,
+    pub offense_slots: usize,
     pub los_x: f32,
     pub first_down_x: f32,
+    pub kick: Option<&'static str>,
     pub formation: &'static str,
     pub personnel: &'static str,
     pub play: String,
@@ -366,6 +488,8 @@ pub struct PlayerInfo {
     pub label: &'static str,
     pub position: &'static str,
     pub offense: bool,
+    /// Which team (0 or 1) he plays for.
+    pub team: usize,
     /// Pounds.
     pub mass: f32,
 }
@@ -429,23 +553,29 @@ mod tests {
     }
 
     #[test]
-    fn scrimmage_keeps_running_plays() {
+    fn the_game_keeps_running_plays() {
         let w = run(5, 30 * 300);
         assert!(
-            w.play_index >= 25,
+            w.play_index() >= 20,
             "only {} plays in 5 minutes",
-            w.play_index
+            w.play_index()
         );
+        assert!(w.game.clock < crate::game::QUARTER || w.game.period > 1);
     }
 
     #[test]
-    fn a_play_replays_alone_from_its_index() {
-        // Play 7 inside a running world matches play 7 rebuilt from scratch.
+    fn a_play_replays_alone_from_its_setup() {
+        // Play 7 inside a running world matches play 7 rebuilt from its setup.
         let mut w = World::new(9);
-        while w.play_index < 7 {
+        while w.play_index() < 7 {
             w.step();
         }
-        let mut alone = scrimmage_play(9, 7, &w.situation, &w.squads);
+        assert_eq!(
+            w.stage_code(),
+            0,
+            "a new play starts with the pre-snap look"
+        );
+        let mut alone = Play::new(w.play.setup.clone(), Pcg32::derive(w.game.seed, 7));
         let mut inside = w.play.clone();
         assert_eq!(alone.run(), inside.run());
     }
@@ -457,41 +587,24 @@ mod tests {
         w.write_snapshot(&mut buf);
         assert_eq!(buf.len(), SNAPSHOT_HEADER + SNAPSHOT_STRIDE * ON_FIELD);
         assert_eq!(buf[4] as usize, ON_FIELD);
+        assert_eq!(buf[10], 1.0);
     }
 
     #[test]
-    fn downs_advance() {
-        let s = Situation::new_drive();
-        let short = PlayResult {
-            kind: crate::events::PlayKind::Run,
-            outcome: Outcome::Tackle,
-            yards: 3.0,
-            spot_x: s.los_x + 3.0,
-            spot_y: s.ball_y,
-            ticks: 100,
-            time_to_throw: None,
-            air_yards: None,
-            yac: None,
-            target: None,
-            carrier: Some(1),
-            throwaway: false,
-            defensive_td: false,
-            fumble: false,
-            pass_rushers: 0,
-            rush_wins: 0,
-            run_blocked: 0,
-            run_sheds: 0,
-            pressure: None,
-            scramble: false,
-            contact_x: None,
-        };
-        let next = s.after(&short);
-        assert_eq!((next.down, next.distance.round() as i32), (2, 7));
-        assert_eq!(next.label(), "2nd & 7 at OWN 28");
-        let long = PlayResult {
-            spot_x: s.los_x + 12.0,
-            ..short
-        };
-        assert_eq!(s.after(&long).down, 1);
+    fn a_coached_world_waits_for_an_answer() {
+        let mut w = World::new(4);
+        w.set_coach(Some(Coach {
+            team: 0,
+            calls: true,
+        }));
+        let mut waited = false;
+        for _ in 0..30 * 120 {
+            w.step();
+            if let Some(d) = w.decision().cloned() {
+                waited = true;
+                w.answer(crate::game::recommended(&d));
+            }
+        }
+        assert!(waited);
     }
 }

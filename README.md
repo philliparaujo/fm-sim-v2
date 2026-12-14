@@ -2,7 +2,7 @@
 
 A browser football management roguelike: build a team from a random base roster and a draft, train it through a 14-game season, and watch (or coach) 11-on-11 games simulated play by play. The successor to [FM Sim](https://github.com/philliparaujo/fm-sim), rebuilt from scratch in Rust compiled to WebAssembly.
 
-**Status:** Phase 0 (tooling and scaffold). The page runs a placeholder throwing drill to exercise the pipeline from sim to renderer. See [plan.md](plan.md) for the design and roadmap.
+**Status:** Phase 5 (game flow and play calling) done. The page plays full simulated games: clock, downs, kicks, overtime and AI play calling, with an optional coach mode. See [plan.md](plan.md) for the design and roadmap.
 
 ## Layout
 
@@ -30,6 +30,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run --release -p harness -- determinism
 cargo run --release -p harness -- bench
 cargo run --release -p harness -- plays 20000   # metrics over random plays
+cargo run --release -p harness -- games 200     # metrics over full games
+cargo run --release -p harness -- game 1        # one game's play-by-play
+cargo run --release -p harness -- ep 2000       # regenerate the expected-points table
 cargo run --release -p harness -- play 1 4      # one play's calls and event log
 cargo run --release -p harness -- trace 1 4     # that play every 0.1 s: ball, target, nearest defenders
 cargo run --release -p harness -- field 1 4 3   # all 22 players' spots, jobs and blocks every 0.3 s

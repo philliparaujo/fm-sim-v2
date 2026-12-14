@@ -1,9 +1,11 @@
 //! What happened on a play: a log of [`Event`]s, and the [`PlayResult`] the
-//! harness, stats and (later) game flow read.
+//! harness, stats and game flow read.
 //!
 //! Player references are on-field indices (offense `0..11`, defense `11..22`).
 
 use serde::Serialize;
+
+use crate::kicking::{KickKind, KickOutcome};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Event {
@@ -153,12 +155,48 @@ pub enum EventKind {
     },
     /// The play ran too long and was blown dead (a safety valve, not football).
     Whistle,
+    /// A kickoff, punt, field goal or extra point leaves the kicker's foot.
+    Kick {
+        kicker: u8,
+        kind: &'static str,
+    },
+    /// A rusher got a hand on the kick.
+    Blocked {
+        by: u8,
+    },
+    /// A returner caught the kick (or signaled for a fair catch first).
+    KickCatch {
+        player: u8,
+        fair: bool,
+    },
+    /// The kick went through his hands.
+    Muff {
+        player: u8,
+    },
+    /// A field goal or extra point through the uprights, or not.
+    FieldGoal {
+        good: bool,
+    },
+    /// The kick died in or went through the end zone.
+    Touchback,
+    /// The coverage downed a punt (`player` is `u8::MAX` when it came to rest on its own).
+    Downed {
+        player: u8,
+    },
+    /// The QB takes a knee.
+    Kneel,
+    /// The QB spikes the ball to stop the clock.
+    Spike,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum PlayKind {
     Pass,
     Run,
+    /// A kickoff, punt, field goal or extra point (see [`PlayResult::kick`]).
+    Kick,
+    Kneel,
+    Spike,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -173,6 +211,11 @@ pub enum Outcome {
     Whistle,
     /// The defense recovered a fumble.
     FumbleLost,
+    /// Whistled dead without a tackle: a kneel, a fair catch, a downed
+    /// punt, a touchback.
+    Downed,
+    /// A field goal or extra point try ended (see [`KickResult`]).
+    Kicked,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -216,6 +259,27 @@ pub struct PlayResult {
     pub contact_x: Option<f32>,
     /// The ball came loose at some point (whoever recovered).
     pub fumble: bool,
+    /// Kick plays only: what the kick did.
+    pub kick: Option<KickResult>,
+}
+
+/// How a kick play went. On kick plays the receiving team is the offense in
+/// [`PlayResult`] terms (it attacks +x; see `kicking`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct KickResult {
+    pub kind: KickKind,
+    pub outcome: KickOutcome,
+    /// Field goals: the kick's length (yards, from the hold to the goal
+    /// posts). Punts: gross yards from the line to where it came down or
+    /// was caught (to the goal line on a touchback). Kickoffs: yards from
+    /// the tee to there.
+    pub distance: f32,
+    /// Seconds the kick was in the air (0 if blocked).
+    pub hang: f32,
+    /// Yards the receiving team ran it back from where it got the ball.
+    pub return_yards: f32,
+    /// Touchbacks and short kickoffs: the receiving team's yard line.
+    pub next_yard: Option<f32>,
 }
 
 impl PlayResult {

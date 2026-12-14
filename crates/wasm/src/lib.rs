@@ -3,6 +3,9 @@
 //! the `sim` and `league` crates.
 
 use sim::World;
+use sim::game::{Answer, Coach, Game, GameConfig};
+use sim::personnel::Squad;
+use sim::rng::Pcg32;
 use sim::units::{ENDZONE_DEPTH, FIELD_WIDTH, GRAVITY, HASH_INSET, TICK_HZ, TOTAL_LENGTH};
 use sim::world::{
     FLAG_CARRIER, FLAG_DOWN, FLAG_ENGAGED, FLAG_READ, FLAG_STUNNED, FLAG_TRACKING, SNAPSHOT_HEADER,
@@ -10,7 +13,7 @@ use sim::world::{
 };
 use wasm_bindgen::prelude::*;
 
-/// A running scrimmage the page can step and read from.
+/// A running game the page can step and read from.
 #[wasm_bindgen]
 pub struct Sim {
     world: World,
@@ -57,11 +60,51 @@ impl Sim {
         to_json(&self.world.play_log())
     }
 
+    /// JSON: the decision the game is waiting on (snapshot stage 3), or `null`.
+    #[wasm_bindgen(js_name = pendingDecision)]
+    pub fn pending_decision(&self) -> String {
+        to_json(&self.world.decision_info())
+    }
+
+    /// Answers the pending decision with JSON like `{"FourthDown":"Go"}`
+    /// (see `sim::game::Answer`). Returns false if it doesn't parse.
+    pub fn answer(&mut self, json: &str) -> bool {
+        match serde_json::from_str::<Answer>(json) {
+            Ok(a) => {
+                self.world.answer(a);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Hands team `team`'s decisions (and, with `calls`, every play call) to
+    /// the page; a team outside 0–1 gives them back to the AI.
+    #[wasm_bindgen(js_name = setCoach)]
+    pub fn set_coach(&mut self, team: i32, calls: bool) {
+        let coach = (0..2).contains(&team).then_some(Coach {
+            team: team as usize,
+            calls,
+        });
+        self.world.set_coach(coach);
+    }
+
     /// Hex hash of the full state, for checking determinism from the page.
     #[wasm_bindgen(js_name = stateHash)]
     pub fn state_hash(&self) -> String {
         format!("{:016x}", self.world.state_hash())
     }
+}
+
+/// JSON: a whole game played headless (Smart calls both ways): the box
+/// score and the play-by-play.
+#[wasm_bindgen(js_name = simulateGame)]
+pub fn simulate_game(seed: u64) -> String {
+    let mut rng = Pcg32::derive(seed, u64::MAX);
+    let squads = [Squad::placeholder(&mut rng), Squad::placeholder(&mut rng)];
+    let mut game = Game::new(seed, squads, GameConfig::smart());
+    let box_score = game.play_out();
+    to_json(&serde_json::json!({ "box": box_score, "log": game.log }))
 }
 
 fn to_json(value: &impl serde::Serialize) -> String {

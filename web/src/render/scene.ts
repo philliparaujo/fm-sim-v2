@@ -30,8 +30,8 @@ import { paintField } from "./fieldTexture";
 
 export type CameraMode = "all22" | "broadcast" | "game";
 
-const OFFENSE_COLOR = "#2f7de1";
-const DEFENSE_COLOR = "#e04a3c";
+/** Team 0 and team 1 (the score bug uses the same pair). */
+export const TEAM_COLORS = ["#2f7de1", "#e04a3c"] as const;
 const ROUTE_COLOR = "#cfe3ff";
 const ZONE_COLOR = "#ff9a8a";
 const RUN_COLOR = "#ffd23f";
@@ -155,7 +155,7 @@ export class FieldScene {
     this.scene.add(this.arc);
 
     for (let i = 0; i < 22; i++) {
-      this.tokens.push(new Token(i < 11));
+      this.tokens.push(new Token(i < 11 ? 0 : 1));
       this.scene.add(this.tokens[i].group);
     }
 
@@ -201,7 +201,7 @@ export class FieldScene {
 
   /** A new play: relabel tokens, move the lines, redraw the play's diagram. */
   setPlay(info: PlayInfo) {
-    info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.mass));
+    info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.mass, p.team));
     this.losLine.position.x = info.los_x;
     this.firstDownLine.position.x = info.first_down_x;
     this.firstDownLine.visible = info.first_down_x < this.meta.field.length - this.meta.field.endzone;
@@ -422,15 +422,9 @@ const bodyGeometry = (() => {
   return g;
 })();
 const ringGeometry = new THREE.RingGeometry(0.5, 0.68, 28);
-const TEAM = {
-  offense: new THREE.MeshLambertMaterial({ color: OFFENSE_COLOR }),
-  defense: new THREE.MeshLambertMaterial({ color: DEFENSE_COLOR }),
-};
+const TEAM = TEAM_COLORS.map((c) => new THREE.MeshLambertMaterial({ color: c }));
 /** A player on the ground: his team color, darker. */
-const TEAM_DOWN = {
-  offense: new THREE.MeshLambertMaterial({ color: new THREE.Color(OFFENSE_COLOR).multiplyScalar(0.5) }),
-  defense: new THREE.MeshLambertMaterial({ color: new THREE.Color(DEFENSE_COLOR).multiplyScalar(0.5) }),
-};
+const TEAM_DOWN = TEAM_COLORS.map((c) => new THREE.MeshLambertMaterial({ color: new THREE.Color(c).multiplyScalar(0.5) }));
 
 /**
  * One player: a puck about his width, a role label, and a ring showing his
@@ -440,7 +434,8 @@ const TEAM_DOWN = {
 class Token {
   readonly group = new THREE.Group();
   readonly height = PUCK_HEIGHT;
-  private readonly team: "offense" | "defense";
+  /** Which team (0 or 1) he plays for this play. */
+  private team: number;
   private readonly yaw = new THREE.Group();
   private readonly body: THREE.Mesh;
   private readonly label: THREE.Sprite;
@@ -451,22 +446,24 @@ class Token {
   /** The fall he's in: which way he's going down (sim radians), forward (+1) or backward (−1). */
   private fall: { yaw: number; sign: number } | null = null;
 
-  constructor(offense: boolean) {
-    this.team = offense ? "offense" : "defense";
+  constructor(team: number) {
+    this.team = team;
     this.ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9 }));
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.visible = false;
-    this.body = new THREE.Mesh(bodyGeometry, offense ? TEAM.offense : TEAM.defense);
+    this.body = new THREE.Mesh(bodyGeometry, TEAM[team]);
     this.yaw.add(this.body);
     this.label = new THREE.Sprite(labelMaterial("?"));
     this.label.scale.set(1.6, 0.8, 1);
     this.label.renderOrder = 10;
     this.group.add(this.ring, this.yaw, this.label);
-    this.setPlayer("?", 220);
+    this.setPlayer("?", 220, team);
   }
 
-  /** Who he is this play: his role label and weight (pounds). */
-  setPlayer(label: string, mass: number) {
+  /** Who he is this play: his role label, weight (pounds) and team. */
+  setPlayer(label: string, mass: number, team: number) {
+    this.team = team;
+    this.body.material = TEAM[team];
     this.label.material = labelMaterial(label);
     // About 18 inches across for a 200 lb player, 22 for a lineman.
     const radius = Math.min(0.32, Math.max(0.24, 0.25 + (mass - 200) * 0.0006));

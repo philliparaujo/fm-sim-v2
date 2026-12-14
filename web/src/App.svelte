@@ -1,13 +1,26 @@
 <script lang="ts">
-  // Sim viewer: runs the WASM scrimmage at a fixed 30 Hz, interpolates between
-  // ticks for smooth rendering, and shows each play's calls, events and result.
+  // Sim viewer: runs a WASM game at a fixed 30 Hz, interpolates between ticks
+  // for smooth rendering, and shows the score, each play's calls, events and
+  // result. Coach mode hands one team's decisions to the watcher.
   import { onMount } from "svelte";
-  import { H, Sim, loadSim, type PlayEvent, type PlayInfo, type PlayLog, type SimMeta } from "./lib/sim";
-  import { FieldScene, type CameraMode } from "./render/scene";
+  import {
+    H,
+    STAGE,
+    Sim,
+    loadSim,
+    type Answer,
+    type Decision,
+    type PlayEvent,
+    type PlayInfo,
+    type PlayLog,
+    type SimMeta,
+  } from "./lib/sim";
+  import { FieldScene, TEAM_COLORS, type CameraMode } from "./render/scene";
 
   // Optional URL overrides for debugging and sharing views:
   // ?cam=game&seed=7&speed=4&overlays=0&callouts=0 (cam: all22, broadcast, game);
-  // &skip=600 starts that many ticks in, &pause=1 starts paused (to look at a moment).
+  // &skip=600 starts that many ticks in, &pause=1 starts paused (to look at a moment);
+  // &coach=0 (or 1) coaches that team, &calls=1 also picks its play calls.
   const params = new URLSearchParams(window.location.search);
   const skip = Math.max(0, Math.floor(Number(params.get("skip")) || 0));
 
@@ -27,6 +40,11 @@
   let info = $state<PlayInfo | null>(null);
   let feed = $state<string[]>([]);
   let summary = $state("");
+  let board = $state({ period: 1, clock: 900, score: [0, 0], possession: 0, stage: 0 });
+  let coach = $state(params.get("coach") === "0" ? 0 : params.get("coach") === "1" ? 1 : -1);
+  let coachCalls = $state(params.get("calls") === "1");
+  let decision = $state<Decision | null>(null);
+  const TEAM_NAMES = ["Blue", "Red"];
 
   let meta: SimMeta | null = null;
   let sim: Sim | null = null;
@@ -42,6 +60,8 @@
     sim?.free();
     scene?.dispose();
     sim = new Sim(BigInt(Math.max(0, Math.floor(seed))));
+    sim.setCoach(coach, coachCalls);
+    decision = null;
     if (skip > 1) sim.step(skip - 1);
     prev = sim.snapshot();
     if (skip > 0) sim.step(1);
@@ -69,6 +89,25 @@
     scene?.setOverlays(overlays);
   }
 
+  function setCoach(team: number, calls: boolean) {
+    coach = team;
+    coachCalls = calls;
+    sim?.setCoach(team, calls);
+  }
+
+  function answer(a: Answer) {
+    if (sim?.answer(JSON.stringify(a))) decision = null;
+  }
+
+  function clockLabel(seconds: number): string {
+    const s = Math.max(0, Math.ceil(seconds));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function periodLabel(p: number): string {
+    return p <= 4 ? `Q${p}` : p === 5 ? "OT" : `${p - 4}OT`;
+  }
+
   function toggleCallouts() {
     callouts = !callouts;
     scene?.setCallouts(callouts);
@@ -77,6 +116,17 @@
   /** Pulls per-play facts from the sim when the play or its event count changes. */
   function syncPlay() {
     if (!sim || !scene) return;
+    board = {
+      period: curr[H.period],
+      clock: curr[H.clock],
+      score: [curr[H.score0], curr[H.score1]],
+      possession: curr[H.possession],
+      stage: curr[H.stage],
+    };
+    if (curr[H.stage] === STAGE.waiting) {
+      decision ??= JSON.parse(sim.pendingDecision()) as Decision | null;
+    }
+    // A new game starts at play 0, never the index the last one ended on.
     const playIndex = curr[H.playIndex];
     if (playIndex !== seenPlay) {
       seenPlay = playIndex;
@@ -175,6 +225,24 @@
           return "Safety";
         case "Incomplete":
           return "Incomplete";
+        case "Kick":
+          return `${who("kicker")}: ${String(e.kind)}`;
+        case "Blocked":
+          return `BLOCKED by ${who("by")}`;
+        case "KickCatch":
+          return e.fair ? `Fair catch by ${who("player")}` : `Fielded by ${who("player")}`;
+        case "Muff":
+          return `MUFFED by ${who("player")}`;
+        case "FieldGoal":
+          return e.good ? "It's good" : "No good";
+        case "Touchback":
+          return "Touchback";
+        case "Downed":
+          return Number(e.player) === 255 ? "Comes to rest" : `Downed by ${who("player")}`;
+        case "Kneel":
+          return "Kneel";
+        case "Spike":
+          return "Spiked to stop the clock";
         default:
           return null;
       }
@@ -241,7 +309,7 @@
   <header>
     <div class="brand">
       <span class="name">FM SIM</span>
-      <span class="sub">v2 · scrimmage viewer (phase 4)</span>
+      <span class="sub">v2 · game viewer (phase 5)</span>
     </div>
     <div class="controls">
       <div class="group" role="group" aria-label="Camera">
@@ -261,6 +329,15 @@
           </button>
         {/each}
       </div>
+      <div class="group" role="group" aria-label="Coach">
+        <button class:active={coach < 0} onclick={() => setCoach(-1, coachCalls)}>AI</button>
+        {#each TEAM_NAMES as name, t (t)}
+          <button class:active={coach === t} onclick={() => setCoach(t, coachCalls)}>Coach {name}</button>
+        {/each}
+        <button class:active={coachCalls} disabled={coach < 0} onclick={() => setCoach(coach, !coachCalls)}>
+          Call plays
+        </button>
+      </div>
       <button class:active={overlays} onclick={toggleOverlays}>Overlays</button>
       <button class:active={callouts} onclick={toggleCallouts}>Callouts</button>
       <label class="seed">
@@ -277,15 +354,69 @@
     <canvas bind:this={canvas}></canvas>
     {#if info}
       <aside class="hud">
-        <div class="situation">Play {info.index + 1} · {info.situation}</div>
-        <div class="call"><span class="off">OFF</span> {info.formation} ({info.personnel}) · {info.play}</div>
-        <div class="call"><span class="def">DEF</span> {info.package} · {info.coverage}</div>
+        <div class="bug">
+          {#each TEAM_NAMES as name, t (t)}
+            <span class="team" style:border-color={TEAM_COLORS[t]}>
+              {name}
+              <b>{board.score[t]}</b>{#if board.possession === t && board.stage !== STAGE.final}<i>●</i>{/if}
+            </span>
+          {/each}
+          <span class="clock">
+            {board.stage === STAGE.final ? "Final" : `${periodLabel(board.period)} ${clockLabel(board.clock)}`}
+          </span>
+        </div>
+        <div class="situation">{info.situation}</div>
+        {#if info.kick}
+          <div class="call">
+            <span class="off" style:color={TEAM_COLORS[info.possession]}>{TEAM_NAMES[info.possession].toUpperCase().slice(0, 3)}</span>
+            {info.play} · timeouts {info.timeouts[0]}–{info.timeouts[1]}
+          </div>
+        {:else}
+          <div class="call">
+            <span class="off" style:color={TEAM_COLORS[info.offense_slots]}>OFF</span>
+            {info.formation} ({info.personnel}) · {info.play}
+          </div>
+          <div class="call">
+            <span class="def" style:color={TEAM_COLORS[1 - info.offense_slots]}>DEF</span>
+            {info.package} · {info.coverage}
+          </div>
+        {/if}
         {#if feed.length}
           <ol class="feed">
             {#each feed as line, k (k)}<li>{line}</li>{/each}
           </ol>
         {/if}
         {#if summary}<div class="summary">{summary}</div>{/if}
+      </aside>
+    {/if}
+    {#if decision}
+      <aside class="decision">
+        <div class="situation">{TEAM_NAMES[decision.team]}: {decision.situation} · {decision.clock}</div>
+        {#if decision.type === "Timeout"}
+          <div>Call a timeout?{decision.recommended ? " (recommended)" : ""}</div>
+          <button onclick={() => answer({ Timeout: true })}>Timeout</button>
+          <button onclick={() => answer({ Timeout: false })}>Let it run</button>
+        {:else if decision.type === "FourthDown"}
+          {@const d = decision}
+          <div>4th down. Expected points: go {d.values.go.toFixed(2)}, punt {d.values.punt.toFixed(2)}{d.values.field_goal === null ? "" : `, field goal ${d.values.field_goal.toFixed(2)} (${Math.round(d.fg_chance * 100)}%)`}</div>
+          {#each ["Go", "Punt", "FieldGoal"] as const as c (c)}
+            <button class:active={d.recommended === c} disabled={c === "FieldGoal" && d.values.field_goal === null} onclick={() => answer({ FourthDown: c })}>
+              {c === "FieldGoal" ? "Field goal" : c}
+            </button>
+          {/each}
+        {:else if decision.type === "Try"}
+          {@const d = decision}
+          {#each ["Kick", "TwoPoint"] as const as c (c)}
+            <button class:active={d.recommended === c} onclick={() => answer({ Try: c })}>
+              {c === "Kick" ? "Kick the extra point" : "Go for two"}
+            </button>
+          {/each}
+        {:else}
+          <div>{decision.type === "OffenseCall" ? "Offense" : "Defense"}: pick a call</div>
+          {#each decision.options as option, k (k)}
+            <button class:active={k === 0} onclick={() => answer({ Call: k })}>{option}</button>
+          {/each}
+        {/if}
       </aside>
     {/if}
     {#if status}<p class="status">{status}</p>{/if}
@@ -390,6 +521,49 @@
     line-height: 1.35;
     pointer-events: none;
   }
+  .bug {
+    display: flex;
+    gap: 0.6rem;
+    align-items: baseline;
+    margin-bottom: 0.3rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .bug .team {
+    padding-left: 0.35rem;
+    border-left: 4px solid;
+  }
+  .bug b {
+    margin-left: 0.3rem;
+    font-size: 1.05rem;
+  }
+  .bug i {
+    margin-left: 0.2rem;
+    font-style: normal;
+    font-size: 0.6rem;
+    color: #e8c547;
+  }
+  .bug .clock {
+    margin-left: auto;
+    color: #cfd8d1;
+  }
+  .decision {
+    position: absolute;
+    right: 0.6rem;
+    bottom: 0.6rem;
+    max-width: min(30rem, calc(100% - 1.2rem));
+    padding: 0.55rem 0.7rem;
+    background: rgba(10, 14, 11, 0.92);
+    border-left: 3px solid #e8c547;
+    font-size: 0.8rem;
+    line-height: 1.5;
+  }
+  .decision button {
+    margin: 0.3rem 0.3rem 0 0;
+  }
+  button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
   .situation {
     font-weight: 800;
     font-size: 0.95rem;
@@ -405,12 +579,6 @@
     width: 2.2rem;
     font-weight: 700;
     font-size: 0.7rem;
-  }
-  .off {
-    color: #6aa8ff;
-  }
-  .def {
-    color: #ff8576;
   }
   .feed {
     margin: 0.35rem 0 0;

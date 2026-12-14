@@ -34,6 +34,7 @@ jobs:
       - run: cargo run --release -p harness -- determinism
       # Reported, not enforced: target bands are checked in Phase 8.
       - run: cargo run --release -p harness -- plays 5000
+      - run: cargo run --release -p harness -- games 100
 
   web:
     name: Web (WASM build, type check, cross-platform determinism)
@@ -66,6 +67,8 @@ jobs:
           echo "native $native"
           echo "wasm   $wasm"
           test "$native" = "$wasm"
+      - name: WASM game speed (reported; target ~50 ms per game)
+        run: node web/scripts/game-speed.mjs 20
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

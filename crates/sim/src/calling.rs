@@ -1,0 +1,675 @@
+//! Play calling (plan §5.7): Smart, Tendency and Uniform modes, and the three
+//! suggestions coach mode offers.
+//!
+//! - **Uniform**: random among legal calls ([`OffenseCall::uniform`],
+//!   [`DefenseCall::uniform`]).
+//! - **Tendency**: the team's sliders ([`Tendencies`]) and nothing else.
+//! - **Smart**: the sliders, bent by the situation (down, distance, field
+//!   zone, score, time) and by what has worked in this game ([`Memory`]).
+//!
+//! Calls are drawn by weighted chance. An offensive call is a play type
+//! (pass share), then a formation for it, then a concept; a defensive call
+//! is a package for the offense's personnel, then a coverage. Smart's
+//! weights also rank coach mode's suggestions ([`offense_options`],
+//! [`defense_options`]).
+//!
+//! Smart's knobs:
+//! - Pass share by situation (`pass_share`): long yardage throws, short
+//!   yardage and the goal line run, trailing late throws, leading late runs.
+//! - Concept depth (`PassConcept::depth`) against what's needed: on 3rd and
+//!   4th down a concept that throws short of the sticks is down-weighted
+//!   (`SHORT_OF_STICKS`); in the red zone so are concepts deeper than the
+//!   field left (`NO_ROOM`). `deep` tilts toward deep concepts everywhere.
+//! - Memory: each concept's success rate against each coverage family it
+//!   has met (shrunk toward `PRIOR` by `PRIOR_WEIGHT` plays), weighted by
+//!   how often the opponent has shown each family; each run gap's success;
+//!   the opponent's pass rate; and, on defense, the success each own
+//!   coverage family has allowed. A rate above or below `PRIOR` multiplies
+//!   a call's weight by exp(`MEMORY_PULL` × difference).
+//! - Counters: quick concepts against a defense that brings pressure
+//!   (`BLITZ_ANSWER`); more runs against two-deep shells (`TWO_HIGH_RUN`);
+//!   on defense, two-deep shells against a passing team and eight in the
+//!   box against a running one (`TENDENCY_ANSWER`).
+
+use serde::Serialize;
+
+use crate::formation::FORMATIONS;
+use crate::math::exp;
+use crate::personnel::{DefPackage, OffPersonnel};
+use crate::playbook::{
+    Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS, RunScheme,
+};
+use crate::rng::Pcg32;
+
+const PRIOR: f32 = 0.45;
+const PRIOR_WEIGHT: f32 = 4.0;
+const MEMORY_PULL: f32 = 3.0;
+const SHORT_OF_STICKS: f32 = 0.3;
+const NO_ROOM: f32 = 0.3;
+const BLITZ_ANSWER: f32 = 1.5;
+const TWO_HIGH_RUN: f32 = 0.06;
+const TENDENCY_ANSWER: f32 = 1.3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum CallMode {
+    Smart,
+    Tendency,
+    Uniform,
+}
+
+/// A team's play-calling sliders, each 0–1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Tendencies {
+    /// Share of pass calls on an ordinary down.
+    pub pass: f32,
+    /// Liking for deep concepts.
+    pub deep: f32,
+    /// Share of runs aimed outside the tackles (C and D gaps).
+    pub outside: f32,
+    /// Share of heavy personnel (two backs or two tight ends).
+    pub heavy: f32,
+    /// How often the defense brings pressure (Cover 0, Cover 1).
+    pub blitz: f32,
+    /// Man coverage rather than zone.
+    pub man: f32,
+    /// Two deep safeties rather than one.
+    pub two_high: f32,
+}
+
+impl Default for Tendencies {
+    fn default() -> Self {
+        Self {
+            pass: 0.56,
+            deep: 0.5,
+            outside: 0.45,
+            heavy: 0.35,
+            blitz: 0.35,
+            man: 0.4,
+            two_high: 0.5,
+        }
+    }
+}
+
+/// What the caller knows about the snap coming up, from the offense's side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CallSituation {
+    pub down: u8,
+    pub distance: f32,
+    /// Yards from the offense's own goal line.
+    pub yard: f32,
+    /// Offense's score minus the defense's.
+    pub lead: i32,
+    pub period: u8,
+    /// Seconds left in the period.
+    pub clock: f32,
+    /// The offense is in its two-minute drill.
+    pub hurry: bool,
+}
+
+/// Coverage families for memory: man, one deep safety in zone, two deep.
+fn family(c: Coverage) -> usize {
+    match c {
+        Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man => 0,
+        Coverage::Cover3 => 1,
+        Coverage::Cover2 | Coverage::Cover4 | Coverage::Cover6 => 2,
+    }
+}
+
+fn two_high(c: Coverage) -> bool {
+    matches!(
+        c,
+        Coverage::Cover2 | Coverage::Cover2Man | Coverage::Cover4 | Coverage::Cover6
+    )
+}
+
+fn pressure(c: Coverage) -> bool {
+    matches!(c, Coverage::Cover0 | Coverage::Cover1)
+}
+
+/// (plays, successes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Stat(f32, f32);
+
+impl Stat {
+    fn add(&mut self, success: bool) {
+        self.0 += 1.0;
+        self.1 += f32::from(u8::from(success));
+    }
+
+    /// Success rate, shrunk toward `PRIOR`.
+    fn rate(self) -> f32 {
+        (self.1 + PRIOR * PRIOR_WEIGHT) / (self.0 + PRIOR_WEIGHT)
+    }
+}
+
+/// What a team has learned in this game.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Memory {
+    /// As the offense: by pass concept, against each coverage family.
+    pass: Vec<[Stat; 3]>,
+    /// As the offense: by run gap (A–D).
+    run: [Stat; 4],
+    /// Coverage families, two-deep shells and pressure calls the opponent
+    /// has shown, out of `seen`.
+    families: [f32; 3],
+    two_high: f32,
+    pressure: f32,
+    seen: f32,
+    /// As the defense: the opponent's snaps and passes.
+    opp_snaps: f32,
+    opp_passes: f32,
+    /// As the defense: success allowed by each own coverage family.
+    allowed: [Stat; 3],
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self {
+            pass: vec![[Stat::default(); 3]; PASS_CONCEPTS.len()],
+            run: [Stat::default(); 4],
+            families: [0.0; 3],
+            two_high: 0.0,
+            pressure: 0.0,
+            seen: 0.0,
+            opp_snaps: 0.0,
+            opp_passes: 0.0,
+            allowed: [Stat::default(); 3],
+        }
+    }
+}
+
+impl Memory {
+    /// After a snap on offense.
+    pub fn offense(&mut self, call: &OffenseCall, defense: &DefenseCall, success: bool) {
+        let f = family(defense.coverage);
+        match call.play {
+            OffensePlay::Pass { concept } => self.pass[concept][f].add(success),
+            OffensePlay::Run { concept, .. } => {
+                self.run[RUN_CONCEPTS[concept].gap.depth()].add(success);
+            }
+            OffensePlay::Kneel | OffensePlay::Spike => return,
+        }
+        self.families[f] += 1.0;
+        self.two_high += f32::from(u8::from(two_high(defense.coverage)));
+        self.pressure += f32::from(u8::from(pressure(defense.coverage)));
+        self.seen += 1.0;
+    }
+
+    /// After a snap on defense.
+    pub fn defense(&mut self, call: &DefenseCall, offense: &OffenseCall, success: bool) {
+        if !matches!(
+            offense.play,
+            OffensePlay::Pass { .. } | OffensePlay::Run { .. }
+        ) {
+            return;
+        }
+        self.opp_snaps += 1.0;
+        self.opp_passes += f32::from(u8::from(offense.is_pass()));
+        self.allowed[family(call.coverage)].add(success);
+    }
+
+    /// Shares of the opponent's coverage families (a flat prior early on).
+    fn family_mix(&self) -> [f32; 3] {
+        let k = 3.0;
+        let mut out = [0.0; 3];
+        for (o, n) in out.iter_mut().zip(self.families) {
+            *o = (n + k / 3.0) / (self.seen + k);
+        }
+        out
+    }
+
+    fn share(&self, n: f32) -> f32 {
+        (n + 0.5 * PRIOR_WEIGHT) / (self.seen + PRIOR_WEIGHT * 2.0)
+    }
+}
+
+/// Whether a play "succeeded" by the usual standard: 40% of the distance
+/// on 1st down, 60% on 2nd, all of it on 3rd and 4th.
+pub fn success(down: u8, distance: f32, gained: f32, touchdown: bool) -> bool {
+    let need = match down {
+        1 => 0.4,
+        2 => 0.6,
+        _ => 1.0,
+    };
+    touchdown || gained >= need * distance
+}
+
+/// The offense's call.
+pub fn offense_call(
+    mode: CallMode,
+    tend: &Tendencies,
+    memory: &Memory,
+    sit: &CallSituation,
+    rng: &mut Pcg32,
+) -> OffenseCall {
+    if mode == CallMode::Uniform {
+        return OffenseCall::uniform(rng);
+    }
+    let smart = mode == CallMode::Smart;
+    let w = OffenseWeights::new(tend, smart.then_some(memory), smart.then_some(sit));
+    let pass = rng.chance(w.pass);
+    let formation = pick(&w.formations[usize::from(pass)], rng);
+    let play = if pass {
+        OffensePlay::Pass {
+            concept: pick(&w.concepts, rng),
+        }
+    } else {
+        OffensePlay::Run {
+            concept: pick(&w.runs, rng),
+            right: rng.chance(0.5),
+        }
+    };
+    OffenseCall { formation, play }
+}
+
+/// Coach mode: the three calls Smart likes best, best first.
+pub fn offense_options(
+    tend: &Tendencies,
+    memory: &Memory,
+    sit: &CallSituation,
+) -> [OffenseCall; 3] {
+    let w = OffenseWeights::new(tend, Some(memory), Some(sit));
+    let mut all: Vec<(f32, OffenseCall)> = Vec::new();
+    let best_formation = |pass: bool| argmax(&w.formations[usize::from(pass)]);
+    let (np, nr) = (
+        w.concepts.iter().sum::<f32>().max(1e-6),
+        w.runs.iter().sum::<f32>().max(1e-6),
+    );
+    for (concept, cw) in w.concepts.iter().enumerate() {
+        all.push((
+            w.pass * cw / np,
+            OffenseCall {
+                formation: best_formation(true),
+                play: OffensePlay::Pass { concept },
+            },
+        ));
+    }
+    for (concept, rw) in w.runs.iter().enumerate() {
+        all.push((
+            (1.0 - w.pass) * rw / nr,
+            OffenseCall {
+                formation: best_formation(false),
+                play: OffensePlay::Run {
+                    concept,
+                    right: concept % 2 == 0,
+                },
+            },
+        ));
+    }
+    top3(all)
+}
+
+/// The defense's call against `personnel`.
+pub fn defense_call(
+    mode: CallMode,
+    tend: &Tendencies,
+    memory: &Memory,
+    sit: &CallSituation,
+    personnel: OffPersonnel,
+    rng: &mut Pcg32,
+) -> DefenseCall {
+    if mode == CallMode::Uniform {
+        return DefenseCall::uniform(personnel, rng);
+    }
+    let smart = mode == CallMode::Smart;
+    let (packages, coverages) = defense_weights(
+        tend,
+        smart.then_some(memory),
+        smart.then_some(sit),
+        personnel,
+    );
+    DefenseCall {
+        package: DefPackage::ALL[pick(&packages, rng)],
+        coverage: Coverage::ALL[pick(&coverages, rng)],
+    }
+}
+
+/// Coach mode on defense: the three calls Smart likes best.
+pub fn defense_options(
+    tend: &Tendencies,
+    memory: &Memory,
+    sit: &CallSituation,
+    personnel: OffPersonnel,
+) -> [DefenseCall; 3] {
+    let (packages, coverages) = defense_weights(tend, Some(memory), Some(sit), personnel);
+    let package = DefPackage::ALL[argmax(&packages)];
+    let all = Coverage::ALL
+        .iter()
+        .zip(&coverages)
+        .map(|(&coverage, &w)| (w, DefenseCall { package, coverage }))
+        .collect();
+    top3(all)
+}
+
+fn top3<T: Copy>(mut all: Vec<(f32, T)>) -> [T; 3] {
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    [all[0].1, all[1].1, all[2].1]
+}
+
+fn argmax(w: &[f32]) -> usize {
+    w.iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(i, _)| i)
+}
+
+/// An index drawn with chance proportional to its weight.
+fn pick(w: &[f32], rng: &mut Pcg32) -> usize {
+    let total: f32 = w.iter().sum();
+    let mut roll = rng.next_f32() * total;
+    for (i, &x) in w.iter().enumerate() {
+        if roll < x {
+            return i;
+        }
+        roll -= x;
+    }
+    w.len() - 1
+}
+
+struct OffenseWeights {
+    pass: f32,
+    /// By [play type: run, pass], over `FORMATIONS`.
+    formations: [Vec<f32>; 2],
+    concepts: Vec<f32>,
+    runs: Vec<f32>,
+}
+
+impl OffenseWeights {
+    fn new(tend: &Tendencies, memory: Option<&Memory>, sit: Option<&CallSituation>) -> Self {
+        let mut pass = tend.pass;
+        let mut heavy = tend.heavy;
+        if let Some(s) = sit {
+            pass = pass_share(pass, s);
+            let short = s.distance <= 2.0;
+            if short || s.yard >= 97.0 {
+                heavy += 0.35;
+            } else if (s.down >= 3 && s.distance >= 7.0) || s.hurry {
+                heavy -= 0.25;
+            }
+        }
+        if let Some(m) = memory
+            && m.seen >= 4.0
+            && m.share(m.two_high) > 0.55
+        {
+            pass -= TWO_HIGH_RUN;
+        }
+        let pass = pass.clamp(0.05, 0.97);
+        let heavy = heavy.clamp(0.02, 0.98);
+        let formations = [false, true].map(|for_pass| {
+            let heavy_n = FORMATIONS.iter().filter(|f| is_heavy(f.personnel)).count() as f32;
+            let light_n = FORMATIONS.len() as f32 - heavy_n;
+            FORMATIONS
+                .iter()
+                .map(|f| {
+                    let base = if is_heavy(f.personnel) {
+                        heavy / heavy_n
+                    } else {
+                        (1.0 - heavy) / light_n
+                    };
+                    // Throw from the gun, run from under center, mostly.
+                    let fit = if f.under_center != for_pass { 1.6 } else { 1.0 };
+                    base * fit
+                })
+                .collect()
+        });
+        let mix = memory.map(Memory::family_mix);
+        let blitzing = memory.is_some_and(|m| m.seen >= 4.0 && m.share(m.pressure) > 0.4);
+        let concepts = PASS_CONCEPTS
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let depth = c.depth();
+                let mut w = exp((tend.deep - 0.5) * (depth - 9.0) / 4.0);
+                if let Some(s) = sit {
+                    if s.down >= 3 && depth < s.distance {
+                        w *= SHORT_OF_STICKS;
+                    }
+                    if depth > 100.0 - s.yard + 8.0 {
+                        w *= NO_ROOM;
+                    }
+                }
+                if let (Some(m), Some(mix)) = (memory, mix) {
+                    let rate: f32 = (0..3).map(|f| mix[f] * m.pass[i][f].rate()).sum();
+                    w *= exp(MEMORY_PULL * (rate - PRIOR));
+                }
+                if blitzing && depth <= 6.0 {
+                    w *= BLITZ_ANSWER;
+                }
+                w
+            })
+            .collect();
+        let inside_n = RUN_CONCEPTS.iter().filter(|c| c.gap.depth() <= 1).count() as f32;
+        let outside_n = RUN_CONCEPTS.len() as f32 - inside_n;
+        let runs = RUN_CONCEPTS
+            .iter()
+            .map(|c| {
+                let inside = c.gap.depth() <= 1;
+                let mut w = if inside {
+                    (1.0 - tend.outside) / inside_n
+                } else {
+                    tend.outside / outside_n
+                };
+                if let Some(s) = sit {
+                    if s.distance <= 2.0 {
+                        w *= if inside { 1.5 } else { 0.7 };
+                        if c.scheme == RunScheme::Draw {
+                            w *= 0.3;
+                        }
+                    } else if s.distance >= 8.0 && c.scheme == RunScheme::Draw {
+                        w *= 2.0;
+                    }
+                }
+                if let Some(m) = memory {
+                    w *= exp(MEMORY_PULL * (m.run[c.gap.depth()].rate() - PRIOR));
+                }
+                w
+            })
+            .collect();
+        Self {
+            pass,
+            formations,
+            concepts,
+            runs,
+        }
+    }
+}
+
+fn is_heavy(p: OffPersonnel) -> bool {
+    matches!(p, OffPersonnel::P12 | OffPersonnel::P21 | OffPersonnel::P22)
+}
+
+/// Smart's pass share for the situation, from the team's base share.
+fn pass_share(base: f32, s: &CallSituation) -> f32 {
+    let mut p = match (s.down, s.distance) {
+        (1, _) => base,
+        (2, d) if d >= 8.0 => base + 0.1,
+        (2, d) if d <= 3.0 => base - 0.15,
+        (2, _) => base,
+        (_, d) if d >= 7.0 => 0.88,
+        (_, d) if d >= 4.0 => 0.72,
+        (_, d) if d >= 3.0 => 0.55,
+        _ => 0.35,
+    };
+    if s.yard >= 97.0 {
+        p -= 0.2;
+    }
+    let late = s.period >= 4 && s.clock <= 300.0;
+    if s.hurry || (late && s.lead < 0) {
+        p += 0.25;
+    } else if s.period >= 3 && s.lead <= -9 {
+        p += 0.15;
+    } else if s.period >= 4 && s.lead >= 8 {
+        p -= 0.2;
+    }
+    p
+}
+
+fn defense_weights(
+    tend: &Tendencies,
+    memory: Option<&Memory>,
+    sit: Option<&CallSituation>,
+    personnel: OffPersonnel,
+) -> ([f32; 3], [f32; 7]) {
+    // The package follows the offense's personnel (as Uniform's does).
+    let mut packages = match personnel {
+        OffPersonnel::P10 => [0.0, 0.3, 0.7],
+        OffPersonnel::P11 => [0.15, 0.75, 0.1],
+        OffPersonnel::P12 => [0.55, 0.45, 0.0],
+        OffPersonnel::P21 | OffPersonnel::P22 => [0.85, 0.15, 0.0],
+    };
+    let (b, m, t) = (tend.blitz, tend.man, tend.two_high);
+    // Cover 0, 1, 2, 2 Man, 3, 4, 6.
+    let mut coverages = [
+        b * m * (1.0 - t),
+        (0.5 + b) * m * (1.0 - t),
+        (1.0 - m) * t,
+        m * t,
+        1.5 * (1.0 - m) * (1.0 - t),
+        (1.0 - m) * t,
+        0.7 * (1.0 - m) * t,
+    ];
+    if let Some(s) = sit {
+        let long = s.down >= 3 && s.distance >= 8.0;
+        let short = s.down >= 3 && s.distance <= 2.0;
+        if long {
+            packages[2] += 0.3;
+        } else if short || s.yard >= 97.0 {
+            packages[0] += 0.4;
+        }
+        for (i, c) in Coverage::ALL.iter().enumerate() {
+            let w = &mut coverages[i];
+            if long || s.hurry {
+                if two_high(*c) && !c.is_man() {
+                    *w *= 1.6;
+                }
+                if *c == Coverage::Cover0 {
+                    *w *= 0.5;
+                }
+            }
+            if short || s.yard >= 95.0 {
+                if c.is_man() {
+                    *w *= 1.5;
+                }
+                if *c == Coverage::Cover0 {
+                    *w *= 1.5;
+                }
+            }
+            // Protecting a late lead: keep everything in front.
+            if s.period >= 4 && s.clock <= 120.0 && s.lead < 0 {
+                if two_high(*c) && !c.is_man() {
+                    *w *= 2.0;
+                }
+                if *c == Coverage::Cover0 {
+                    *w *= 0.2;
+                }
+            }
+        }
+    }
+    if let Some(m) = memory {
+        if m.opp_snaps >= 6.0 {
+            let pass = (m.opp_passes + 0.55 * PRIOR_WEIGHT) / (m.opp_snaps + PRIOR_WEIGHT);
+            for (i, c) in Coverage::ALL.iter().enumerate() {
+                // Two high against a passing team, one high against a running one.
+                if (pass > 0.6 && two_high(*c)) || (pass < 0.45 && !two_high(*c)) {
+                    coverages[i] *= TENDENCY_ANSWER;
+                }
+            }
+        }
+        for (i, c) in Coverage::ALL.iter().enumerate() {
+            coverages[i] *= exp(-MEMORY_PULL * (m.allowed[family(*c)].rate() - PRIOR));
+        }
+    }
+    for w in coverages.iter_mut().chain(packages.iter_mut()) {
+        *w = w.max(0.0);
+    }
+    for w in &mut coverages {
+        *w += 0.02;
+    }
+    (packages, coverages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sit(down: u8, distance: f32, yard: f32) -> CallSituation {
+        CallSituation {
+            down,
+            distance,
+            yard,
+            lead: 0,
+            period: 1,
+            clock: 600.0,
+            hurry: false,
+        }
+    }
+
+    fn pass_rate(s: &CallSituation) -> f32 {
+        let mut rng = Pcg32::new(3, 3);
+        let m = Memory::default();
+        let t = Tendencies::default();
+        let n = 2000;
+        (0..n)
+            .filter(|_| offense_call(CallMode::Smart, &t, &m, s, &mut rng).is_pass())
+            .count() as f32
+            / n as f32
+    }
+
+    #[test]
+    fn smart_throws_on_third_and_long_and_runs_on_short() {
+        assert!(pass_rate(&sit(3, 12.0, 40.0)) > 0.8);
+        assert!(pass_rate(&sit(3, 1.0, 40.0)) < 0.45);
+        let first = pass_rate(&sit(1, 10.0, 40.0));
+        assert!((0.45..0.65).contains(&first), "{first}");
+    }
+
+    #[test]
+    fn third_and_long_concepts_reach_the_sticks() {
+        let w = OffenseWeights::new(&Tendencies::default(), None, Some(&sit(3, 12.0, 40.0)));
+        let total: f32 = w.concepts.iter().sum();
+        let deep: f32 = PASS_CONCEPTS
+            .iter()
+            .zip(&w.concepts)
+            .filter(|(c, _)| c.depth() >= 12.0)
+            .map(|(_, w)| w)
+            .sum();
+        // Most of them (the rest are shorter shots with room after the catch).
+        assert!(deep / total > 0.5, "{}", deep / total);
+    }
+
+    #[test]
+    fn memory_favors_what_works() {
+        let mut m = Memory::default();
+        let call = OffenseCall {
+            formation: 0,
+            play: OffensePlay::Pass { concept: 3 },
+        };
+        let d = DefenseCall {
+            package: DefPackage::Nickel,
+            coverage: Coverage::Cover3,
+        };
+        let before = OffenseWeights::new(&Tendencies::default(), Some(&m), None).concepts[3];
+        for _ in 0..8 {
+            m.offense(&call, &d, true);
+        }
+        let after = OffenseWeights::new(&Tendencies::default(), Some(&m), None).concepts[3];
+        assert!(after > before * 1.5, "{before} -> {after}");
+    }
+
+    #[test]
+    fn coach_options_are_three_different_calls() {
+        let o = offense_options(
+            &Tendencies::default(),
+            &Memory::default(),
+            &sit(2, 6.0, 50.0),
+        );
+        assert!(o[0] != o[1] && o[1] != o[2] && o[0] != o[2]);
+        let d = defense_options(
+            &Tendencies::default(),
+            &Memory::default(),
+            &sit(2, 6.0, 50.0),
+            OffPersonnel::P11,
+        );
+        assert!(d[0] != d[1] && d[1] != d[2]);
+    }
+}

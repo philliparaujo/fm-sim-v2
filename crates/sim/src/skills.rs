@@ -42,6 +42,11 @@
 //! - `hit`: delivering a big hit (HIT POWER): knocks runners back and the
 //!   ball loose, but whiffs more.
 //! - `ball_security`: holding on through contact (CARRYING).
+//!
+//! Kicking (`kicking`), for kickers and punters:
+//! - `kick_power`: fastest launch speed of a kick, yards/s (KICKPOWER). With
+//!   no air drag, 27 yd/s carries a field goal over the bar from about 64.
+//! - `kick_accuracy`: spread of a kick's direction, radians (KICKACCURACY).
 
 use serde::Serialize;
 
@@ -77,6 +82,8 @@ pub struct Skills {
     pub tackle: f32,
     pub hit: f32,
     pub ball_security: f32,
+    pub kick_power: f32,
+    pub kick_accuracy: f32,
 }
 
 impl Skills {
@@ -85,6 +92,7 @@ impl Skills {
         // (hands, reach, height, leap, reaction, mirror, route)
         let (hands, reach, height, leap, reaction, mirror, route) = match position {
             Qb => (0.75, 0.85, 2.62, 3.2, 0.35, 0.45, 0.3),
+            K | P => (0.7, 0.85, 2.6, 3.2, 0.35, 0.5, 0.0),
             Rb => (0.955, 0.85, 2.52, 3.6, 0.3, 0.45, 0.45),
             Wr => (0.975, 0.95, 2.66, 3.9, 0.25, 0.4, 0.6),
             Te => (0.965, 0.95, 2.78, 3.4, 0.3, 0.45, 0.45),
@@ -102,6 +110,7 @@ impl Skills {
         let (power, finesse, pass_block, run_block, shed, vision, diagnose, scramble) =
             match position {
                 Qb => (0.1, 0.1, 0.1, 0.1, 0.2, 0.5, 0.5, 0.25),
+                K | P => (0.1, 0.1, 0.1, 0.1, 0.1, 0.4, 0.5, 0.0),
                 Rb => (0.2, 0.2, 0.4, 0.35, 0.3, 0.55, 0.5, 0.0),
                 Wr => (0.1, 0.2, 0.15, 0.3, 0.3, 0.45, 0.5, 0.0),
                 Te => (0.25, 0.2, 0.45, 0.5, 0.35, 0.4, 0.5, 0.0),
@@ -113,7 +122,7 @@ impl Skills {
             };
         // (juke, spin, stiff_arm, truck, hurdle, flair)
         let (juke, spin, stiff_arm, truck, hurdle, flair) = match position {
-            Qb => (0.3, 0.25, 0.2, 0.15, 0.1, 0.25),
+            Qb | K | P => (0.3, 0.25, 0.2, 0.15, 0.1, 0.25),
             Rb => (0.5, 0.45, 0.45, 0.45, 0.3, 0.55),
             Wr => (0.5, 0.4, 0.3, 0.2, 0.25, 0.45),
             Te => (0.25, 0.2, 0.45, 0.5, 0.15, 0.3),
@@ -123,7 +132,7 @@ impl Skills {
         };
         // (tackle, hit, ball_security)
         let (tackle, hit, ball_security) = match position {
-            Qb => (0.2, 0.1, 0.5),
+            Qb | K | P => (0.2, 0.1, 0.5),
             Rb => (0.3, 0.3, 0.6),
             Wr => (0.25, 0.2, 0.5),
             Te => (0.35, 0.35, 0.55),
@@ -132,6 +141,12 @@ impl Skills {
             Lb => (0.6, 0.55, 0.4),
             Cb => (0.45, 0.4, 0.45),
             S => (0.55, 0.55, 0.45),
+        };
+        // (kick power yd/s, kick accuracy rad)
+        let (kick_power, kick_accuracy) = match position {
+            K => (27.0, 0.040),
+            P => (29.5, 0.060),
+            _ => (18.0, 0.12),
         };
         let mut n = |sd: f32| rng.normal() * sd;
         let q = |x: f32, noise: f32| (x + noise).clamp(0.0, 1.0);
@@ -162,6 +177,8 @@ impl Skills {
             tackle: q(tackle, n(0.1)),
             hit: q(hit, n(0.1)),
             ball_security: q(ball_security, n(0.1)),
+            kick_power: kick_power + n(0.8),
+            kick_accuracy: (kick_accuracy + n(0.006)).max(0.015),
         }
     }
 

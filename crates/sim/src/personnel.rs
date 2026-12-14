@@ -6,6 +6,9 @@
 //!   21, 22; defense 4-3, 4-2-5, 4-1-6).
 //! - [`Squad`]: a placeholder roster with random physical profiles, until the
 //!   league layer (Phase 6) supplies real players and ratings.
+//! - Special-teams roles (`K`, `P`, `Ls`, `Ret`, `Gunner`, `St`): kick units
+//!   are filled from the back of the depth chart ([`Squad::reserves`]), so
+//!   backups cover kicks until Phase 6 adds a special-teams depth chart.
 
 use serde::Serialize;
 
@@ -56,6 +59,18 @@ pub enum Role {
     Db,
     Fs,
     Ss,
+    /// Placekicker.
+    K,
+    /// Punter (and holder on kicks).
+    P,
+    /// Long snapper.
+    Ls,
+    /// Kick or punt returner, drawn from this position.
+    Ret(Position),
+    /// Punt-coverage gunner, split wide, drawn from this position.
+    Gunner(Position),
+    /// Any other special-teams player, drawn from this position.
+    St(Position),
 }
 
 impl Role {
@@ -85,6 +100,12 @@ impl Role {
             Role::Db => "DB",
             Role::Fs => "FS",
             Role::Ss => "SS",
+            Role::K => "K",
+            Role::P => "P",
+            Role::Ls => "LS",
+            Role::Ret(_) => "RET",
+            Role::Gunner(_) => "GUN",
+            Role::St(p) => p.label(),
         }
     }
 
@@ -100,6 +121,10 @@ impl Role {
             Role::Slb | Role::Mlb | Role::Wlb => Position::Lb,
             Role::Cb1 | Role::Cb2 | Role::Nb | Role::Db => Position::Cb,
             Role::Fs | Role::Ss => Position::S,
+            Role::K => Position::K,
+            Role::P => Position::P,
+            Role::Ls => Position::Ol,
+            Role::Ret(p) | Role::Gunner(p) | Role::St(p) => p,
         }
     }
 
@@ -209,7 +234,7 @@ pub struct Squad {
 
 impl Squad {
     /// Players generated per position: enough for every personnel group.
-    pub const DEPTH: [(Position, usize); 9] = [
+    pub const DEPTH: [(Position, usize); 11] = [
         (Position::Qb, 1),
         (Position::Rb, 2),
         (Position::Wr, 4),
@@ -219,6 +244,8 @@ impl Squad {
         (Position::Lb, 3),
         (Position::Cb, 4),
         (Position::S, 2),
+        (Position::K, 1),
+        (Position::P, 1),
     ];
 
     pub fn placeholder(rng: &mut Pcg32) -> Self {
@@ -252,6 +279,16 @@ impl Squad {
 
     /// Profiles for `roles`, taking each position's players in depth order.
     pub fn fill(&self, roles: &[Role]) -> Vec<Profile> {
+        self.take(roles, false)
+    }
+
+    /// Profiles for `roles`, taking each position's players from the back
+    /// of the depth chart (special teams).
+    pub fn reserves(&self, roles: &[Role]) -> Vec<Profile> {
+        self.take(roles, true)
+    }
+
+    fn take(&self, roles: &[Role], from_back: bool) -> Vec<Profile> {
         let mut used = [0usize; Position::ALL.len()];
         roles
             .iter()
@@ -262,8 +299,9 @@ impl Squad {
                 let mut at_position = self.players.iter().filter(|(p, _)| *p == position);
                 let count = at_position.clone().count();
                 assert!(count > 0, "squad has no {}", position.label());
+                let nth = nth.min(count - 1);
                 at_position
-                    .nth(nth.min(count - 1))
+                    .nth(if from_back { count - 1 - nth } else { nth })
                     .map(|&(_, phys)| phys)
                     .expect("index clamped to the position's depth")
             })

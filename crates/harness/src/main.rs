@@ -12,8 +12,15 @@
 //!   ball, the pass target (or carrier) and the two defenders nearest him.
 //! - `field [seed] [index] [every]`: replays that play and prints all 22
 //!   players' spots, jobs and blocks every `every` decisions (0.1 s each).
+//! - `games [n] [seed]`: plays `n` full Smart-vs-Smart games (squads from
+//!   the pool) and reports the game-level bands: points, 3rd-down rate,
+//!   passing and rushing lines, kicking, overtime and ties, and speed.
+//! - `game [seed]`: prints one game's play-by-play and box score.
+//! - `ep [n] [seed]`: measures the expected-points tables (`sim::ep`) from
+//!   `n` games and rewrites `crates/sim/src/ep_table.rs`.
 //! - `bench [ticks]`: runs the scrimmage world headless and reports speed.
-//! - `determinism`: runs several seeds twice and fails if any run differs.
+//! - `determinism`: runs several seeds' worlds and full games twice and fails
+//!   if any run differs.
 //! - `schedule [seed]`: prints a Standard-league schedule.
 //! - `hash [seed] [ticks]`: prints the world's state hash after `ticks` ticks.
 //!   CI compares it with the WASM build's hash to prove cross-platform determinism.
@@ -26,13 +33,14 @@ use std::time::Instant;
 use league::{LeagueConfig, schedule};
 use sim::World;
 use sim::events::{EventKind, Outcome, PlayKind, PlayResult};
+use sim::game::{BoxScore, Game, GameConfig, TeamStats};
 use sim::math::Vec3;
 use sim::personnel::{DefPackage, Role, Squad};
 use sim::play::{Play, PlaySetup};
 use sim::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS};
 use sim::rng::Pcg32;
 use sim::units::{FIELD_WIDTH, HASH_INSET, TICK_HZ, yard_line_to_x};
-use sim::world::{Situation, scrimmage_play};
+use sim::world::scrimmage_play;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,6 +54,9 @@ fn main() -> ExitCode {
         Some("play") => print_play(arg_u64(1, 1), arg_u64(2, 0)),
         Some("trace") => trace(arg_u64(1, 1), arg_u64(2, 0)),
         Some("field") => field(arg_u64(1, 1), arg_u64(2, 0), arg_u64(3, 3)),
+        Some("games") => games(arg_u64(1, 200), arg_u64(2, 1)),
+        Some("game") => print_game(arg_u64(1, 1)),
+        Some("ep") => ep(arg_u64(1, 2000), arg_u64(2, 1)),
         Some("bench") => bench(arg_u64(1, 1_000_000)),
         Some("determinism") => determinism(),
         Some("schedule") => print_schedule(arg_u64(1, 1)),
@@ -59,7 +70,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: harness <plays [n] [seed] | play [seed] [index] | trace [seed] [index] | bench [ticks] | \
+                "usage: harness <plays [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
                  determinism | schedule [seed] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
@@ -144,6 +155,7 @@ impl Line {
                 self.stuffed += u32::from(r.yards <= 0.0);
                 self.explosive_runs += u32::from(r.yards >= 10.0);
             }
+            PlayKind::Kick | PlayKind::Kneel | PlayKind::Spike => {}
         }
     }
 
@@ -533,6 +545,7 @@ impl Trench {
                     self.scramble_yards += r.yards;
                 }
             }
+            OffensePlay::Kneel | OffensePlay::Spike => {}
             OffensePlay::Run { concept, .. } => {
                 if self.by_concept.is_empty() {
                     self.by_concept = RUN_CONCEPTS
@@ -971,6 +984,7 @@ impl Balance {
                     }
                 }
             }
+            OffensePlay::Kneel | OffensePlay::Spike => {}
             OffensePlay::Run { concept, .. } => {
                 bump(self.run.entry((concept, cov)).or_default());
                 bump(self.front.entry((concept, front)).or_default());
@@ -1098,6 +1112,331 @@ impl Balance {
     }
 }
 
+fn game_squads(seed: u64, index: u64) -> [Squad; 2] {
+    let mut team_rng = Pcg32::derive(seed, u64::MAX);
+    let pool: Vec<Squad> = (0..SQUAD_POOL)
+        .map(|_| Squad::placeholder(&mut team_rng))
+        .collect();
+    let mut rng = Pcg32::derive(seed ^ 0x6a3e, index);
+    let a = rng.below(SQUAD_POOL as u32) as usize;
+    let b = (a + 1 + rng.below(SQUAD_POOL as u32 - 1) as usize) % SQUAD_POOL;
+    [pool[a].clone(), pool[b].clone()]
+}
+
+/// Plays `n` Smart games on all cores; each with its single-thread ms.
+fn run_games(n: u64, seed: u64) -> Vec<(Game, f64)> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                s.spawn(move || {
+                    (0..n)
+                        .filter(|i| i % threads == t)
+                        .map(|i| {
+                            let mut g = Game::new(
+                                seed.wrapping_add(i),
+                                game_squads(seed, i),
+                                GameConfig::smart(),
+                            );
+                            let t0 = Instant::now();
+                            g.play_out();
+                            (g, t0.elapsed().as_secs_f64() * 1000.0)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    })
+}
+
+fn games(n: u64, seed: u64) -> ExitCode {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let start = Instant::now();
+    let results: Vec<(BoxScore, f64)> = run_games(n, seed)
+        .into_iter()
+        .map(|(g, ms)| (g.box_score(), ms))
+        .collect();
+    let wall = start.elapsed().as_secs_f64();
+    let mut t = TeamStats::default();
+    let (mut points, mut plays, mut ot, mut ties, mut ms) = (0u64, 0usize, 0u32, 0u32, 0f64);
+    let mut margins = Vec::new();
+    for (b, m) in &results {
+        ms += m;
+        plays += b.plays;
+        points += u64::from(b.score[0]) + u64::from(b.score[1]);
+        ot += u32::from(b.periods > 4);
+        ties += u32::from(b.score[0] == b.score[1]);
+        margins.push((i32::from(b.score[0]) - i32::from(b.score[1])).abs());
+        for s in &b.stats {
+            add_stats(&mut t, s);
+        }
+    }
+    let g = results.len() as f32;
+    let teams = 2.0 * g;
+    let pct = |a: u32, b: u32| 100.0 * a as f32 / b.max(1) as f32;
+    let per = |x: f32| x / teams;
+    let dropbacks = t.pass_attempts + t.sacks;
+    println!(
+        "{} games ({} plays each)",
+        results.len(),
+        plays / results.len().max(1)
+    );
+    println!(
+        "points per team {:.1}  [20-25]   OT {:.1}%  ties {:.1}%  one-score games {:.0}%",
+        points as f32 / teams,
+        pct(ot, results.len() as u32),
+        pct(ties, results.len() as u32),
+        100.0 * margins.iter().filter(|&&m| m <= 8).count() as f32 / g,
+    );
+    println!(
+        "3rd down {:.1}% [37-43]   4th down {:.1}% ({:.2}/team-game)   drives/team {:.1}   plays/team {:.1}",
+        pct(t.third_conversions, t.third_downs),
+        pct(t.fourth_conversions, t.fourth_downs),
+        per(t.fourth_downs as f32),
+        per(t.drives as f32),
+        per(t.plays as f32),
+    );
+    println!(
+        "passing  comp {:.1}% [62-67]  Y/A {:.2} [6.5-7.5]  INT {:.1}% [2-3]  sack {:.1}% [6-8]  {:.0} yds/team  {:.1} TD",
+        pct(t.completions, t.pass_attempts),
+        t.pass_yards / t.pass_attempts.max(1) as f32,
+        pct(t.interceptions, t.pass_attempts),
+        pct(t.sacks, dropbacks),
+        per(t.pass_yards - t.sack_yards),
+        per(t.pass_tds as f32),
+    );
+    println!(
+        "rushing  {:.1} att  YPC {:.2} [4.0-4.6]  {:.0} yds/team  {:.1} TD   fumbles lost {:.2}/team",
+        per(t.rushes as f32),
+        t.rush_yards / t.rushes.max(1) as f32,
+        per(t.rush_yards),
+        per(t.rush_tds as f32),
+        per(t.fumbles_lost as f32),
+    );
+    println!(
+        "kicking  FG {:.1}% ({:.2}/team, long {:.0})  XP {:.1}%  2-pt {}/{}  punts {:.1}/team gross {:.1} net {:.1}",
+        pct(t.fg_made, t.fg_attempts),
+        per(t.fg_attempts as f32),
+        t.fg_long,
+        pct(t.xp_made, t.xp_attempts),
+        t.two_point_made,
+        t.two_point_attempts,
+        per(t.punts as f32),
+        t.punt_yards / t.punts.max(1) as f32,
+        t.punt_net / t.punts.max(1) as f32,
+    );
+    println!(
+        "returns  KR {:.1} avg ({:.0}% touchbacks)  PR {:.1} avg  return TDs {}  def TDs {}  safeties {}  onside {}/{}",
+        t.kick_return_yards / t.kick_returns.max(1) as f32,
+        pct(t.touchbacks, t.kickoffs),
+        t.punt_return_yards / t.punt_returns.max(1) as f32,
+        t.return_tds,
+        t.defensive_tds,
+        t.safeties,
+        t.onside_recovered,
+        t.onside_attempts,
+    );
+    println!(
+        "clock    timeouts {:.2}/team  kneels {:.2}/team  spikes {:.2}/team  possession {:.1} min",
+        per(t.timeouts_used as f32),
+        per(t.kneels as f32),
+        per(t.spikes as f32),
+        per(t.possession) / 60.0,
+    );
+    println!(
+        "speed    {:.1} ms/game (one thread), {:.2} s wall on {threads} threads",
+        ms / f64::from(results.len().max(1) as u32),
+        wall,
+    );
+    ExitCode::SUCCESS
+}
+
+fn add_stats(t: &mut TeamStats, s: &TeamStats) {
+    t.plays += s.plays;
+    t.first_downs += s.first_downs;
+    t.pass_attempts += s.pass_attempts - s.spikes;
+    t.completions += s.completions;
+    t.pass_yards += s.pass_yards;
+    t.pass_tds += s.pass_tds;
+    t.interceptions += s.interceptions;
+    t.sacks += s.sacks;
+    t.sack_yards += s.sack_yards;
+    t.rushes += s.rushes - s.kneels;
+    t.rush_yards += s.rush_yards + s.kneels as f32;
+    t.rush_tds += s.rush_tds;
+    t.fumbles_lost += s.fumbles_lost;
+    t.third_downs += s.third_downs;
+    t.third_conversions += s.third_conversions;
+    t.fourth_downs += s.fourth_downs;
+    t.fourth_conversions += s.fourth_conversions;
+    t.punts += s.punts;
+    t.punt_yards += s.punt_yards;
+    t.punt_net += s.punt_net;
+    t.fg_attempts += s.fg_attempts;
+    t.fg_made += s.fg_made;
+    t.fg_long = t.fg_long.max(s.fg_long);
+    t.xp_attempts += s.xp_attempts;
+    t.xp_made += s.xp_made;
+    t.two_point_attempts += s.two_point_attempts;
+    t.two_point_made += s.two_point_made;
+    t.kick_returns += s.kick_returns;
+    t.kick_return_yards += s.kick_return_yards;
+    t.punt_returns += s.punt_returns;
+    t.punt_return_yards += s.punt_return_yards;
+    t.return_tds += s.return_tds;
+    t.defensive_tds += s.defensive_tds;
+    t.safeties += s.safeties;
+    t.kickoffs += s.kickoffs;
+    t.touchbacks += s.touchbacks;
+    t.onside_attempts += s.onside_attempts;
+    t.onside_recovered += s.onside_recovered;
+    t.timeouts_used += s.timeouts_used;
+    t.kneels += s.kneels;
+    t.spikes += s.spikes;
+    t.possession += s.possession;
+    t.drives += s.drives;
+}
+
+/// Points a scoring play is worth in the expected-points table (a
+/// touchdown with its try).
+const TD_VALUE: f32 = 6.95;
+
+/// Measures the expected-points tables from `n` games and rewrites
+/// `crates/sim/src/ep_table.rs`.
+fn ep(n: u64, seed: u64) -> ExitCode {
+    let results = run_games(n, seed);
+    let mut value = [(0f64, 0u32); 101];
+    let mut convert = [(0u32, 0u32); 21];
+    let (mut two_made, mut two_tries) = (0u32, 0u32);
+    for (g, _) in &results {
+        let log = &g.log;
+        let before = |i: usize| if i == 0 { [0, 0] } else { log[i - 1].score };
+        let half = |period: u8| period.div_ceil(2);
+        for (i, r) in log.iter().enumerate() {
+            let Some(d) = r.downs else { continue };
+            if d.down >= 3 {
+                let k = (d.distance.round() as usize).clamp(1, 20);
+                convert[k].1 += 1;
+                convert[k].0 += u32::from(r.converted);
+            }
+            if d.down != 1 || r.period > 4 {
+                continue;
+            }
+            // The next score this half, from this team's side.
+            let mut points = 0.0;
+            for (j, later) in log.iter().enumerate().skip(i) {
+                if half(later.period) != half(r.period) {
+                    break;
+                }
+                let (b, a) = (before(j), later.score);
+                if a != b {
+                    let (team, delta) = if a[0] != b[0] {
+                        (0, a[0] - b[0])
+                    } else {
+                        (1, a[1] - b[1])
+                    };
+                    let p = if delta >= 6 {
+                        TD_VALUE
+                    } else {
+                        f32::from(delta)
+                    };
+                    points = if team == r.team { p } else { -p };
+                    break;
+                }
+            }
+            let y = (d.yard.round() as usize).clamp(1, 99);
+            value[y].0 += f64::from(points);
+            value[y].1 += 1;
+        }
+        for s in &g.stats {
+            two_made += s.two_point_made;
+            two_tries += s.two_point_attempts;
+        }
+    }
+    // Smooth over ±`W` yards, weighted by count.
+    const W: usize = 4;
+    let mut first = [0f32; 101];
+    for (y, f) in first.iter_mut().enumerate().take(100).skip(1) {
+        let (lo, hi) = (y.saturating_sub(W).max(1), (y + W).min(99));
+        let (sum, count) = (lo..=hi).fold((0.0, 0), |(s, c), k| (s + value[k].0, c + value[k].1));
+        *f = (sum / f64::from(count.max(1))) as f32;
+    }
+    first[0] = 2.0 * first[1] - first[2];
+    first[100] = 2.0 * first[99] - first[98];
+    // Never worth less closer in (thin samples near the goal lines).
+    for y in (0..100).rev() {
+        first[y] = first[y].min(first[y + 1]);
+    }
+    let mut conv = [0f32; 21];
+    let mut floor = 1.0f32;
+    for k in 1..=20 {
+        let (m, t) = convert[k];
+        let rate = m as f32 / t.max(1) as f32;
+        floor = floor.min(if t < 30 { floor } else { rate });
+        conv[k] = floor;
+    }
+    conv[0] = conv[1];
+    let two = two_made as f32 / two_tries.max(1) as f32;
+    let mut out = String::from(
+        "//! Generated by `harness ep` (see `ep`). Do not edit by hand.\n\n\
+         #![allow(clippy::approx_constant)]\n\n\
+         /// Expected points of 1st and 10 (or 1st and goal) by yards from the\n\
+         /// offense's own goal line, 0–100: the next score in the half, from\n\
+         /// the offense's side.\n\
+         pub const FIRST_DOWN: [f32; 101] = [\n",
+    );
+    for row in first.chunks(10) {
+        let cells: Vec<String> = row.iter().map(|v| format!("{v:.2}")).collect();
+        out += &format!("    {},\n", cells.join(", "));
+    }
+    out += "];\n\n/// Share of 3rd and 4th downs converted, by yards to go (index 1–20; 20\n\
+            /// stands for 20 or more).\npub const CONVERT: [f32; 21] = [\n";
+    for row in conv.chunks(11) {
+        let cells: Vec<String> = row.iter().map(|v| format!("{v:.2}")).collect();
+        out += &format!("    {},\n", cells.join(", "));
+    }
+    out += &format!(
+        "];\n\n/// Share of 2-point tries converted.\npub const TWO_POINT: f32 = {two:.2};\n"
+    );
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../sim/src/ep_table.rs");
+    if let Err(e) = std::fs::write(path, out) {
+        eprintln!("writing {path}: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "{} games: 1st down at own 25 {:.2}, the 50 {:.2}, opp 25 {:.2}; convert 1 {:.2} 5 {:.2} 10 {:.2}; 2-pt {:.2} ({two_tries})",
+        results.len(),
+        first[25],
+        first[50],
+        first[75],
+        conv[1],
+        conv[5],
+        conv[10],
+        two
+    );
+    ExitCode::SUCCESS
+}
+
+fn print_game(seed: u64) -> ExitCode {
+    let mut g = Game::new(seed, game_squads(seed, 0), GameConfig::smart());
+    let b = g.play_out();
+    for r in &g.log {
+        println!(
+            "Q{} {:>5}  T{} {:<22} {:<28} {:<60} {}-{}",
+            r.period, r.clock, r.team, r.situation, r.play, r.summary, r.score[0], r.score[1]
+        );
+    }
+    println!(
+        "final {}-{} ({} periods, {} plays)",
+        b.score[0], b.score[1], b.periods, b.plays
+    );
+    ExitCode::SUCCESS
+}
+
 fn plays(n: u64, seed: u64) -> ExitCode {
     let mut team_rng = Pcg32::derive(seed, u64::MAX);
     let squads: Vec<Squad> = (0..SQUAD_POOL)
@@ -1211,7 +1550,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
 
 fn print_play(seed: u64, index: u64) -> ExitCode {
     let world = World::new(seed);
-    let mut play = scrimmage_play(seed, index, &Situation::new_drive(), &world.squads);
+    let mut play = scrimmage_play(seed, index, &world.game.squads);
     let f = play.setup.offense.formation();
     println!(
         "{} ({}) {}  vs  {} {}",
@@ -1232,7 +1571,7 @@ fn print_play(seed: u64, index: u64) -> ExitCode {
 
 fn trace(seed: u64, index: u64) -> ExitCode {
     let world = World::new(seed);
-    let fresh = || scrimmage_play(seed, index, &Situation::new_drive(), &world.squads);
+    let fresh = || scrimmage_play(seed, index, &world.game.squads);
     let mut probe = fresh();
     let r = probe.run().clone();
     let Some(focus) = r.target.or(r.carrier).map(usize::from) else {
@@ -1309,7 +1648,7 @@ fn trace(seed: u64, index: u64) -> ExitCode {
 /// Every player's spot and job, every `every` decisions (0.1 s each).
 fn field(seed: u64, index: u64, every: u64) -> ExitCode {
     let world = World::new(seed);
-    let mut play = scrimmage_play(seed, index, &Situation::new_drive(), &world.squads);
+    let mut play = scrimmage_play(seed, index, &world.game.squads);
     println!(
         "{} {} vs {} {}; LOS {:.1}",
         play.setup.offense.formation().name,
@@ -1362,7 +1701,7 @@ fn bench(ticks: u64) -> ExitCode {
     let sim_seconds = ticks as f64 / f64::from(TICK_HZ);
     println!(
         "{ticks} ticks ({sim_seconds:.0} s of game time, {} plays) in {secs:.3} s",
-        world.play_index
+        world.play_index()
     );
     println!(
         "{:.0} ticks/s, {:.0}x real time, final hash {:016x}",
@@ -1382,12 +1721,27 @@ fn determinism() -> ExitCode {
             for _ in 0..TICKS {
                 w.step();
             }
-            (w.state_hash(), w.play_index)
+            (w.state_hash(), w.play_index())
         };
         let ((a, plays), (b, _)) = (run(), run());
         let status = if a == b { "ok" } else { "MISMATCH" };
         ok &= a == b;
         println!("seed {seed:>20}: {a:016x} after {plays} plays {status}");
+        // A whole game headless, twice.
+        let game = || {
+            let mut g = Game::new(seed, game_squads(seed, 0), GameConfig::smart());
+            let b = g.play_out();
+            (b.score, b.plays, format!("{:?}", b.stats))
+        };
+        let (a, b) = (game(), game());
+        ok &= a == b;
+        println!(
+            "seed {seed:>20}: game {}-{} in {} plays {}",
+            a.0[0],
+            a.0[1],
+            a.1,
+            if a == b { "ok" } else { "MISMATCH" }
+        );
     }
     if ok {
         ExitCode::SUCCESS

@@ -69,7 +69,19 @@ export const H = {
   events: 7,
   losX: 8,
   firstDownX: 9,
+  period: 10,
+  /** Seconds left in the period. */
+  clock: 11,
+  score0: 12,
+  score1: 13,
+  /** The team (0 or 1) in the offense slots: the receiving team on a kick. */
+  offenseSlots: 14,
+  /** The team with the ball: the kicking team on a kick. */
+  possession: 15,
 } as const;
+
+/** Snapshot `stage` codes. */
+export const STAGE = { preSnap: 0, live: 1, dead: 2, waiting: 3, final: 4 } as const;
 
 export type Vec2 = { x: number; y: number };
 
@@ -86,7 +98,17 @@ export type Diagram = {
 
 export type PlayInfo = {
   index: number;
+  /** Games finished before this one (the viewer plays one after another). */
+  game: number;
   situation: string;
+  score: [number, number];
+  period: number;
+  clock: string;
+  timeouts: [number, number];
+  possession: number;
+  offense_slots: number;
+  /** "Kickoff", "Punt", "Field Goal", … on kick plays. */
+  kick: string | null;
   los_x: number;
   first_down_x: number;
   formation: string;
@@ -95,20 +117,43 @@ export type PlayInfo = {
   package: string;
   coverage: string;
   /** `mass` in pounds. */
-  players: { label: string; position: string; offense: boolean; mass: number }[];
+  players: { label: string; position: string; offense: boolean; team: number; mass: number }[];
   diagram: Diagram;
 };
 
 export type PlayEvent = { tick: number; type: string } & Record<string, unknown>;
 
 export type PlayResult = {
-  kind: "Pass" | "Run";
+  kind: "Pass" | "Run" | "Kick" | "Kneel" | "Spike";
   outcome: string;
   yards: number;
   spot_x: number;
   spot_y: number;
   ticks: number;
 };
+
+export type FourthDown = "Go" | "Punt" | "FieldGoal";
+export type TryChoice = "Kick" | "TwoPoint";
+
+/**
+ * A question for the coached team (see `sim::game::Decision`), with the
+ * situation and clock it's asked in.
+ */
+export type Decision = { situation: string; clock: string } & (
+  | { type: "Timeout"; team: number; recommended: boolean }
+  | {
+      type: "FourthDown";
+      team: number;
+      recommended: FourthDown;
+      values: { go: number; punt: number; field_goal: number | null };
+      fg_chance: number;
+    }
+  | { type: "Try"; team: number; recommended: TryChoice }
+  | { type: "OffenseCall" | "DefenseCall"; team: number; options: string[] }
+);
+
+/** An answer, as `Sim.answer` takes it (JSON). */
+export type Answer = { Timeout: boolean } | { FourthDown: FourthDown } | { Try: TryChoice } | { Call: number };
 
 export type PlayLog = {
   index: number;

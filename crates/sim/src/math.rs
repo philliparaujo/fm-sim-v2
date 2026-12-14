@@ -159,6 +159,11 @@ pub fn exp(x: f32) -> f32 {
     libm::expf(x)
 }
 
+/// The standard normal distribution's CDF.
+pub fn normal_cdf(x: f32) -> f32 {
+    0.5 * (1.0 + libm::erff(x * core::f32::consts::FRAC_1_SQRT_2))
+}
+
 /// The logistic curve: 0 → ½, rising to 1.
 pub fn logistic(x: f32) -> f32 {
     1.0 / (1.0 + exp(-x))

@@ -279,6 +279,7 @@ The starting set is built from v1's 20 attributes, plus these candidates:
   - Punts: hang time, bounce and roll, downed or out of bounds, muffs.
   - Kickoffs: touchbacks and returns; onside kicks.
 - **Returns** use the open-field systems. Units come from the depth chart.
+- **Stamina and injuries** are Phase 6 (they need the depth chart's rotation); Phase 5 games are played without them.
 - **Stamina** drains per snap with effort and recovers between plays and on the sideline. It scales effective physical ratings, and rotation follows the depth chart.
 - **Injuries** (light, toggle): the risk per collision comes from impact energy, position, fatigue and DURABILITY. The next player on the depth chart steps in.
 
@@ -504,5 +505,33 @@ Phase 4 second follow-up (after the second playtest).
   - Comebacks are still rare (24 targets): the flat defender sits in the lane to the sideline, and the throw solver counts any defender who can get there once the ball is out.
   - Completions are 68% (NFL ~65%) with the shorter mix; Y/A is 8.4 (NFL ~7).
   - Trap and Duo gain 3.3–3.4 YPC; Draw is still stuffed 30% of the time.
+
+Phase 5 done (game flow and play calling).
+- **Games** (`game`). Four 15-minute quarters with the play-clock runoff between snaps (normal, hurry-up, or milking a lead late), the two-minute warning, three timeouts a half, and the clock stopping for incompletions, scores, changes of possession and late out-of-bounds plays. Earlier in a half, out of bounds stops the clock only until the ready signal. Overtime follows the 2025 NFL rules: both teams get a possession, then sudden death. Regular-season games have one 10-minute period and can end tied; playoff games play on until someone wins. Every snap is a physical play on its own random stream, and calls and decisions draw from a separate one, so a play replays alone from its setup.
+- **Clock management.** Teams kneel when that runs out the clock (counting the opponent's timeouts), spike in a drill with no timeouts left, try a field goal on the last snap of a half, and call timeouts in their two-minute drill or when trailing late on defense. 2-point tries follow the usual chart from late in the third quarter. Trailing teams kick onside late in the fourth.
+- **Special teams** (`kicking`), with the same physics:
+  - Kickoffs use the 2025 dynamic rules: the kick must land in the landing zone, and nobody else moves until it lands or is caught. Touchbacks come out to the 35 (or the 20 for a ball that landed in the field first), and kicks short of the zone to the 40.
+  - Punts have hang time, a bounce and roll, fair catches, let-it-go decisions, gunners and a punt-return wall. Punts can be downed, go out of bounds or be muffed, and a punter near midfield pooches.
+  - Field goals and extra points are ballistic through real uprights from kick power and accuracy, with blocks that go loose. `fg_chance` is the analytic make rate the calls use.
+  - Return blockers pair off with cover men.
+  - Placeholder skills `kick_power` and `kick_accuracy` cover KICKPOWER and KICKACCURACY. Kicking units come from the back of each depth chart until Phase 6 adds a special-teams one.
+- **Play calling** (`calling`). Uniform, Tendency (the team's sliders) and Smart modes. Smart weighs down, distance, field zone, score and time, and keeps memory within the game: each concept's success against each coverage family, each run gap's success, the opponent's pass rate, and on defense what each coverage has allowed. It also counters: quick throws against pressure, runs against two-deep shells, and two-deep against a passing team.
+- **Expected points** (`ep`, `ep_table`). `harness ep` measures what a 1st down is worth at each yard line (the next score in the half), conversion rates by yards to go, and the 2-point rate from simulated games, then rewrites the table. 4th downs compare going for it, punting and a field goal, plus the aggressiveness slider (default 0.2, a little more conservative than the table). There are late-game overrides: trailing late, a team kicks only if the field goal ties or wins, and in sudden death it kicks when in range.
+- **Decision points.** A coached team's 4th downs, tries, late-half timeouts and, optionally, every play call (the top 3 Smart calls, the first recommended) stop the game until they're answered: `Game::decision` and `Game::answer`, and in WASM `pendingDecision`, `answer` and `setCoach`. `simulateGame(seed)` plays a game headless and returns its box score and play-by-play.
+- **Viewer.** It plays a full game with a score bug and clock, players colored by team rather than side, kicks narrated in the feed, and a coach toggle with a decision panel.
+- **Falling forward** is toned down: `FALL_LEAN` 1.8 → 1.4. That cost about 0.2 YPC.
+- **Harness.** New commands: `games [n]` (the game-level bands, kicking, returns, clock use and ms per game), `game [seed]` (a play-by-play) and `ep [n]`. `determinism` also replays full games. CI runs `games 100` and times WASM games (`web/scripts/game-speed.mjs`).
+- **Metrics** (1,000 Smart-vs-Smart games):
+  - 27.8 points per team (band 20–25). 3rd downs converted 39.4% (37–43). 1.9 4th-down tries per team-game (NFL ~1.3), 64% converted. 5% of games go to overtime and 0.2% end tied.
+  - Passing: 66.0% completions, Y/A 8.4, INT 2.1%, sacks 5.4%. Rushing: 3.5 YPC.
+  - Kicking: FG 85%, XP 97%, 2-point tries 56%. Punts gross 47.3 and net 39.9. Kick returns average 20.4 with 21% touchbacks; punt returns average 13.3. Onside kicks recovered 6%.
+  - Speed: about 60 ms per game natively and 72 ms in WASM, for about 165 snaps a game including kicks and tries. That misses the ~50 ms target: pass plays are 55% of the time.
+- **Known gaps.**
+  - Scoring is high because Y/A is 8.4 (band 6.5–7.5). YPC (3.5–3.8 across squad pools, band 4.0–4.6) and sacks (5.4%, band 6–8%) are low. Phase 8 tunes to the bands.
+  - 2-point tries succeed 56% (NFL ~48%): offense near the goal line is strong.
+  - Kick returns average 20 yd (NFL ~26).
+  - There are no penalties, challenges or injury timeouts. Games have about 143 snaps from scrimmage, counting punts and field goals (NFL ~137).
+  - Speed is over target (above).
+  - Smart's memory has no receiver-vs-defender or player-level layer yet (shadowing a hot receiver, cushion after getting beaten, which rush counter worked).
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.
