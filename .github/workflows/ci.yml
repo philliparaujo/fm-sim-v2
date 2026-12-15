@@ -35,6 +35,7 @@ jobs:
       # Reported, not enforced: target bands are checked in Phase 8.
       - run: cargo run --release -p harness -- plays 5000
       - run: cargo run --release -p harness -- games 100
+      - run: cargo run --release -p harness -- seasons 2
 
   web:
     name: Web (WASM build, type check, cross-platform determinism)
@@ -69,6 +70,8 @@ jobs:
           test "$native" = "$wasm"
       - name: WASM game speed (reported; target ~50 ms per game)
         run: node web/scripts/game-speed.mjs 20
+      - name: A whole league run through the WASM API
+        run: node web/scripts/league-run.mjs 1
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

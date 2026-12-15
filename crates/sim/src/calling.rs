@@ -37,7 +37,7 @@
 //!   on defense, two-deep shells against a passing team and eight in the
 //!   box against a running one (`TENDENCY_ANSWER`).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::formation::FORMATIONS;
 use crate::math::exp;
@@ -65,7 +65,7 @@ pub enum CallMode {
 }
 
 /// A team's play-calling sliders, each 0–1.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tendencies {
     /// Share of pass calls on an ordinary down.
     pub pass: f32,

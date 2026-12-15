@@ -24,6 +24,11 @@ unsafe_code = "forbid"
 # The sim converts between integer ticks/indices and f32 constantly; these are intended.
 cast_precision_loss = "allow"
 
+# The sim is the hot path: tests that play whole seasons run it optimized
+# even in dev builds.
+[profile.dev.package.sim]
+opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1

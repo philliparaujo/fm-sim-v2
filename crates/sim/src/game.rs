@@ -44,6 +44,11 @@
 //! aggressive. Onside kicks (allowed only in the 4th quarter, trailing):
 //! trailing late. A coached team ([`Coach`]) answers its own 4th downs,
 //! tries, late-half timeouts and, if it calls plays, every snap's call.
+//!
+//! Players: each snap is filled from the team's lineup, its squad as
+//! fatigue, rotation and injuries leave it (`wear`, when
+//! [`GameConfig::wear`] turns them on), and credited to per-player lines
+//! (`player_stats`). Injuries draw from their own stream (`INJURIES`).
 
 use serde::{Deserialize, Serialize};
 
@@ -54,9 +59,11 @@ use crate::kicking::{KickKind, KickOutcome, fg_chance};
 use crate::personnel::{DefPackage, Squad};
 use crate::play::{Play, PlaySetup};
 use crate::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay};
-use crate::players::Position;
+use crate::player_stats::{self, OnField, PlayerLine};
+use crate::players::{ON_FIELD, Position};
 use crate::rng::Pcg32;
 use crate::units::{DT, ENDZONE_DEPTH, FIELD_LENGTH, FIELD_WIDTH, HASH_INSET};
+use crate::wear::{self, Injury, TeamWear, Wear};
 
 pub const QUARTER: f32 = 900.0;
 const OT_REGULAR: f32 = 600.0;
@@ -89,6 +96,8 @@ const LAST_KICK: f32 = 0.3;
 const MAX_FG: f32 = 66.0;
 /// Calls and decisions draw from this stream key (xor the play index).
 const CALLS: u64 = 0x5eed_ca11_0000_0000;
+/// Injury rolls draw from this stream key (xor the play index).
+const INJURIES: u64 = 0x1a7e_0000_0000_0000;
 const MID: f32 = FIELD_WIDTH / 2.0;
 /// The situation shown for a 2-point try.
 pub const TWO_POINT_LABEL: &str = "2-point try";
@@ -195,6 +204,8 @@ pub struct GameConfig {
     /// 4th-down and 2-point aggressiveness, 0–1 (½ follows expected points).
     pub aggression: [f32; 2],
     pub coach: Option<Coach>,
+    /// Fatigue and injuries (off by default).
+    pub wear: Wear,
 }
 
 impl GameConfig {
@@ -210,6 +221,7 @@ impl GameConfig {
             tendencies: [Tendencies::default(); 2],
             aggression: [0.2; 2],
             coach: None,
+            wear: Wear::OFF,
         }
     }
 }
@@ -317,7 +329,7 @@ struct Overtime {
 }
 
 /// One team's box score.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TeamStats {
     /// Points by period (5+ is overtime).
     pub by_period: Vec<u16>,
@@ -399,6 +411,9 @@ pub struct BoxScore {
     pub periods: u8,
     pub stats: [TeamStats; 2],
     pub plays: usize,
+    /// Each team's players who took a snap.
+    pub players: [Vec<PlayerLine>; 2],
+    pub injuries: Vec<Injury>,
 }
 
 #[derive(Clone, Debug)]
@@ -421,6 +436,12 @@ pub struct Game {
     pub over: bool,
     pub stats: [TeamStats; 2],
     pub log: Vec<PlayRecord>,
+    /// Per-player lines, by squad entry.
+    pub players: [Vec<PlayerLine>; 2],
+    pub injuries: Vec<Injury>,
+    /// Who plays the next snap (the squads after fatigue and injuries).
+    lineups: [Squad; 2],
+    wear: [TeamWear; 2],
     memory: [Memory; 2],
     warned: bool,
     receives_second_half: usize,
@@ -433,7 +454,29 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(seed: u64, squads: [Squad; 2], config: GameConfig) -> Self {
+    pub fn new(seed: u64, mut squads: [Squad; 2], config: GameConfig) -> Self {
+        for squad in &mut squads {
+            // Stats, fatigue and injuries find players by id.
+            let unique = squad.players.iter().enumerate().all(|(i, (_, p))| {
+                p.id != 0 && squad.players[..i].iter().all(|(_, q)| q.id != p.id)
+            });
+            if !unique {
+                for (i, (_, p)) in squad.players.iter_mut().enumerate() {
+                    p.id = i as u32 + 1;
+                }
+                squad.returner = None;
+            }
+        }
+        let players = [0, 1].map(|t| {
+            squads[t]
+                .players
+                .iter()
+                .map(|(pos, p)| PlayerLine::new(p.id, *pos))
+                .collect()
+        });
+        let team_wear =
+            [0, 1].map(|t| TeamWear::new(squads[t].players.len(), config.wear.fresh[t]));
+        let lineups = [0, 1].map(|t| team_wear[t].lineup(&squads[t], config.wear.fatigue));
         let mut toss = Pcg32::derive(seed, CALLS ^ u64::MAX);
         // The toss winner defers: kicks now, receives the second half.
         let winner = toss.below(2) as usize;
@@ -457,6 +500,10 @@ impl Game {
             over: false,
             stats,
             log: Vec::new(),
+            players,
+            injuries: Vec::new(),
+            lineups,
+            wear: team_wear,
             memory: [Memory::default(), Memory::default()],
             warned: false,
             receives_second_half: winner,
@@ -560,7 +607,26 @@ impl Game {
             periods: self.period,
             stats: self.stats.clone(),
             plays: self.log.len(),
+            players: [0, 1].map(|t| {
+                self.players[t]
+                    .iter()
+                    .filter(|l| l.snaps() > 0)
+                    .map(|l| PlayerLine { games: 1, ..*l })
+                    .collect()
+            }),
+            injuries: self.injuries.clone(),
         }
+    }
+
+    /// The squad a team plays its next snap with: after fatigue and
+    /// injuries when those are on.
+    pub fn lineup(&self, team: usize) -> &Squad {
+        &self.lineups[team]
+    }
+
+    /// Each squad entry's energy (1 fresh).
+    pub fn energy(&self, team: usize) -> &[f32] {
+        &self.wear[team].energy
     }
 
     fn coached(&self, team: usize) -> bool {
@@ -634,8 +700,8 @@ impl Game {
             FIELD_WIDTH - ball_y,
             placeholder_offense(),
             placeholder_defense(),
-            &self.squads[r],
-            &self.squads[k],
+            &self.lineups[r],
+            &self.lineups[k],
         );
         self.presnap = PreSnap::default();
         Play::new(setup, Pcg32::derive(self.seed, self.play_index))
@@ -805,8 +871,8 @@ impl Game {
             self.downs.ball_y,
             offense,
             defense,
-            &self.squads[o],
-            &self.squads[d],
+            &self.lineups[o],
+            &self.lineups[d],
         );
         self.presnap = PreSnap::default();
         Play::new(setup, Pcg32::derive(self.seed, self.play_index))
@@ -975,7 +1041,7 @@ impl Game {
         if distance > MAX_FG {
             return 0.0;
         }
-        let kicker = self.squads[self.offense]
+        let kicker = self.lineups[self.offense]
             .players
             .iter()
             .find(|(p, _)| *p == Position::K)
@@ -1033,6 +1099,15 @@ impl Game {
     }
 
     fn end_period(&mut self) {
+        let rest = if self.period == 2 {
+            wear::HALFTIME
+        } else {
+            wear::QUARTER_BREAK
+        };
+        for w in &mut self.wear {
+            w.rest(rest);
+        }
+        self.refresh_lineups();
         self.presnap = PreSnap::default();
         self.clock_state = Clock::Stopped;
         self.warned = false;
@@ -1096,9 +1171,14 @@ impl Game {
         let Some(r) = play.result.clone() else {
             return;
         };
+        let on = self.on_field(play);
+        let kick = self.current_kick();
         let Some(planned) = self.planned.take() else {
             return;
         };
+        let counts = !matches!(planned, Planned::TwoPoint { .. });
+        player_stats::credit(&mut self.players, play, &r, kick, &on, counts);
+        self.wear_snap(play, &r, kick, &on);
         let team = self.offense;
         let situation = std::mem::take(&mut self.current);
         let clock_label = clock_label(self.clock);
@@ -1163,6 +1243,79 @@ impl Game {
                         && self.downs.down == 1)),
         });
         self.play_index += 1;
+    }
+
+    /// Where each on-field slot's player is in his team's squad.
+    fn on_field(&self, play: &Play) -> OnField {
+        let o = self.offense_slots();
+        let mut on = [(0, 0); ON_FIELD];
+        for (slot, profile) in play.setup.profiles.iter().enumerate() {
+            let team = if slot < 11 { o } else { 1 - o };
+            let i = self.squads[team]
+                .players
+                .iter()
+                .position(|(_, p)| p.id == profile.id)
+                .unwrap_or(0);
+            on[slot] = (team, i);
+        }
+        on
+    }
+
+    /// Fatigue and injuries from a snap, then the next snap's lineups.
+    fn wear_snap(&mut self, play: &Play, r: &PlayResult, kick: Option<KickKind>, on: &OnField) {
+        let w = self.config.wear;
+        if !w.fatigue && !w.injuries {
+            return;
+        }
+        let effort = match (kick, r.kind) {
+            (Some(KickKind::FieldGoal | KickKind::ExtraPoint), _) => 0.3,
+            (Some(_), _) => 0.6,
+            (None, PlayKind::Kneel | PlayKind::Spike) => 0.2,
+            (None, _) => 1.0,
+        };
+        if w.injuries {
+            let mut rng = Pcg32::derive(self.seed, INJURIES ^ self.play_index);
+            for (slot, &(team, i)) in on.iter().enumerate() {
+                if self.wear[team].hurt[i] || on[..slot].contains(&(team, i)) {
+                    continue;
+                }
+                let impact: f32 = play
+                    .impacts
+                    .iter()
+                    .filter(|h| usize::from(h.carrier) == slot || usize::from(h.tackler) == slot)
+                    .map(|h| h.energy)
+                    .sum();
+                let chance = self.wear[team].injury_chance(&self.squads[team], i, effort, impact);
+                if rng.chance(chance) {
+                    self.wear[team].hurt[i] = true;
+                    let (position, profile) = self.squads[team].players[i];
+                    self.injuries.push(Injury {
+                        team,
+                        id: profile.id,
+                        position,
+                        period: self.period,
+                        clock: self.clock,
+                        weeks: wear::weeks_out(&mut rng),
+                    });
+                }
+            }
+        }
+        if w.fatigue {
+            for team in 0..2 {
+                let mine: Vec<usize> = on.iter().filter(|o| o.0 == team).map(|o| o.1).collect();
+                self.wear[team].after_snap(&self.squads[team], &mine, effort);
+            }
+        }
+        self.refresh_lineups();
+    }
+
+    fn refresh_lineups(&mut self) {
+        let w = self.config.wear;
+        if w.fatigue || w.injuries {
+            for t in 0..2 {
+                self.lineups[t] = self.wear[t].lineup(&self.squads[t], w.fatigue);
+            }
+        }
     }
 
     fn clock_after(&self, r: &PlayResult) -> Clock {
@@ -1620,6 +1773,57 @@ mod tests {
             }
         }
         assert!(asked > 30, "asked {asked} times");
+    }
+
+    #[test]
+    fn player_lines_add_up_and_wear_rotates_and_injures() {
+        let mut config = GameConfig::smart();
+        config.wear = Wear::ON;
+        let mut injuries = 0;
+        let mut backups = 0;
+        for seed in 0..4 {
+            let mut s = squads(seed);
+            // Two more linemen each, so the line can rotate.
+            for squad in &mut s {
+                let dl: Vec<_> = squad
+                    .players
+                    .iter()
+                    .filter(|(p, _)| *p == Position::Dl)
+                    .copied()
+                    .collect();
+                for (k, (_, mut p)) in dl.into_iter().take(2).enumerate() {
+                    p.id = 100 + k as u32;
+                    squad.players.push((Position::Dl, p));
+                }
+            }
+            let mut g = Game::new(seed, s, config.clone());
+            let b = g.play_out();
+            for t in 0..2 {
+                let lines = &b.players[t];
+                let sum = |f: fn(&PlayerLine) -> f32| lines.iter().map(f).sum::<f32>();
+                let team = &b.stats[t];
+                assert!((sum(|l| l.pass_yards) - team.pass_yards).abs() < 0.5);
+                assert!((sum(|l| l.receiving_yards) - team.pass_yards).abs() < 0.5);
+                assert!((sum(|l| l.rush_yards) - team.rush_yards).abs() < 0.5);
+                assert_eq!(
+                    sum(|l| l.receptions as f32) as u32,
+                    team.completions,
+                    "receptions"
+                );
+                assert_eq!(sum(|l| l.fg_made as f32) as u32, team.fg_made);
+                assert!(sum(|l| l.tackles as f32) > 30.0);
+                backups += lines
+                    .iter()
+                    .filter(|l| l.id >= 100 && l.snaps_defense > 0)
+                    .count();
+            }
+            injuries += b.injuries.len();
+        }
+        assert!(backups >= 4, "rotation played {backups} backup linemen");
+        assert!(
+            (1..30).contains(&injuries),
+            "{injuries} injuries in 4 games"
+        );
     }
 
     #[test]

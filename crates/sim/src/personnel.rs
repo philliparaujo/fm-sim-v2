@@ -4,11 +4,12 @@
 //!   one play (X, Y, MLB, NB, ...). His roster [`Position`] is separate.
 //! - [`OffPersonnel`] and [`DefPackage`]: the groupings (offense 10, 11, 12,
 //!   21, 22; defense 4-3, 4-2-5, 4-1-6).
-//! - [`Squad`]: a placeholder roster with random physical profiles, until the
-//!   league layer (Phase 6) supplies real players and ratings.
+//! - [`Squad`]: the players a game can use, in depth order. The league
+//!   layer builds it from a roster and depth chart; `placeholder` draws one
+//!   with random profiles.
 //! - Special-teams roles (`K`, `P`, `Ls`, `Ret`, `Gunner`, `St`): kick units
 //!   are filled from the back of the depth chart ([`Squad::reserves`]), so
-//!   backups cover kicks until Phase 6 adds a special-teams depth chart.
+//!   backups cover kicks; only the returner is picked ([`Squad::returner`]).
 
 use serde::Serialize;
 
@@ -226,10 +227,15 @@ impl DefPackage {
     }
 }
 
-/// A placeholder roster: a few players per position, best first.
-#[derive(Clone, Debug)]
+/// A team's players, each position's best first (its depth chart). The
+/// league builds one from a roster ([`Squad::placeholder`] makes an
+/// exhibition squad).
+#[derive(Clone, Debug, Default)]
 pub struct Squad {
     pub players: Vec<(Position, Profile)>,
+    /// Who returns kicks and punts (the special-teams depth chart); `None`
+    /// takes the back of the depth chart at the returner's position.
+    pub returner: Option<Profile>,
 }
 
 impl Squad {
@@ -271,10 +277,14 @@ impl Squad {
                         profile.skills.finesse = (profile.skills.finesse - 0.1).max(0.0);
                     }
                 }
+                profile.id = players.len() as u32 + 1;
                 players.push((position, profile));
             }
         }
-        Self { players }
+        Self {
+            players,
+            returner: None,
+        }
     }
 
     /// Profiles for `roles`, taking each position's players in depth order.
@@ -293,6 +303,9 @@ impl Squad {
         roles
             .iter()
             .map(|role| {
+                if let (Role::Ret(_), Some(r)) = (role, self.returner) {
+                    return r;
+                }
                 let position = role.position();
                 let nth = used[position as usize];
                 used[position as usize] += 1;

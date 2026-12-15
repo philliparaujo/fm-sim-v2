@@ -1,0 +1,897 @@
+//! A run (D6: one season): generate the league, draft, play 14 weeks with
+//! training, the playoffs, and the awards (plan §6's run flow).
+//!
+//! [`Run`] holds everything and saves to versioned JSON ([`Run::save`],
+//! [`Run::load`]; `SAVE_VERSION`). Every random draw comes from the run's
+//! seed: generation and the draft order from fixed streams, each game from
+//! its own key (`game_seed`), each week's practice from another
+//! (`PRACTICE`), so a run replays exactly.
+//!
+//! A week ([`Run::sim_week`]):
+//! 1. Training for every team: the human team's plan, or the CPU's
+//!    (`training::cpu_plan`). Focus growth, move unlocks, practice
+//!    injuries.
+//! 2. The games, all headless and Smart-called, with each team's
+//!    tendencies, aggressiveness, install bonus and practice intensity
+//!    (energy at kickoff). Fatigue is on; injuries follow the run's toggle
+//!    (D16).
+//! 3. Injuries: players who sat count down a game; new ones are out for
+//!    the weeks the game drew.
+//!
+//! Standings ([`Run::standings`]) rank by win percentage, then
+//! head-to-head among the tied teams, point differential, and a seeded
+//! coin. The playoffs (D8): the three division winners by record, then
+//! the best other team; semifinals 1 v 4 and 2 v 3 at the higher seed,
+//! then the final.
+
+use serde::{Deserialize, Serialize};
+use sim::calling::CallMode;
+use sim::game::{Game, GameConfig, TeamStats};
+use sim::personnel::Squad;
+use sim::player_stats::PlayerLine;
+use sim::players::Position;
+use sim::rng::{Pcg32, splitmix64};
+use sim::wear::{Injury, Wear};
+
+use crate::config::LeagueConfig;
+use crate::depth;
+use crate::draft::{self, Draft, Pick};
+use crate::player::{DraftSlot, Player, number_for};
+use crate::schedule::{self, Schedule};
+use crate::stats::{self, Awards, SeasonStats};
+use crate::team::{self, Team};
+use crate::training::{self, ScoutingReport, TrainingPlan};
+
+pub const SAVE_VERSION: u32 = 1;
+const GENERATE: u64 = 0x6e6e_0000;
+const SCHEDULE: u64 = 0x5c4e_0000;
+const DRAFT: u64 = 0xd4af_0000;
+const PRACTICE: u64 = 0x9ac7_0000;
+const GAMES: u64 = 0x6a3e_0000_0000;
+const COIN: u64 = 0xc014_0000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stage {
+    Draft,
+    Regular,
+    Playoffs,
+    Done,
+}
+
+/// One game's box score.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameResult {
+    /// Regular-season week (0-based), or the week after the season for the
+    /// playoffs.
+    pub week: usize,
+    /// Playoff round (0 the semifinals), if a playoff game.
+    pub round: Option<u8>,
+    pub home: usize,
+    pub away: usize,
+    pub seed: u64,
+    /// [home, away].
+    pub score: [u16; 2],
+    pub periods: u8,
+    pub stats: [TeamStats; 2],
+    pub players: [Vec<PlayerLine>; 2],
+    pub injuries: Vec<Injury>,
+}
+
+impl GameResult {
+    pub fn winner(&self) -> Option<usize> {
+        match self.score[0].cmp(&self.score[1]) {
+            std::cmp::Ordering::Greater => Some(self.home),
+            std::cmp::Ordering::Less => Some(self.away),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Standing {
+    pub team: usize,
+    pub division: usize,
+    pub wins: u32,
+    pub losses: u32,
+    pub ties: u32,
+    pub points_for: u32,
+    pub points_against: u32,
+    pub division_wins: u32,
+    pub division_losses: u32,
+    pub division_ties: u32,
+}
+
+impl Standing {
+    pub fn games(&self) -> u32 {
+        self.wins + self.losses + self.ties
+    }
+
+    pub fn pct(&self) -> f32 {
+        if self.games() == 0 {
+            return 0.0;
+        }
+        (self.wins as f32 + 0.5 * self.ties as f32) / self.games() as f32
+    }
+
+    pub fn diff(&self) -> i32 {
+        self.points_for as i32 - self.points_against as i32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub version: u32,
+    pub seed: u64,
+    pub config: LeagueConfig,
+    /// The team the player runs; `None` for an all-CPU run.
+    pub human: Option<usize>,
+    /// Injuries on (D16).
+    pub injuries: bool,
+    pub stage: Stage,
+    /// Regular-season weeks played.
+    pub week: usize,
+    pub teams: Vec<Team>,
+    /// Everyone generated, by id − 1: rosters and the draft pool.
+    pub players: Vec<Player>,
+    pub schedule: Schedule,
+    pub draft: Draft,
+    pub results: Vec<GameResult>,
+    /// Playoff seeds, best first.
+    pub seeds: Vec<usize>,
+    pub champion: Option<usize>,
+    pub season: SeasonStats,
+    pub postseason: SeasonStats,
+    pub awards: Option<Awards>,
+    /// What happened, newest last ("Week 3: J. Smith (RB, ALB) out 2 weeks").
+    pub news: Vec<String>,
+}
+
+impl Run {
+    /// A new league: teams, base rosters, the draft pool and order, and
+    /// the schedule.
+    pub fn new(seed: u64, human: Option<usize>) -> Self {
+        let config = LeagueConfig::standard();
+        let mut rng = Pcg32::derive(seed, GENERATE);
+        let mut teams = team::identities(config.teams, &mut rng);
+        let mut next_id = 1;
+        let mut players = team::base_rosters(&mut teams, &mut next_id, &mut rng);
+        let prospects = team::prospects(&mut next_id, &mut rng);
+        let pool = prospects.iter().map(|p| p.id).collect();
+        players.extend(prospects);
+        let schedule = schedule::generate(&config, &mut Pcg32::derive(seed, SCHEDULE));
+        let draft = Draft::new(config.teams, pool, &mut Pcg32::derive(seed, DRAFT));
+        let human = human.filter(|&h| h < config.teams);
+        Self {
+            version: SAVE_VERSION,
+            seed,
+            config,
+            human,
+            injuries: true,
+            stage: Stage::Draft,
+            week: 0,
+            teams,
+            players,
+            schedule,
+            draft,
+            results: Vec::new(),
+            seeds: Vec::new(),
+            champion: None,
+            season: SeasonStats::new(),
+            postseason: SeasonStats::new(),
+            awards: None,
+            news: Vec::new(),
+        }
+    }
+
+    pub fn save(&self) -> String {
+        serde_json::to_string(self).expect("a run serializes")
+    }
+
+    pub fn load(json: &str) -> Result<Run, String> {
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let version = v.get("version").and_then(serde_json::Value::as_u64);
+        if version != Some(u64::from(SAVE_VERSION)) {
+            return Err(format!(
+                "save version {version:?} isn't {SAVE_VERSION} (this build's)"
+            ));
+        }
+        serde_json::from_value(v).map_err(|e| e.to_string())
+    }
+
+    pub fn player(&self, id: u32) -> Option<&Player> {
+        self.players.get((id as usize).checked_sub(1)?)
+    }
+
+    fn player_mut(&mut self, id: u32) -> Option<&mut Player> {
+        self.players.get_mut((id as usize).checked_sub(1)?)
+    }
+
+    pub fn roster(&self, team: usize) -> Vec<&Player> {
+        self.teams[team]
+            .roster
+            .iter()
+            .filter_map(|&id| self.player(id))
+            .collect()
+    }
+
+    /// Prospects still in the draft pool.
+    pub fn pool(&self) -> Vec<&Player> {
+        self.draft
+            .pool
+            .iter()
+            .filter_map(|&id| self.player(id))
+            .collect()
+    }
+
+    // ---- Draft ----
+
+    /// The CPU makes picks until the human team is on the clock or the
+    /// draft ends. Returns the picks made.
+    pub fn draft_until_human(&mut self) -> Vec<Pick> {
+        let mut made = Vec::new();
+        while self.stage == Stage::Draft {
+            match self.draft.on_clock() {
+                Some(t) if Some(t) != self.human => made.extend(self.cpu_pick(t)),
+                Some(_) => break,
+                None => {
+                    self.finish_draft();
+                    break;
+                }
+            }
+        }
+        made
+    }
+
+    /// The human team's pick.
+    pub fn draft_pick(&mut self, player: u32) -> Result<Pick, String> {
+        let t = self.draft.on_clock().ok_or("the draft is over")?;
+        if Some(t) != self.human {
+            return Err("it isn't your pick".into());
+        }
+        if !self.draft.pool.contains(&player) {
+            return Err(format!("player {player} isn't available"));
+        }
+        let position = self
+            .player(player)
+            .map(|p| p.position)
+            .ok_or("no such player")?;
+        if !draft::allowed(&self.roster(t), position) {
+            return Err(format!("your {} group is full", position.label()));
+        }
+        Ok(self.take(t, player))
+    }
+
+    /// The best pick for the team on the clock, by its strategy.
+    pub fn suggest(&self) -> Option<u32> {
+        let t = self.draft.on_clock()?;
+        let mut rng = self.draft_rng();
+        draft::choose(
+            &self.roster(t),
+            self.teams[t].strategy,
+            &self.pool(),
+            &mut rng,
+        )
+    }
+
+    /// Finishes the draft, picking for the human team too.
+    pub fn auto_draft(&mut self) -> Vec<Pick> {
+        let mut made = Vec::new();
+        while let Some(t) = self.draft.on_clock() {
+            made.extend(self.cpu_pick(t));
+        }
+        self.finish_draft();
+        made
+    }
+
+    fn draft_rng(&self) -> Pcg32 {
+        Pcg32::derive(self.seed, DRAFT ^ (self.draft.picks.len() as u64 + 1) << 20)
+    }
+
+    fn cpu_pick(&mut self, t: usize) -> Option<Pick> {
+        let mut rng = self.draft_rng();
+        let choice = draft::choose(
+            &self.roster(t),
+            self.teams[t].strategy,
+            &self.pool(),
+            &mut rng,
+        );
+        match choice {
+            Some(id) => Some(self.take(t, id)),
+            None => {
+                // Nobody fits under the caps: the team passes.
+                self.draft.picks.push(Pick {
+                    round: self.draft.round(),
+                    overall: self.draft.picks.len() as u16 + 1,
+                    team: t,
+                    player: 0,
+                });
+                None
+            }
+        }
+    }
+
+    fn take(&mut self, t: usize, id: u32) -> Pick {
+        let pick = Pick {
+            round: self.draft.round(),
+            overall: self.draft.picks.len() as u16 + 1,
+            team: t,
+            player: id,
+        };
+        self.draft.picks.push(pick);
+        self.draft.pool.retain(|&p| p != id);
+        let taken: Vec<u8> = self.roster(t).iter().map(|p| p.number).collect();
+        let mut rng = self.draft_rng();
+        let p = self.player_mut(id).expect("pool ids exist");
+        p.team = Some(t);
+        p.drafted = Some(DraftSlot {
+            round: pick.round,
+            pick: pick.overall,
+            team: t,
+        });
+        p.number = number_for(p.position, &taken, &mut rng);
+        self.teams[t].roster.push(id);
+        if self.draft.done() {
+            self.finish_draft();
+        }
+        pick
+    }
+
+    fn finish_draft(&mut self) {
+        if self.stage == Stage::Draft {
+            self.stage = Stage::Regular;
+            self.news.push("The draft is complete.".into());
+        }
+    }
+
+    // ---- Depth chart and training ----
+
+    pub fn set_depth(
+        &mut self,
+        team: usize,
+        position: Position,
+        order: Vec<u32>,
+    ) -> Result<(), String> {
+        let t = self.teams.get(team).ok_or("no such team")?;
+        if order.iter().any(|id| !t.roster.contains(id)) {
+            return Err("that order lists players not on the roster".into());
+        }
+        let t = &mut self.teams[team];
+        if order.is_empty() {
+            t.depth.manual.remove(&position);
+        } else {
+            t.depth.manual.insert(position, order);
+        }
+        Ok(())
+    }
+
+    pub fn set_fullback(&mut self, team: usize, player: Option<u32>) -> Result<(), String> {
+        if let Some(id) = player {
+            let ok = self.teams.get(team).is_some_and(|t| t.roster.contains(&id))
+                && self
+                    .player(id)
+                    .is_some_and(|p| matches!(p.position, Position::Rb | Position::Te));
+            if !ok {
+                return Err("the fullback must be one of your RBs or TEs".into());
+            }
+        }
+        self.teams[team].depth.fullback = player;
+        Ok(())
+    }
+
+    pub fn set_returner(&mut self, team: usize, player: Option<u32>) -> Result<(), String> {
+        if let Some(id) = player
+            && !self.teams.get(team).is_some_and(|t| t.roster.contains(&id))
+        {
+            return Err("the returner must be on your roster".into());
+        }
+        self.teams[team].depth.returner = player;
+        Ok(())
+    }
+
+    pub fn set_training(&mut self, team: usize, plan: TrainingPlan) -> Result<(), String> {
+        if plan.focus.len() > training::FOCUS_POINTS {
+            return Err(format!("at most {} focus points", training::FOCUS_POINTS));
+        }
+        self.teams.get_mut(team).ok_or("no such team")?.training = plan;
+        Ok(())
+    }
+
+    /// The squad `team` would field this week (its install against
+    /// `opponent`'s tendencies).
+    pub fn squad(&self, team: usize, opponent: Option<usize>) -> Squad {
+        let t = &self.teams[team];
+        let bonus = match opponent {
+            Some(o) => training::install_bonus(t.training.install, &self.teams[o].tendencies),
+            None => [0.0; crate::ratings::ATTRS],
+        };
+        depth::squad(&t.depth, &self.roster(team), &bonus)
+    }
+
+    /// This week's games: (home, away).
+    pub fn upcoming(&self) -> Vec<(usize, usize)> {
+        match self.stage {
+            Stage::Regular => self
+                .schedule
+                .games_in_week(self.week)
+                .map(|g| (g.home, g.away))
+                .collect(),
+            Stage::Playoffs => self.playoff_round(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn opponent(&self, team: usize) -> Option<usize> {
+        self.upcoming().into_iter().find_map(|(h, a)| {
+            if h == team {
+                Some(a)
+            } else if a == team {
+                Some(h)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn scouting(&self, team: usize) -> Option<ScoutingReport> {
+        let o = self.opponent(team)?;
+        Some(training::scouting_report(
+            o,
+            &self.teams[o].tendencies,
+            &self.roster(o),
+        ))
+    }
+
+    // ---- The season ----
+
+    fn game_seed(&self, key: u64) -> u64 {
+        splitmix64(self.seed ^ GAMES ^ key)
+    }
+
+    /// Plays the next week (or playoff round). Returns the indices of its
+    /// games in `results`.
+    pub fn sim_week(&mut self) -> Result<Vec<usize>, String> {
+        match self.stage {
+            Stage::Draft => return Err("finish the draft first".into()),
+            Stage::Done => return Err("the season is over".into()),
+            _ => {}
+        }
+        let games = self.upcoming();
+        let label = self.week_label();
+        let round = (self.stage == Stage::Playoffs).then_some(self.round());
+        let key_base = match round {
+            Some(r) => 1000 + u64::from(r) * 16,
+            None => self.week as u64 * 16,
+        };
+        let playing: Vec<usize> = games.iter().flat_map(|&(h, a)| [h, a]).collect();
+        // 1. Training.
+        let mut practice = Pcg32::derive(self.seed, PRACTICE ^ key_base);
+        for &t in &playing {
+            let opponent = self.opponent(t).expect("playing teams have opponents");
+            if Some(t) != self.human {
+                let plan = training::cpu_plan(&self.roster(t), &self.teams[opponent].tendencies);
+                self.teams[t].training = plan;
+            }
+            let plan = self.teams[t].training.clone();
+            let ids = self.teams[t].roster.clone();
+            let mut unlocked = Vec::new();
+            {
+                let mut mine: Vec<&mut Player> = self
+                    .players
+                    .iter_mut()
+                    .filter(|p| ids.contains(&p.id))
+                    .collect();
+                unlocked.extend(training::train(&mut mine, &plan));
+            }
+            for (id, m) in unlocked {
+                let p = self.player(id).expect("trained players exist");
+                let line = format!(
+                    "{label}: {} ({}) learned the {}",
+                    p.name,
+                    self.tag(p),
+                    m.label()
+                );
+                self.news.push(line);
+            }
+            if self.injuries {
+                let hurt =
+                    training::practice_injuries(&self.roster(t), plan.intensity, &mut practice);
+                for id in hurt {
+                    let p = self.player_mut(id).expect("roster ids exist");
+                    p.out = 1;
+                    let p = self.player(id).expect("roster ids exist");
+                    let line = format!(
+                        "{label}: {} ({}) hurt in practice, out this week",
+                        p.name,
+                        self.tag(p)
+                    );
+                    self.news.push(line);
+                }
+            }
+        }
+        // 2. The games.
+        let sitting: Vec<u32> = self
+            .players
+            .iter()
+            .filter(|p| p.out > 0)
+            .map(|p| p.id)
+            .collect();
+        let mut indices = Vec::new();
+        for (k, &(home, away)) in games.iter().enumerate() {
+            let result = self.play(home, away, round, key_base + k as u64);
+            indices.push(self.results.len());
+            self.results.push(result);
+        }
+        // 3. Injuries and stats.
+        for id in sitting {
+            if let Some(p) = self.player_mut(id) {
+                p.out = p.out.saturating_sub(1);
+            }
+        }
+        for &i in &indices {
+            let r = self.results[i].clone();
+            for inj in &r.injuries {
+                let team = [r.home, r.away][inj.team];
+                let weeks = inj.weeks;
+                if let Some(p) = self.player_mut(inj.id) {
+                    p.out = p.out.max(weeks);
+                }
+                let p = self.player(inj.id).expect("injured players exist");
+                let how_long = match weeks {
+                    0 => "for the rest of the game".to_string(),
+                    1 => "1 week".to_string(),
+                    n => format!("{n} weeks"),
+                };
+                let line = format!(
+                    "{label}: {} ({}, {}) out {how_long}",
+                    p.name,
+                    p.position_label(),
+                    self.teams[team].abbr
+                );
+                self.news.push(line);
+            }
+            let book = if round.is_some() {
+                &mut self.postseason
+            } else {
+                &mut self.season
+            };
+            for side in &r.players {
+                stats::add_game(book, side);
+            }
+        }
+        self.advance();
+        Ok(indices)
+    }
+
+    /// Plays weeks until the season is over.
+    pub fn sim_to_end(&mut self) -> Result<(), String> {
+        if self.stage == Stage::Draft {
+            self.auto_draft();
+        }
+        while self.stage != Stage::Done {
+            self.sim_week()?;
+        }
+        Ok(())
+    }
+
+    /// The game `home` v `away` with this week's lineups and plans.
+    pub fn matchup(&self, home: usize, away: usize, playoff: bool) -> ([Squad; 2], GameConfig) {
+        let squads = [self.squad(home, Some(away)), self.squad(away, Some(home))];
+        let (h, a) = (&self.teams[home], &self.teams[away]);
+        let config = GameConfig {
+            playoff,
+            modes: [CallMode::Smart; 2],
+            tendencies: [h.tendencies, a.tendencies],
+            aggression: [h.aggression, a.aggression],
+            coach: None,
+            wear: Wear {
+                fatigue: true,
+                injuries: self.injuries,
+                fresh: [h.training.intensity.fresh(), a.training.intensity.fresh()],
+            },
+        };
+        (squads, config)
+    }
+
+    fn play(&self, home: usize, away: usize, round: Option<u8>, key: u64) -> GameResult {
+        let (squads, config) = self.matchup(home, away, round.is_some());
+        let seed = self.game_seed(key);
+        let mut game = Game::new(seed, squads, config);
+        let b = game.play_out();
+        GameResult {
+            week: self.week,
+            round,
+            home,
+            away,
+            seed,
+            score: b.score,
+            periods: b.periods,
+            stats: b.stats,
+            players: b.players,
+            injuries: b.injuries,
+        }
+    }
+
+    fn tag(&self, p: &Player) -> String {
+        match p.team {
+            Some(t) => format!("{}, {}", p.position_label(), self.teams[t].abbr),
+            None => p.position_label().to_string(),
+        }
+    }
+
+    pub fn week_label(&self) -> String {
+        match self.stage {
+            Stage::Playoffs if self.round() + 1 == self.rounds() => "Final".into(),
+            Stage::Playoffs => "Semifinals".into(),
+            _ => format!("Week {}", self.week + 1),
+        }
+    }
+
+    fn rounds(&self) -> u8 {
+        self.config.playoff_rounds() as u8
+    }
+
+    /// The playoff round being played (0 the first).
+    pub fn round(&self) -> u8 {
+        self.results
+            .iter()
+            .filter_map(|r| r.round)
+            .max()
+            .map_or(0, |r| {
+                let games = self.results.iter().filter(|g| g.round == Some(r)).count();
+                if games >= self.config.playoff_teams >> (r + 1) {
+                    r + 1
+                } else {
+                    r
+                }
+            })
+    }
+
+    /// This round's playoff games: (home, away), the better seed at home.
+    fn playoff_round(&self) -> Vec<(usize, usize)> {
+        let mut alive = self.seeds.clone();
+        for r in 0..self.round() {
+            let winners: Vec<usize> = self
+                .results
+                .iter()
+                .filter(|g| g.round == Some(r))
+                .filter_map(GameResult::winner)
+                .collect();
+            alive.retain(|t| winners.contains(t));
+        }
+        let n = alive.len();
+        (0..n / 2).map(|i| (alive[i], alive[n - 1 - i])).collect()
+    }
+
+    fn advance(&mut self) {
+        match self.stage {
+            Stage::Regular => {
+                self.week += 1;
+                if self.week >= self.schedule.weeks() {
+                    self.seeds = self.playoff_seeds();
+                    let names: Vec<&str> = self
+                        .seeds
+                        .iter()
+                        .map(|&t| self.teams[t].abbr.as_str())
+                        .collect();
+                    self.news
+                        .push(format!("Playoff seeds: {}", names.join(", ")));
+                    self.stage = Stage::Playoffs;
+                }
+            }
+            Stage::Playoffs => {
+                let last = self
+                    .results
+                    .iter()
+                    .rev()
+                    .find(|r| r.round.is_some())
+                    .cloned();
+                if self.round() >= self.rounds()
+                    && let Some(final_game) = last
+                {
+                    let champ = final_game.winner().expect("playoff games have a winner");
+                    self.champion = Some(champ);
+                    self.news.push(format!(
+                        "{} win the championship!",
+                        self.teams[champ].name()
+                    ));
+                    self.stage = Stage::Done;
+                    self.awards = Some(self.compute_awards());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn compute_awards(&self) -> Awards {
+        let table = self.standings();
+        let mut wins = vec![0.0; self.teams.len()];
+        for s in &table {
+            wins[s.team] = s.wins as f32 + 0.5 * s.ties as f32;
+        }
+        let mut snaps = vec![(0u32, 0u32); self.teams.len()];
+        for r in self.results.iter().filter(|r| r.round.is_none()) {
+            for (side, team) in [r.home, r.away].into_iter().enumerate() {
+                let o = r.players[side]
+                    .iter()
+                    .map(|l| l.snaps_offense)
+                    .max()
+                    .unwrap_or(0);
+                let d = r.players[side]
+                    .iter()
+                    .map(|l| l.snaps_defense)
+                    .max()
+                    .unwrap_or(0);
+                snaps[team].0 += o;
+                snaps[team].1 += d;
+            }
+        }
+        stats::awards(&self.season, &self.players, &wins, &snaps)
+    }
+
+    // ---- Standings ----
+
+    pub fn division_of(&self, team: usize) -> usize {
+        self.schedule
+            .divisions
+            .iter()
+            .position(|d| d.contains(&team))
+            .unwrap_or(0)
+    }
+
+    fn records(&self) -> Vec<Standing> {
+        let mut table: Vec<Standing> = (0..self.teams.len())
+            .map(|t| Standing {
+                team: t,
+                division: self.division_of(t),
+                ..Default::default()
+            })
+            .collect();
+        for r in self.results.iter().filter(|r| r.round.is_none()) {
+            let same = self.division_of(r.home) == self.division_of(r.away);
+            for (side, t) in [r.home, r.away].into_iter().enumerate() {
+                let (mine, theirs) = (r.score[side], r.score[1 - side]);
+                let s = &mut table[t];
+                s.points_for += u32::from(mine);
+                s.points_against += u32::from(theirs);
+                let (w, l, d) = match mine.cmp(&theirs) {
+                    std::cmp::Ordering::Greater => (1, 0, 0),
+                    std::cmp::Ordering::Less => (0, 1, 0),
+                    std::cmp::Ordering::Equal => (0, 0, 1),
+                };
+                s.wins += w;
+                s.losses += l;
+                s.ties += d;
+                if same {
+                    s.division_wins += w;
+                    s.division_losses += l;
+                    s.division_ties += d;
+                }
+            }
+        }
+        table
+    }
+
+    /// Win share in games among `group`.
+    fn head_to_head(&self, team: usize, group: &[usize]) -> f32 {
+        let (mut w, mut n) = (0.0, 0.0);
+        for r in self.results.iter().filter(|r| r.round.is_none()) {
+            let side = if r.home == team && group.contains(&r.away) {
+                0
+            } else if r.away == team && group.contains(&r.home) {
+                1
+            } else {
+                continue;
+            };
+            n += 1.0;
+            w += match r.score[side].cmp(&r.score[1 - side]) {
+                std::cmp::Ordering::Greater => 1.0,
+                std::cmp::Ordering::Equal => 0.5,
+                std::cmp::Ordering::Less => 0.0,
+            };
+        }
+        if n == 0.0 { 0.5 } else { w / n }
+    }
+
+    /// Ranks `teams` best first (the tiebreaks in the module header).
+    fn rank(&self, table: &[Standing], mut teams: Vec<usize>) -> Vec<usize> {
+        let coin = |t: usize| splitmix64(self.seed ^ COIN ^ t as u64);
+        teams.sort_by(|&a, &b| table[b].pct().total_cmp(&table[a].pct()));
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < teams.len() {
+            let pct = table[teams[i]].pct();
+            let tied: Vec<usize> = teams[i..]
+                .iter()
+                .copied()
+                .take_while(|&t| table[t].pct() == pct)
+                .collect();
+            let mut group = tied.clone();
+            group.sort_by(|&a, &b| {
+                self.head_to_head(b, &tied)
+                    .total_cmp(&self.head_to_head(a, &tied))
+                    .then(table[b].diff().cmp(&table[a].diff()))
+                    .then(coin(a).cmp(&coin(b)))
+            });
+            i += tied.len();
+            out.extend(group);
+        }
+        out
+    }
+
+    /// Every team, best first.
+    pub fn standings(&self) -> Vec<Standing> {
+        let table = self.records();
+        self.rank(&table, (0..self.teams.len()).collect())
+            .into_iter()
+            .map(|t| table[t].clone())
+            .collect()
+    }
+
+    fn playoff_seeds(&self) -> Vec<usize> {
+        let table = self.records();
+        let mut winners: Vec<usize> = self
+            .schedule
+            .divisions
+            .iter()
+            .map(|d| self.rank(&table, d.clone())[0])
+            .collect();
+        winners = self.rank(&table, winners);
+        let rest: Vec<usize> = (0..self.teams.len())
+            .filter(|t| !winners.contains(t))
+            .collect();
+        let wild = self.rank(&table, rest);
+        let need = self.config.playoff_teams.saturating_sub(winners.len());
+        winners.extend(wild.into_iter().take(need));
+        winners.truncate(self.config.playoff_teams);
+        winners
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_run_goes_from_the_draft_to_a_champion() {
+        let mut run = Run::new(11, Some(0));
+        let made = run.draft_until_human();
+        assert_eq!(run.draft.on_clock(), Some(0));
+        assert_eq!(made.len(), run.draft.picks.len());
+        let pick = run.suggest().unwrap();
+        run.draft_pick(pick).unwrap();
+        assert!(run.draft_pick(pick).is_err(), "not our turn, or taken");
+        run.auto_draft();
+        assert_eq!(run.stage, Stage::Regular);
+        for t in &run.teams {
+            assert_eq!(t.roster.len(), 35 + draft::ROUNDS, "{}", t.abbr);
+        }
+        // Save mid-season and pick up from the save.
+        run.sim_week().unwrap();
+        let saved = run.save();
+        let mut resumed = Run::load(&saved).unwrap();
+        assert_eq!(resumed, run);
+        run.sim_to_end().unwrap();
+        resumed.sim_to_end().unwrap();
+        assert_eq!(
+            run.champion, resumed.champion,
+            "a run replays from its save"
+        );
+        assert_eq!(run.stage, Stage::Done);
+        assert_eq!(run.results.len(), 84 + 3);
+        let champ = run.champion.unwrap();
+        assert!(run.seeds.contains(&champ));
+        let awards = run.awards.as_ref().unwrap();
+        assert!(awards.mvp.is_some() && awards.defensive_player.is_some());
+        assert_eq!(awards.all_league.len(), 24);
+        let table = run.standings();
+        assert_eq!(table.iter().map(Standing::games).sum::<u32>(), 2 * 84);
+        assert!(table[0].pct() >= table[11].pct());
+    }
+
+    #[test]
+    fn saves_from_another_version_are_refused() {
+        let run = Run::new(1, None);
+        let saved = run.save().replacen("\"version\":1", "\"version\":99", 1);
+        assert!(Run::load(&saved).is_err());
+    }
+}

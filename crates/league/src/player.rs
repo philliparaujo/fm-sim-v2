@@ -1,0 +1,175 @@
+//! League players: identity, body, ratings, moves, injury status, and the
+//! sim profile they play with.
+//!
+//! Generation: a player of quality `q` (0 an average starter, 1 per σ;
+//! `ratings::generate`) with a body drawn around his position's size
+//! (`HEIGHT_SD`, `WEIGHT_SD`). There's no hidden potential (D20): what the
+//! ratings show is what plays, and training moves them.
+
+use serde::{Deserialize, Serialize};
+use sim::players::Position;
+use sim::rng::Pcg32;
+use sim::skills::Profile;
+
+use crate::names;
+use crate::ratings::{self, Attr, Body, Move, Ratings, Style};
+
+const HEIGHT_SD: f32 = 1.8;
+const WEIGHT_SD: f32 = 12.0;
+
+/// Where a drafted player went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftSlot {
+    pub round: u8,
+    /// Overall pick, from 1.
+    pub pick: u16,
+    pub team: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Player {
+    pub id: u32,
+    pub name: String,
+    pub number: u8,
+    pub position: Position,
+    /// Defensive line build (ends and tackles).
+    pub style: Option<Style>,
+    /// Inches.
+    pub height: f32,
+    /// Pounds.
+    pub weight: f32,
+    pub ratings: Ratings,
+    pub moves: Vec<Move>,
+    pub team: Option<usize>,
+    /// Came through this run's draft.
+    pub rookie: bool,
+    pub drafted: Option<DraftSlot>,
+    /// Games still to miss through injury.
+    pub out: u8,
+}
+
+impl Player {
+    /// A new player of quality `q` (ratings, body and name from `rng`).
+    pub fn generate(
+        id: u32,
+        position: Position,
+        style: Option<Style>,
+        q: f32,
+        rng: &mut Pcg32,
+    ) -> Self {
+        let r = ratings::generate(position, style, q, rng);
+        Self::with_ratings(id, position, style, r, rng)
+    }
+
+    pub fn with_ratings(
+        id: u32,
+        position: Position,
+        style: Option<Style>,
+        r: Ratings,
+        rng: &mut Pcg32,
+    ) -> Self {
+        let (h, w) = ratings::body_mean(position, style);
+        let height = (h + rng.normal() * HEIGHT_SD).round();
+        // Stronger players carry a little more weight.
+        let strength = r[Attr::Str as usize] - ratings::mean(position, style)[Attr::Str as usize];
+        let weight = (w + rng.normal() * WEIGHT_SD + strength * 40.0).round();
+        let mut p = Self {
+            id,
+            name: names::player_name(rng),
+            number: 0,
+            position,
+            style,
+            height,
+            weight,
+            ratings: r,
+            moves: Vec::new(),
+            team: None,
+            rookie: false,
+            drafted: None,
+            out: 0,
+        };
+        p.unlock();
+        p
+    }
+
+    /// Adds any moves his ratings have earned; returns the new ones.
+    pub fn unlock(&mut self) -> Vec<Move> {
+        let carrier = matches!(
+            self.position,
+            Position::Qb | Position::Rb | Position::Wr | Position::Te
+        );
+        let mut new = Vec::new();
+        if !carrier {
+            return new;
+        }
+        for m in Move::ALL {
+            if !self.moves.contains(&m) && m.earned(&self.ratings) {
+                self.moves.push(m);
+                new.push(m);
+            }
+        }
+        new
+    }
+
+    pub fn rating(&self, a: Attr) -> f32 {
+        self.ratings[a as usize]
+    }
+
+    pub fn ovr(&self) -> u8 {
+        ratings::ovr(self.position, &self.ratings)
+    }
+
+    /// The position as shown: DE and DT for the line.
+    pub fn position_label(&self) -> &'static str {
+        match self.style {
+            Some(Style::Edge) => "DE",
+            Some(Style::Interior) => "DT",
+            None => self.position.label(),
+        }
+    }
+
+    /// "J. Smith".
+    pub fn short_name(&self) -> String {
+        let mut parts = self.name.splitn(2, ' ');
+        let first = parts.next().unwrap_or("");
+        let last = parts.next().unwrap_or("");
+        format!("{}. {last}", first.chars().next().unwrap_or('?'))
+    }
+
+    /// The sim profile, with `bonus` added to his ratings (this week's
+    /// game-plan install).
+    pub fn profile(&self, bonus: &Ratings) -> Profile {
+        let r: Ratings = core::array::from_fn(|i| (self.ratings[i] + bonus[i]).clamp(0.0, 1.0));
+        let body = Body {
+            position: self.position,
+            style: self.style,
+            height: self.height,
+            weight: self.weight,
+        };
+        ratings::profile(self.id, &body, &r, &self.moves)
+    }
+}
+
+/// A jersey number for `position` not in `taken`.
+pub fn number_for(position: Position, taken: &[u8], rng: &mut Pcg32) -> u8 {
+    let ranges: &[(u8, u8)] = match position {
+        Position::Qb | Position::K | Position::P => &[(1, 19)],
+        Position::Rb => &[(20, 49), (1, 9)],
+        Position::Wr => &[(10, 19), (80, 89), (1, 9)],
+        Position::Te => &[(80, 89), (40, 49)],
+        Position::Ol => &[(60, 79), (50, 59)],
+        Position::Dl => &[(90, 99), (50, 79)],
+        Position::Lb => &[(40, 59), (90, 99)],
+        Position::Cb => &[(20, 39), (1, 9)],
+        Position::S => &[(20, 49)],
+    };
+    let free: Vec<u8> = ranges
+        .iter()
+        .flat_map(|&(lo, hi)| lo..=hi)
+        .filter(|n| !taken.contains(n))
+        .collect();
+    if free.is_empty() {
+        return (1..=99).find(|n| !taken.contains(n)).unwrap_or(0);
+    }
+    free[rng.below(free.len() as u32) as usize]
+}

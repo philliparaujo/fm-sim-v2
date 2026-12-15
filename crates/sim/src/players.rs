@@ -12,8 +12,7 @@
 //! - The change in velocity each tick is split along his heading and across
 //!   it. Speeding up along it is limited by `accel`; braking and turning
 //!   (across it) by the larger `cut`, because players plant and redirect
-//!   harder than they accelerate. AGILITY will drive `cut` once ratings
-//!   exist.
+//!   harder than they accelerate. AGILITY sets `cut` (`league::ratings`).
 //! - Blocks and stumbles scale top speed and acceleration through
 //!   `speed_scale` and `accel_scale`, which the play sets every tick.
 //! - A player can jump ([`Players::jump`]): he leaves the ground at his
@@ -22,7 +21,7 @@
 
 use core::ops::Range;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::math::Vec2;
 use crate::rng::Pcg32;
@@ -73,7 +72,7 @@ impl Side {
 
 /// What a player is on the roster (his role on a given play is a
 /// [`crate::personnel::Role`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Position {
     Qb,
     Rb,
@@ -122,8 +121,9 @@ impl Position {
     }
 }
 
-/// A player's physical profile. Ratings will set these in Phase 6; until then
-/// [`Physical::placeholder`] draws them around position averages.
+/// A player's physical profile. The league layer sets these from ratings
+/// (`league::ratings`); [`Physical::placeholder`] draws them around
+/// position averages for exhibition squads.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Physical {
     /// Top speed, yards/s (about 10 for a 4.4 forty).
@@ -134,6 +134,21 @@ pub struct Physical {
     pub cut: f32,
     /// Body weight, pounds.
     pub mass: f32,
+    /// Pushing power for his size (STRENGTH), a multiplier on mass ×
+    /// acceleration in blocks, collisions and press coverage: 1 is average.
+    pub strength: f32,
+}
+
+impl Default for Physical {
+    fn default() -> Self {
+        Self {
+            speed: 9.0,
+            accel: 7.6,
+            cut: 11.4,
+            mass: 230.0,
+            strength: 1.0,
+        }
+    }
 }
 
 impl Physical {
@@ -157,13 +172,14 @@ impl Physical {
             accel,
             cut: accel * 1.5,
             mass: mass + rng.normal() * 10.0,
+            strength: 1.0,
         }
     }
 
-    /// Pushing power in blocks and collisions (mass × acceleration), a
-    /// stand-in for STRENGTH until ratings exist.
+    /// Pushing power in blocks and collisions: mass × acceleration, scaled
+    /// by STRENGTH.
     pub fn force(&self) -> f32 {
-        self.mass * self.accel
+        self.mass * self.accel * self.strength
     }
 }
 
@@ -346,9 +362,18 @@ mod tests {
             accel: 8.0,
             cut: 12.0,
             mass: 200.0,
+            strength: 1.0,
         };
         let skills = Skills::placeholder(Position::Wr, &mut Pcg32::new(1, 1));
-        p.push(Position::Wr, Profile { phys, skills }, Vec2::ZERO);
+        p.push(
+            Position::Wr,
+            Profile {
+                phys,
+                skills,
+                ..Profile::default()
+            },
+            Vec2::ZERO,
+        );
         p
     }
 

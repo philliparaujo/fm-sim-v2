@@ -3,17 +3,19 @@
 //! Every team plays exactly once per week. Team order is shuffled from the run
 //! seed, so divisions and matchups differ every run.
 
-use crate::config::LeagueConfig;
+use serde::{Deserialize, Serialize};
 use sim::rng::Pcg32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use crate::config::LeagueConfig;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Game {
     pub week: usize,
     pub home: usize,
     pub away: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     /// `divisions[d]` lists the team ids in division `d`.
     pub divisions: Vec<Vec<usize>>,

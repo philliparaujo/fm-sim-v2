@@ -29,6 +29,7 @@ pub mod passing;
 pub mod personnel;
 pub mod play;
 pub mod playbook;
+pub mod player_stats;
 pub mod players;
 mod qb;
 pub mod rng;
@@ -36,6 +37,7 @@ mod run_game;
 pub mod skills;
 mod trench;
 pub mod units;
+pub mod wear;
 pub mod world;
 
 pub use world::World;

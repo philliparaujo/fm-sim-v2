@@ -1,8 +1,9 @@
 //! Football technique: the skill side of a player, next to his [`Physical`]
 //! body. Each field is a behavior setting in real units (yards, seconds,
-//! radians, probabilities) that the sim reads directly. Ratings (Phase 6) will
-//! map onto these by straight-line interpolation; until then
-//! [`Skills::placeholder`] draws them around position averages.
+//! radians, probabilities) that the sim reads directly. The league's ratings
+//! map onto these by straight-line interpolation (`league::ratings`);
+//! [`Skills::placeholder`] draws them around position averages for
+//! exhibition squads.
 //!
 //! Knob → what it drives:
 //! - `arm`: fastest release speed in yards/s (THROWPOWER). The trajectory
@@ -54,7 +55,7 @@ use crate::players::{Physical, Position};
 use crate::rng::Pcg32;
 use crate::units::GRAVITY;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Skills {
     pub arm: f32,
     pub accuracy: f32,
@@ -188,17 +189,43 @@ impl Skills {
     }
 }
 
-/// Everything the play needs to know about one player.
+/// Everything the game needs to know about one player.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Profile {
+    /// Who he is, for stats, fatigue and injuries: unique within a squad
+    /// (the league's player id; 0 means untracked).
+    pub id: u32,
     pub phys: Physical,
     pub skills: Skills,
+    /// Fatigue per snap, a multiplier (STAMINA): 1 is average, lower tires
+    /// slower (`game` fatigue).
+    pub drain: f32,
+    /// Injury risk, a multiplier (DURABILITY): 1 is average.
+    pub fragility: f32,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            phys: Physical::default(),
+            skills: Skills::default(),
+            drain: 1.0,
+            fragility: 1.0,
+        }
+    }
 }
 
 impl Profile {
     pub fn placeholder(position: Position, rng: &mut Pcg32) -> Self {
         let phys = Physical::placeholder(position, rng);
         let skills = Skills::placeholder(position, rng);
-        Self { phys, skills }
+        Self {
+            id: 0,
+            phys,
+            skills,
+            drain: 1.0,
+            fragility: 1.0,
+        }
     }
 }

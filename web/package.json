@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "wasm-hash": "node scripts/wasm-hash.mjs",
-    "game-speed": "node scripts/game-speed.mjs"
+    "game-speed": "node scripts/game-speed.mjs",
+    "league-run": "node scripts/league-run.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"

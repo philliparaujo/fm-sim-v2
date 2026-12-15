@@ -65,8 +65,10 @@ mod tests {
                 accel: 8.0,
                 cut: 12.0,
                 mass,
+                strength: 1.0,
             },
             skills: Skills::placeholder(Position::Lb, &mut Pcg32::new(1, 1)),
+            ..Profile::default()
         }
     }
 

@@ -1,7 +1,9 @@
 //! League shape. Only the Standard preset ships, but the generator works for any
 //! even team count split into equal-sized, even divisions.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueConfig {
     pub teams: usize,
     pub divisions: usize,

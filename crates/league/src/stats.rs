@@ -1,0 +1,364 @@
+//! Season stats, leaders, awards and percentiles (plan §6).
+//!
+//! - Season lines add up each game's [`PlayerLine`]s (box scores are kept
+//!   per game in `season::GameResult`).
+//! - Leaders: the top players in a [`Category`], with a minimum workload
+//!   for rate stats.
+//! - Awards ([`awards`]), regular season only:
+//!   - MVP: the best `offense_score`, plus `MVP_WIN` per team win.
+//!   - Offensive / Defensive Player of the Year: the best `offense_score`
+//!     (MVP excluded) and `defense_score`.
+//!   - Offensive / Defensive Rookie of the Year: the same among rookies.
+//!   - All-League team: the best at each starting slot (`ALL_LEAGUE`):
+//!     skill players and defenders by their scores, linemen, kickers and
+//!     punters by OVR among regulars (`REGULAR` of their team's snaps) and
+//!     kicking numbers.
+//! - Percentiles: where a player's rating sits among every generated
+//!   player at his position (the league and the draft pool).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use sim::player_stats::PlayerLine;
+use sim::players::Position;
+
+use crate::player::Player;
+use crate::ratings::Attr;
+
+const MVP_WIN: f32 = 8.0;
+const REGULAR: f32 = 0.5;
+const ALL_LEAGUE: [(Position, usize); 11] = [
+    (Position::Qb, 1),
+    (Position::Rb, 1),
+    (Position::Wr, 3),
+    (Position::Te, 1),
+    (Position::Ol, 5),
+    (Position::Dl, 4),
+    (Position::Lb, 3),
+    (Position::Cb, 2),
+    (Position::S, 2),
+    (Position::K, 1),
+    (Position::P, 1),
+];
+
+pub type SeasonStats = BTreeMap<u32, PlayerLine>;
+
+pub fn add_game(season: &mut SeasonStats, lines: &[PlayerLine]) {
+    for l in lines {
+        season.entry(l.id).or_default().add(l);
+        let s = season.get_mut(&l.id).expect("just added");
+        s.id = l.id;
+    }
+}
+
+/// Fantasy-style offensive production.
+pub fn offense_score(l: &PlayerLine) -> f32 {
+    l.pass_yards / 25.0 + 4.0 * l.pass_tds as f32 - 2.0 * l.interceptions_thrown as f32
+        + l.rush_yards / 10.0
+        + 6.0 * l.rush_tds as f32
+        + l.receiving_yards / 10.0
+        + 6.0 * l.receiving_tds as f32
+        + 0.5 * l.receptions as f32
+        - 2.0 * l.fumbles_lost as f32
+}
+
+pub fn defense_score(l: &PlayerLine) -> f32 {
+    l.tackles as f32
+        + l.tackles_for_loss as f32
+        + 4.0 * l.sacks as f32
+        + 0.5 * l.pressures as f32
+        + 5.0 * l.interceptions as f32
+        + 2.0 * l.passes_defended as f32
+        + 3.0 * l.forced_fumbles as f32
+        + 2.0 * l.fumble_recoveries as f32
+        + 6.0 * l.defensive_tds as f32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Category {
+    PassYards,
+    PassTds,
+    PasserRating,
+    RushYards,
+    RushTds,
+    Receptions,
+    ReceivingYards,
+    ReceivingTds,
+    Tackles,
+    Sacks,
+    Interceptions,
+    FieldGoals,
+    PuntAverage,
+}
+
+impl Category {
+    pub const ALL: [Category; 13] = [
+        Category::PassYards,
+        Category::PassTds,
+        Category::PasserRating,
+        Category::RushYards,
+        Category::RushTds,
+        Category::Receptions,
+        Category::ReceivingYards,
+        Category::ReceivingTds,
+        Category::Tackles,
+        Category::Sacks,
+        Category::Interceptions,
+        Category::FieldGoals,
+        Category::PuntAverage,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::PassYards => "Passing yards",
+            Category::PassTds => "Passing TDs",
+            Category::PasserRating => "Passer rating",
+            Category::RushYards => "Rushing yards",
+            Category::RushTds => "Rushing TDs",
+            Category::Receptions => "Receptions",
+            Category::ReceivingYards => "Receiving yards",
+            Category::ReceivingTds => "Receiving TDs",
+            Category::Tackles => "Tackles",
+            Category::Sacks => "Sacks",
+            Category::Interceptions => "Interceptions",
+            Category::FieldGoals => "Field goals",
+            Category::PuntAverage => "Punt average",
+        }
+    }
+
+    /// The stat, or `None` below the workload a rate stat needs (per game).
+    pub fn value(self, l: &PlayerLine) -> Option<f32> {
+        let games = l.games.max(1) as f32;
+        Some(match self {
+            Category::PassYards => l.pass_yards,
+            Category::PassTds => l.pass_tds as f32,
+            Category::PasserRating => {
+                if (l.pass_attempts as f32) < 14.0 * games {
+                    return None;
+                }
+                l.passer_rating()?
+            }
+            Category::RushYards => l.rush_yards,
+            Category::RushTds => l.rush_tds as f32,
+            Category::Receptions => l.receptions as f32,
+            Category::ReceivingYards => l.receiving_yards,
+            Category::ReceivingTds => l.receiving_tds as f32,
+            Category::Tackles => l.tackles as f32,
+            Category::Sacks => l.sacks as f32,
+            Category::Interceptions => l.interceptions as f32,
+            Category::FieldGoals => l.fg_made as f32,
+            Category::PuntAverage => {
+                if (l.punts as f32) < 2.0 * games {
+                    return None;
+                }
+                l.punt_yards / l.punts as f32
+            }
+        })
+    }
+}
+
+/// The top `n` in a category: (player id, value).
+pub fn leaders(season: &SeasonStats, category: Category, n: usize) -> Vec<(u32, f32)> {
+    let mut all: Vec<(u32, f32)> = season
+        .values()
+        .filter_map(|l| category.value(l).map(|v| (l.id, v)))
+        .filter(|&(_, v)| v > 0.0)
+        .collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    all.truncate(n);
+    all
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Awards {
+    pub mvp: Option<u32>,
+    pub offensive_player: Option<u32>,
+    pub defensive_player: Option<u32>,
+    pub offensive_rookie: Option<u32>,
+    pub defensive_rookie: Option<u32>,
+    /// (slot label, player id), by position.
+    pub all_league: Vec<(String, u32)>,
+}
+
+fn is_offense(p: Position) -> bool {
+    matches!(
+        p,
+        Position::Qb | Position::Rb | Position::Wr | Position::Te | Position::Ol
+    )
+}
+
+fn is_defense(p: Position) -> bool {
+    matches!(p, Position::Dl | Position::Lb | Position::Cb | Position::S)
+}
+
+fn best<'a>(
+    candidates: impl Iterator<Item = (&'a Player, &'a PlayerLine)>,
+    score: impl Fn(&Player, &PlayerLine) -> f32,
+) -> Option<u32> {
+    candidates
+        .map(|(p, l)| (score(p, l), p.id))
+        .filter(|(s, _)| *s > 0.0)
+        .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+        .map(|(_, id)| id)
+}
+
+/// The season's awards. `wins[team]` and `team_snaps[team]` (offense and
+/// defense snaps the team played) come from the standings and box scores.
+pub fn awards(
+    season: &SeasonStats,
+    players: &[Player],
+    wins: &[f32],
+    team_snaps: &[(u32, u32)],
+) -> Awards {
+    let with = || {
+        season.values().filter_map(|l| {
+            players
+                .iter()
+                .find(|p| p.id == l.id)
+                .filter(|p| p.team.is_some())
+                .map(|p| (p, l))
+        })
+    };
+    let off = |p: &Player, l: &PlayerLine| {
+        if is_offense(p.position) {
+            offense_score(l)
+        } else {
+            0.0
+        }
+    };
+    let def = |p: &Player, l: &PlayerLine| {
+        if is_defense(p.position) {
+            defense_score(l)
+        } else {
+            0.0
+        }
+    };
+    let team_wins = |p: &Player| p.team.map_or(0.0, |t| wins[t]);
+    let mvp = best(with(), |p, l| {
+        let s = off(p, l);
+        if s > 0.0 {
+            s + MVP_WIN * team_wins(p)
+        } else {
+            0.0
+        }
+    });
+    let offensive_player = best(with().filter(|(p, _)| Some(p.id) != mvp), off);
+    let defensive_player = best(with(), def);
+    let offensive_rookie = best(with().filter(|(p, _)| p.rookie), off);
+    let defensive_rookie = best(with().filter(|(p, _)| p.rookie), def);
+    let regular = |p: &Player, l: &PlayerLine| {
+        let Some(t) = p.team else { return false };
+        let (o, d) = team_snaps[t];
+        let mine = if is_offense(p.position) {
+            (l.snaps_offense, o)
+        } else {
+            (l.snaps_defense, d)
+        };
+        mine.1 > 0 && mine.0 as f32 >= REGULAR * mine.1 as f32
+    };
+    let mut all_league = Vec::new();
+    for (position, n) in ALL_LEAGUE {
+        let mut ranked: Vec<(f32, u32)> = with()
+            .filter(|(p, _)| p.position == position)
+            .map(|(p, l)| {
+                let ovr = f32::from(p.ovr());
+                let s = match position {
+                    Position::Ol => {
+                        if regular(p, l) {
+                            ovr
+                        } else {
+                            0.0
+                        }
+                    }
+                    Position::K => {
+                        3.0 * l.fg_made as f32 + l.xp_made as f32 + l.fg_long / 10.0
+                            - 2.0 * (l.fg_attempts - l.fg_made) as f32
+                    }
+                    Position::P => {
+                        if l.punts == 0 {
+                            0.0
+                        } else {
+                            l.punt_yards / l.punts as f32
+                        }
+                    }
+                    Position::Dl | Position::Lb | Position::Cb | Position::S => {
+                        def(p, l) + ovr / 10.0
+                    }
+                    _ => off(p, l),
+                };
+                (s, p.id)
+            })
+            .filter(|(s, _)| *s > 0.0)
+            .collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, id) in ranked.into_iter().take(n) {
+            all_league.push((position.label().to_string(), id));
+        }
+    }
+    Awards {
+        mvp,
+        offensive_player,
+        defensive_player,
+        offensive_rookie,
+        defensive_rookie,
+        all_league,
+    }
+}
+
+/// Percentile (0–100) of `value` among `population`.
+pub fn percentile(value: f32, population: impl Iterator<Item = f32>) -> u8 {
+    let (mut below, mut total) = (0.0f32, 0.0f32);
+    for x in population {
+        total += 1.0;
+        if x < value {
+            below += 1.0;
+        } else if x == value {
+            below += 0.5;
+        }
+    }
+    if total == 0.0 {
+        return 50;
+    }
+    (100.0 * below / total).round().clamp(0.0, 100.0) as u8
+}
+
+/// A player's percentile at each attribute and OVR, among everyone
+/// generated at his position.
+pub fn rating_percentiles(p: &Player, everyone: &[Player]) -> (Vec<(Attr, u8)>, u8) {
+    let peers = || everyone.iter().filter(|q| q.position == p.position);
+    let attrs = Attr::ALL
+        .iter()
+        .map(|&a| (a, percentile(p.rating(a), peers().map(|q| q.rating(a)))))
+        .collect();
+    let ovr = percentile(f32::from(p.ovr()), peers().map(|q| f32::from(q.ovr())));
+    (attrs, ovr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentiles_and_leaders() {
+        assert_eq!(percentile(5.0, [1.0, 2.0, 3.0, 4.0].into_iter()), 100);
+        assert_eq!(percentile(0.0, [1.0, 2.0].into_iter()), 0);
+        assert_eq!(percentile(2.0, [1.0, 2.0, 3.0].into_iter()), 50);
+        let mut s = SeasonStats::new();
+        let a = PlayerLine {
+            id: 1,
+            rush_yards: 900.0,
+            games: 14,
+            ..Default::default()
+        };
+        let b = PlayerLine {
+            id: 2,
+            rush_yards: 1200.0,
+            games: 14,
+            ..Default::default()
+        };
+        add_game(&mut s, &[a, b]);
+        let top = leaders(&s, Category::RushYards, 5);
+        assert_eq!(top, vec![(2, 1200.0), (1, 900.0)]);
+        assert!(leaders(&s, Category::PasserRating, 5).is_empty());
+    }
+}

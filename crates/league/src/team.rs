@@ -1,0 +1,344 @@
+//! Teams, base rosters and the prospect pool (plan §6, D9, O5, O6).
+//!
+//! Base rosters: `BASE` players a team (35), every team the same total
+//! strength but with random strong and weak position groups. Each group
+//! gets a quality offset (`GROUP_SPREAD` σ, summing to zero across the
+//! team); starters are drawn around it (`STARTER_SD`), backups
+//! `BACKUP_DROP` lower. Then each team's qualities are shifted until its
+//! strength ([`strength`]) matches the league's (`LEVEL_PASSES`).
+//!
+//! Strength: a weighted mean of starters' OVR (`STARTERS`, the depth a
+//! position plays with and how much each slot matters: the QB most).
+//!
+//! Prospects: `PROSPECTS` per position (140), quality `PROSPECT_BASE` +
+//! `PROSPECT_SCALE` × Exp(1), at most `PROSPECT_TOP`: most are backups,
+//! the tail is starters and a few stars, so the top of the draft drops off
+//! sharply.
+
+use serde::{Deserialize, Serialize};
+use sim::calling::Tendencies;
+use sim::players::Position;
+use sim::rng::Pcg32;
+
+use crate::names;
+use crate::player::{Player, number_for};
+use crate::ratings::{self, Ratings, Style};
+use crate::training::TrainingPlan;
+
+/// Base roster: (position, players). 35 in all.
+pub const BASE: [(Position, usize); 11] = [
+    (Position::Qb, 2),
+    (Position::Rb, 2),
+    (Position::Wr, 4),
+    (Position::Te, 2),
+    (Position::Ol, 7),
+    (Position::Dl, 6),
+    (Position::Lb, 4),
+    (Position::Cb, 4),
+    (Position::S, 2),
+    (Position::K, 1),
+    (Position::P, 1),
+];
+
+/// Draft pool: (position, prospects). 140 in all; no kickers.
+pub const PROSPECTS: [(Position, usize); 9] = [
+    (Position::Qb, 8),
+    (Position::Rb, 12),
+    (Position::Wr, 20),
+    (Position::Te, 10),
+    (Position::Ol, 24),
+    (Position::Dl, 22),
+    (Position::Lb, 16),
+    (Position::Cb, 18),
+    (Position::S, 10),
+];
+
+/// Roster caps per position (O5).
+pub fn cap(position: Position) -> usize {
+    match position {
+        Position::Qb => 3,
+        Position::Rb => 4,
+        Position::Wr => 7,
+        Position::Te => 4,
+        Position::Ol => 10,
+        Position::Dl => 9,
+        Position::Lb => 7,
+        Position::Cb => 7,
+        Position::S => 5,
+        Position::K | Position::P => 1,
+    }
+}
+
+/// How much each starting slot counts in team strength, best first.
+pub fn starters(position: Position) -> &'static [f32] {
+    match position {
+        Position::Qb => &[3.0],
+        Position::Rb => &[1.0],
+        Position::Wr => &[1.0, 0.9, 0.7],
+        Position::Te => &[0.8],
+        Position::Ol => &[1.0; 5],
+        Position::Dl => &[1.0; 4],
+        Position::Lb => &[0.8, 0.8, 0.6],
+        Position::Cb => &[1.0, 0.9, 0.7],
+        Position::S => &[0.8, 0.8],
+        Position::K => &[0.5],
+        Position::P => &[0.3],
+    }
+}
+
+const GROUP_SPREAD: f32 = 0.6;
+const STARTER_SD: f32 = 0.5;
+const BACKUP_DROP: f32 = 1.1;
+const LEVEL_PASSES: usize = 4;
+/// OVR per unit of quality, for leveling.
+const OVR_PER_Q: f32 = 9.0;
+const PROSPECT_BASE: f32 = -1.4;
+const PROSPECT_SCALE: f32 = 1.1;
+/// No prospect is better than this (a generational talent breaks the sim's
+/// trench and coverage contests).
+const PROSPECT_TOP: f32 = 2.0;
+
+/// The CPU's draft style (v1's three strategies).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Strategy {
+    /// Takes the best player, need second.
+    BestAvailable,
+    /// Fills starting holes first.
+    Positional,
+    /// Best player, weighted toward premium positions.
+    Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Team {
+    pub id: usize,
+    pub city: String,
+    pub nickname: String,
+    pub abbr: String,
+    pub colors: [String; 2],
+    pub roster: Vec<u32>,
+    pub depth: crate::depth::DepthChart,
+    pub tendencies: Tendencies,
+    /// 4th-down and 2-point aggressiveness, 0–1.
+    pub aggression: f32,
+    pub strategy: Strategy,
+    pub training: TrainingPlan,
+}
+
+impl Team {
+    pub fn name(&self) -> String {
+        format!("{} {}", self.city, self.nickname)
+    }
+}
+
+/// `n` teams with distinct identities and play-calling styles.
+pub fn identities(n: usize, rng: &mut Pcg32) -> Vec<Team> {
+    let cities = names::distinct(names::CITIES.len(), n, rng);
+    let nicks = names::distinct(names::NICKNAMES.len(), n, rng);
+    let colors = names::distinct(names::COLORS.len(), n.min(names::COLORS.len()), rng);
+    (0..n)
+        .map(|id| {
+            let (city, abbr) = names::CITIES[cities[id]];
+            let (c1, c2) = names::COLORS[colors[id % colors.len()]];
+            let d = Tendencies::default();
+            let mut vary = |x: f32, sd: f32| (x + rng.normal() * sd).clamp(0.05, 0.95);
+            let tendencies = Tendencies {
+                pass: vary(d.pass, 0.05),
+                deep: vary(d.deep, 0.12),
+                outside: vary(d.outside, 0.1),
+                heavy: vary(d.heavy, 0.1),
+                blitz: vary(d.blitz, 0.1),
+                man: vary(d.man, 0.12),
+                two_high: vary(d.two_high, 0.12),
+            };
+            let strategy = match rng.below(3) {
+                0 => Strategy::BestAvailable,
+                1 => Strategy::Positional,
+                _ => Strategy::Value,
+            };
+            Team {
+                id,
+                city: city.to_string(),
+                nickname: names::NICKNAMES[nicks[id]].to_string(),
+                abbr: abbr.to_string(),
+                colors: [c1.to_string(), c2.to_string()],
+                roster: Vec::new(),
+                depth: Default::default(),
+                tendencies,
+                aggression: (0.2 + rng.normal() * 0.12).clamp(0.0, 0.7),
+                strategy,
+                training: TrainingPlan::default(),
+            }
+        })
+        .collect()
+}
+
+/// Line style for the `k`th lineman generated (half ends, half tackles).
+fn style(position: Position, k: usize) -> Option<Style> {
+    (position == Position::Dl).then_some(if k.is_multiple_of(2) {
+        Style::Edge
+    } else {
+        Style::Interior
+    })
+}
+
+/// A player still being generated: quality and fixed noise, so the team
+/// can be re-leveled without redrawing.
+struct Draft {
+    position: Position,
+    style: Option<Style>,
+    q: f32,
+    noise: Ratings,
+}
+
+impl Draft {
+    fn ratings(&self, shift: f32) -> Ratings {
+        ratings::from_quality(self.position, self.style, self.q + shift, &self.noise)
+    }
+}
+
+/// Team strength: weighted mean OVR of its best players at each starting
+/// slot.
+pub fn strength<'a>(players: impl Iterator<Item = &'a Player>) -> f32 {
+    let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+    for p in players {
+        by[p.position as usize].push(p.ovr());
+    }
+    strength_of(&mut by)
+}
+
+fn strength_of(by: &mut [Vec<u8>]) -> f32 {
+    let (mut sum, mut total) = (0.0, 0.0);
+    for position in Position::ALL {
+        let g = &mut by[position as usize];
+        g.sort_unstable_by(|a, b| b.cmp(a));
+        for (k, w) in starters(position).iter().enumerate() {
+            sum += w * f32::from(g.get(k).copied().unwrap_or(30));
+            total += w;
+        }
+    }
+    sum / total
+}
+
+/// Base rosters for every team, as new players with ids from `next_id`.
+pub fn base_rosters(teams: &mut [Team], next_id: &mut u32, rng: &mut Pcg32) -> Vec<Player> {
+    let mut drafts: Vec<Vec<Draft>> = Vec::new();
+    for _ in teams.iter() {
+        let mut offsets: Vec<f32> = BASE.iter().map(|_| rng.normal() * GROUP_SPREAD).collect();
+        let mean = offsets.iter().sum::<f32>() / offsets.len() as f32;
+        for o in &mut offsets {
+            *o -= mean;
+        }
+        let mut team = Vec::new();
+        for (g, &(position, count)) in BASE.iter().enumerate() {
+            let starting = starters(position).len();
+            for k in 0..count {
+                let backup = if k >= starting { BACKUP_DROP } else { 0.0 };
+                team.push(Draft {
+                    position,
+                    style: style(position, k),
+                    q: offsets[g] - backup + rng.normal() * STARTER_SD,
+                    noise: core::array::from_fn(|_| rng.normal()),
+                });
+            }
+        }
+        drafts.push(team);
+    }
+    // Level every team to the league's mean strength.
+    let mut shifts = vec![0.0; teams.len()];
+    for _ in 0..LEVEL_PASSES {
+        let s: Vec<f32> = drafts
+            .iter()
+            .zip(&shifts)
+            .map(|(team, &shift)| {
+                let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+                for d in team {
+                    by[d.position as usize].push(ratings::ovr(d.position, &d.ratings(shift)));
+                }
+                strength_of(&mut by)
+            })
+            .collect();
+        let target = s.iter().sum::<f32>() / s.len() as f32;
+        for (shift, s) in shifts.iter_mut().zip(&s) {
+            *shift += (target - s) / OVR_PER_Q;
+        }
+    }
+    let mut players = Vec::new();
+    for (t, team) in drafts.iter().enumerate() {
+        let mut numbers = Vec::new();
+        for d in team {
+            let mut p =
+                Player::with_ratings(*next_id, d.position, d.style, d.ratings(shifts[t]), rng);
+            *next_id += 1;
+            p.team = Some(t);
+            p.number = number_for(p.position, &numbers, rng);
+            numbers.push(p.number);
+            teams[t].roster.push(p.id);
+            players.push(p);
+        }
+    }
+    players
+}
+
+/// The draft pool, as new players with ids from `next_id`.
+pub fn prospects(next_id: &mut u32, rng: &mut Pcg32) -> Vec<Player> {
+    let mut out = Vec::new();
+    for (position, count) in PROSPECTS {
+        for k in 0..count {
+            let exp = -(1.0 - rng.next_f32()).max(1e-6).ln();
+            let q = (PROSPECT_BASE + PROSPECT_SCALE * exp).min(PROSPECT_TOP);
+            let mut p = Player::generate(*next_id, position, style(position, k), q, rng);
+            p.rookie = true;
+            *next_id += 1;
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_rosters_are_level_but_differ_by_group() {
+        let mut rng = Pcg32::new(5, 5);
+        let mut teams = identities(12, &mut rng);
+        let mut id = 1;
+        let players = base_rosters(&mut teams, &mut id, &mut rng);
+        assert_eq!(players.len(), 12 * 35);
+        let s: Vec<f32> = (0..12)
+            .map(|t| strength(players.iter().filter(|p| p.team == Some(t))))
+            .collect();
+        let (lo, hi) = s
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        assert!(hi - lo < 1.5, "strengths {s:?}");
+        // But their QBs differ a lot.
+        let qbs: Vec<u8> = (0..12)
+            .map(|t| {
+                players
+                    .iter()
+                    .filter(|p| p.team == Some(t) && p.position == Position::Qb)
+                    .map(Player::ovr)
+                    .max()
+                    .unwrap()
+            })
+            .collect();
+        let spread = qbs.iter().max().unwrap() - qbs.iter().min().unwrap();
+        assert!(spread >= 10, "QBs {qbs:?}");
+    }
+
+    #[test]
+    fn prospects_drop_off_sharply() {
+        let mut rng = Pcg32::new(6, 6);
+        let mut id = 1;
+        let mut pool = prospects(&mut id, &mut rng);
+        assert_eq!(pool.len(), 140);
+        pool.sort_by_key(|p| std::cmp::Reverse(p.ovr()));
+        let top = pool[0].ovr();
+        let tenth = pool[9].ovr();
+        let median = pool[70].ovr();
+        assert!(top >= 70 && tenth > median + 8, "{top} {tenth} {median}");
+    }
+}

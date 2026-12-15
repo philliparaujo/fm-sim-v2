@@ -192,6 +192,19 @@ const ESCORT_REACT: (f32, f32) = (0.4, 0.8);
 pub(crate) const GOAL_OFFENSE: f32 = ENDZONE_DEPTH + FIELD_LENGTH;
 pub(crate) const GOAL_DEFENSE: f32 = ENDZONE_DEPTH;
 
+/// Collision energy (½ × reduced mass × closing speed², lb·yd²/s²) that
+/// counts as 1 in an [`Impact`]: about a 200 lb runner and a 250 lb tackler
+/// meeting at 8 yd/s.
+const IMPACT_UNIT: f32 = 3500.0;
+
+/// A tackle's collision: who hit whom, and how hard (1 is a solid hit).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Impact {
+    pub carrier: u8,
+    pub tackler: u8,
+    pub energy: f32,
+}
+
 /// Everything needed to run a play: replaying it needs this plus its random stream.
 #[derive(Clone, Debug)]
 pub struct PlaySetup {
@@ -412,6 +425,8 @@ pub struct Play {
     pub events: Vec<Event>,
     pub result: Option<PlayResult>,
     pub diagram: Diagram,
+    /// Each tackle's collision, for injury risk (`game`).
+    pub impacts: Vec<Impact>,
     pub(crate) rng: Pcg32,
     pub(crate) job: Vec<Job>,
     /// A job switch waiting on the player's reaction time: (tick, job).
@@ -578,6 +593,7 @@ impl Play {
             ball: Ball::held_at(Vec3::new(los_x, ball_y, REST_HEIGHT)),
             holder: None,
             events: Vec::new(),
+            impacts: Vec::new(),
             result: None,
             diagram: Diagram::default(),
             rng,
@@ -1393,6 +1409,12 @@ impl Play {
         self.wrap = None;
         self.duel.fill(None);
         let (mc, md) = (self.players.phys[h].mass, self.players.phys[d].mass);
+        let closing = (self.players.vel[h] - self.players.vel[d]).length();
+        self.impacts.push(Impact {
+            carrier: h as u8,
+            tackler: d as u8,
+            energy: 0.5 * mc * md / (mc + md) * closing * closing / IMPACT_UNIT,
+        });
         let mut pile = (self.players.vel[h] * mc + self.players.vel[d] * md) / (mc + md);
         let forward = if Side::of(h) == Side::Offense {
             1.0

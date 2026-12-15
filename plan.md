@@ -222,6 +222,24 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 - OVR weights live in data.
 - Guardrail: each role's OVR stays a small, readable set.
 
+**The Phase 6 set** (`league::ratings`), 26 attributes, each 0–1:
+
+| Group | Attributes |
+|---|---|
+| Physical | SPD speed, ACC acceleration, AGI agility (cutting), STR strength, JMP jumping, STA stamina, DUR durability |
+| Passing and catching | THP throw power, THA throw accuracy, CTH catching, RTE route running, AWR awareness |
+| Ball carrying | VIS vision, ELU elusiveness, BSC ball security |
+| Trenches | PBK pass blocking, RBK run blocking, PMV power moves, FMV finesse moves, BSH block shedding |
+| Defense | MCV man coverage, TAK tackling, HIT hit power, PRC play recognition |
+| Kicking | KPW kick power, KAC kick accuracy |
+
+- Most attributes map onto the same sim setting line for every position (a fast lineman runs as fast as a fast receiver).
+- CTH, AWR, MCV and PRC are rated against the player's position: 0.5 is the position's average, because their sensible ranges differ by position (a safety's hands and a receiver's are different scales).
+- Generation means reproduce the placeholder profiles the sim was tuned on (a test checks this).
+- Ideals: 1, except ELU 0.9 and HIT 0.8 (a runner who always tries moves, or a hitter who always goes for the big one, is worse).
+- Move unlocks: the spin and the hurdle.
+- Body: height and weight per player. Weight is the sim's mass; height sets reach and catch height.
+
 ---
 
 ## 5. Simulation systems
@@ -279,7 +297,7 @@ The starting set is built from v1's 20 attributes, plus these candidates:
   - Punts: hang time, bounce and roll, downed or out of bounds, muffs.
   - Kickoffs: touchbacks and returns; onside kicks.
 - **Returns** use the open-field systems. Units come from the depth chart.
-- **Stamina and injuries** are Phase 6 (they need the depth chart's rotation); Phase 5 games are played without them.
+- **Stamina and injuries** arrived in Phase 6 (`sim::wear`). They're on in league games and off in exhibition games.
 - **Stamina** drains per snap with effort and recovers between plays and on the sideline. It scales effective physical ratings, and rotation follows the depth chart.
 - **Injuries** (light, toggle): the risk per collision comes from impact energy, position, fatigue and DURABILITY. The next player on the depth chart steps in.
 
@@ -540,5 +558,77 @@ Phase 5 follow-up (after the first playtest).
   - Defense: a pressure look (Cover 0 or 1, with the all-out blitz in at least `BLITZ_SHARE` of menus), a single-high zone and a two-high shell, each in its own package.
   - The call Smart weighs highest is listed first as the recommendation.
 - **The toss is a toss.** The back runs flat for the sideline and the QB pitches the ball through the air to where he'll be (`TOSS_*` in `play`), with a `Pitch` event; a pitch that hits the ground is a loose ball. It used to be a handoff on the outside zone's track. The toss now gains 4.3 YPC with 8% stuffed (was 3.4 and 13%).
+
+Phase 6 done (league).
+- **Ratings** (§4): 26 attributes on straight lines onto the sim's settings (`league::ratings`).
+  - OVR is a weighted closeness to ideal per position, scaled so the average starter is 60 and one σ of starters is 10.
+  - Letter grades come from the same closeness.
+  - Players have a quality `q` (0 is an average starter); the attributes his OVR uses follow it.
+- **League generation** (`league::team`):
+  - 12 teams, each with a city, nickname, colors, play-calling tendencies, aggressiveness and draft strategy.
+  - Base rosters of 35 with random strong and weak groups, leveled to equal strength (within about 1 OVR).
+  - 140 prospects with an exponential quality tail, capped so no generational talent breaks the sim's contests.
+- **Draft** (`league::draft`):
+  - 9-round snake in a random order, within the position caps.
+  - CPU value = upgrade over the weakest starter + depth need + urgency (other upgrades left at the position), weighed by each team's strategy (best available, positional, value).
+- **Depth charts** (`league::depth`):
+  - Automatic by OVR, with per-position overrides.
+  - The line goes end, tackle, tackle, end.
+  - The fullback is the second RB unless one is named (an RB or a TE).
+  - Returner: named, or the most dangerous non-starter.
+  - Injured players sit.
+- **Fatigue and injuries** (`sim::wear`, plan §5.6, D16):
+  - Energy drains per snap by position, STAMINA and effort, and recovers off the field and at breaks.
+  - Tired players lose a little speed and acceleration.
+  - Starters below a position's threshold rotate out for the next fresh backup at their spot.
+  - Injury risk = per-snap risk + tackle impact energy (`Play::impacts`), × DURABILITY and fatigue.
+  - An injury means out for the game plus 0–2 weeks (55/30/15%); a position with nobody left borrows a neighbor (the punter kicks).
+- **Training** (`league::training`, D20):
+  - 3 focus points a week on (position group, attribute), with shrinking returns and a weekly cap.
+  - Intensity: Light/Normal/Hard trades growth against kickoff energy and practice injuries.
+  - One install per week against the opponent's tendencies, from a scouting report.
+  - Move unlocks; CPU teams plan their own weeks.
+- **Season** (`league::season::Run`):
+  - Draft → 14 weeks → playoffs (3 division winners + 1 wild card; 1 v 4, 2 v 3, final) → awards.
+  - Standings break ties by head-to-head, point differential, then a seeded coin.
+  - Each game has its own seed, so a run replays exactly from its save.
+- **Stats** (`sim::player_stats`, `league::stats`):
+  - Per-player lines credited from play events; they add up to the team lines (tested).
+  - Season and postseason totals and leaders.
+  - Awards: MVP, OPOY, DPOY, both rookies of the year, All-League.
+  - Rating percentiles against everyone generated at the position.
+- **Saves:** `Run::save`/`Run::load`, versioned JSON (about 1.3 MB a season; zero stats are left out). Loading another version's save is refused. IndexedDB storage comes with the Phase 7 screens that use it.
+- **API:**
+  - WASM `League` class: state, teams, rosters, players, draft, depth chart, training and scouting, sim week, standings, schedule, box scores, leaders, awards, save and load.
+  - `web/scripts/league-run.mjs` plays a whole run through it: drafting, training, a save and reload mid-season, champion.
+  - Harness: `season [seed]` and `seasons [n] [seed]`. `determinism` also replays a whole run.
+  - CI runs `seasons 2` and the WASM league run.
+- **Sim hooks:**
+  - `Profile` gains an `id`, STAMINA (`drain`) and DURABILITY (`fragility`).
+  - `Physical` gains STRENGTH, which scales `force()`.
+  - Squads can name a returner.
+  - `GameConfig::wear` turns fatigue and injuries on.
+  - `BoxScore` carries player lines and injuries.
+  - The sim crate compiles optimized in dev builds, so tests that play whole seasons stay quick.
+- **Metrics:**
+  - Speed: a run takes about 6 s natively on one thread, and about 6 s in WASM through the API.
+  - `seasons 24` (league rosters, fatigue and injuries on):
+    - 32.6 points per team; 3rd downs 43.5%.
+    - Passing: 68.1% completions, Y/A 8.9, INT 2.1%, sacks 4.1%. Rushing: 3.8 YPC.
+    - 1.04 injuries per team-game.
+    - Snap shares: RB1 77%, WR1 96%, TE1 71%, DL starters 61–80%, LB1 94%, CB1 94%.
+    - Season leaders: 5,440 passing yards, 1,350 rushing, 1,480 receiving, 22 sacks, 6 INTs (14 games).
+    - Team strength after the draft varies by σ 0.9 OVR, and it predicts win% weakly (r ≈ 0.15–0.25).
+  - The sim itself responds strongly to ratings: a team made 10 OVR stronger wins 96% of its games.
+- **Known gaps.**
+  - League games score about 3 points per team more than exhibition games (29.7 across squad pools), and sack less. Causes:
+    - The talent spread (stars beat the contests more than scrubs lose them).
+    - Rotation, which puts weaker backups on the defensive line.
+    - The rating mapping's small departures from the placeholders (agility, the strength-based tackle-breaking moves).
+  - Phase 8 tunes the bands. Correction: Phase 5's 27.8 points per team came from one squad pool; across pools it's about 29.7.
+  - Formations never flip, so the strong side is always the offense's right. The 3-technique tackle (DtR) and the weak-side end (DeL) get most sacks: about 7× and 2× their counterparts across the line. Per-player stats make this visible (one lineman gets 60–75% of his team's sacks). Mirroring formations is a sim change for Phase 8.
+  - Backs draw 35% of targets (a Phase 2 trait), so RBs lead the league in receptions and often win MVP.
+  - Leagues come out level (σ 0.9 OVR after the draft), so the draft decides less than intended; Phase 8 tunes draft difficulty.
+  - Playoff games and the human team's games are headless; watching or coaching a league game is Phase 7.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

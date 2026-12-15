@@ -979,6 +979,7 @@ mod tests {
             accel: 8.0,
             cut: 12.0,
             mass: 200.0,
+            strength: 1.0,
         };
         let r = Route::build(QuickOut, Vec2::new(29.0, 20.0), -1.0, 30.0);
         let line = r.timeline(0, r.start, Vec2::ZERO, &runner, 0.5, 0.0, 0.1, 30);
