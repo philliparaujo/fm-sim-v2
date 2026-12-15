@@ -534,4 +534,11 @@ Phase 5 done (game flow and play calling).
   - Speed is over target (above).
   - Smart's memory has no receiver-vs-defender or player-level layer yet (shadowing a hot receiver, cushion after getting beaten, which rush counter worked).
 
+Phase 5 follow-up (after the first playtest).
+- **Coach-mode menus** are drawn from Smart's weights rather than being its fixed top three, so they change from snap to snap. They are also built to differ:
+  - Offense: always at least one run and one pass, each from its own formation.
+  - Defense: a pressure look (Cover 0 or 1, with the all-out blitz in at least `BLITZ_SHARE` of menus), a single-high zone and a two-high shell, each in its own package.
+  - The call Smart weighs highest is listed first as the recommendation.
+- **The toss is a toss.** The back runs flat for the sideline and the QB pitches the ball through the air to where he'll be (`TOSS_*` in `play`), with a `Pitch` event; a pitch that hits the ground is a loose ball. It used to be a handoff on the outside zone's track. The toss now gains 4.3 YPC with 8% stuffed (was 3.4 and 13%).
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

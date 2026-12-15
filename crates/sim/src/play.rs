@@ -92,6 +92,16 @@ const DISENGAGE_RANGE: f32 = 1.7;
 /// breaking contact pick their contest up where it was.
 const RESUME: f32 = 1.0;
 const HANDOFF_RANGE: f32 = 1.2;
+/// The toss sweep: the back runs flat for a spot `TOSS_WIDTH` outside the
+/// ball, and `TOSS_TIME` after the snap the QB pitches it to where he'll be
+/// `TOSS_FLIGHT` later. He gathers it within `TOSS_REACH` of his hands once
+/// it has flown `TOSS_GATHER` of the way; a pitch that hits the ground is a
+/// loose ball. With it he turns up for the edge like the outside zone.
+const TOSS_WIDTH: f32 = 8.0;
+const TOSS_TIME: f32 = 0.25;
+const TOSS_FLIGHT: f32 = 0.45;
+const TOSS_REACH: f32 = 1.1;
+const TOSS_GATHER: f32 = 0.7;
 /// Seconds a tackled runner and his tackler fall before they're down, and
 /// the forward lean (yards/s) of a runner still driving.
 const FALL_TIME: f32 = 0.45;
@@ -243,6 +253,14 @@ impl PlaySetup {
             kick: Some(kind),
         }
     }
+}
+
+/// A toss sweep's pitch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Toss {
+    Pending,
+    /// Pitched on this tick.
+    InFlight(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -408,6 +426,8 @@ pub struct Play {
     /// Each defender's run fit: (gap index, contain).
     pub(crate) fit: Vec<Option<(usize, bool)>>,
     pub(crate) scheme: Option<RunScheme>,
+    /// A toss sweep's pitch: still to come, or in the air.
+    pub(crate) toss: Option<Toss>,
     /// Tick the designed ball carrier starts for the mesh.
     pub(crate) carrier_start: u32,
     /// The ball carrier's misjudgment of each lane this decision.
@@ -569,6 +589,7 @@ impl Play {
             gaps: [0.0; 8],
             fit: vec![None; ON_FIELD],
             scheme: None,
+            toss: None,
             carrier_start: 0,
             vision_noise: [0.0; 17],
             scramble: false,
@@ -874,6 +895,18 @@ impl Play {
                     self.mesh = qb_spot + Vec2::new(0.7, rb_side * 0.7);
                     self.qb_mesh = qb_spot;
                 }
+                if c.scheme == RunScheme::Sweep {
+                    // A toss: the back runs flat for the sideline and the
+                    // QB reverse-pivots (or turns, from the gun) and pitches.
+                    let rb = self.players.pos[carrier];
+                    self.mesh = Vec2::new(rb.x.min(los - 4.0) + 1.0, ball_y + side * TOSS_WIDTH);
+                    self.qb_mesh = if under_center {
+                        qb_spot + Vec2::new(-0.8, side * 0.5)
+                    } else {
+                        qb_spot
+                    };
+                    self.toss = Some(Toss::Pending);
+                }
                 self.aim = Some(aim);
                 self.carrier = Some(carrier);
                 self.scheme = Some(c.scheme);
@@ -1060,7 +1093,9 @@ impl Play {
                 self.kneel_or_spike();
             }
             Phase::Backfield => {
-                if let (false, Some(c)) = (self.is_pass(), self.carrier) {
+                if let (Some(_), Some(c)) = (self.toss, self.carrier) {
+                    self.toss_tick(c);
+                } else if let (false, Some(c)) = (self.is_pass(), self.carrier) {
                     let close =
                         self.players.pos[c].distance(self.players.pos[self.qb]) < HANDOFF_RANGE;
                     if close && self.tick >= 6 {
@@ -1154,13 +1189,66 @@ impl Play {
         }
     }
 
+    /// The toss sweep's pitch: thrown when it's time, gathered when it gets
+    /// to the back's hands, loose if it hits the ground first.
+    fn toss_tick(&mut self, c: usize) {
+        match self.toss {
+            Some(Toss::Pending)
+                if self.holder == Some(self.qb) && self.tick >= seconds_to_ticks(TOSS_TIME) =>
+            {
+                self.pitch(c);
+            }
+            Some(Toss::InFlight(at)) => {
+                let ball = self.ball.pos;
+                let late = self.tick >= at + seconds_to_ticks(TOSS_FLIGHT * TOSS_GATHER);
+                if late && ball.xy().distance(self.players.pos[c]) < TOSS_REACH && ball.z < 2.2 {
+                    self.toss = None;
+                    self.ball.state = BallState::Held;
+                    self.take_handoff(c);
+                } else if self.ball.state == BallState::Loose {
+                    self.toss = None;
+                    self.event(EventKind::Muff { player: c as u8 });
+                    self.loose(ball.xy());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The QB pitches it to where the back will be `TOSS_FLIGHT` from now,
+    /// running flat out for the toss spot.
+    fn pitch(&mut self, c: usize) {
+        let me = self.players.pos[c];
+        let dir = (self.mesh - me).normalized_or_zero();
+        let ph = self.players.phys[c];
+        let v0 = self.players.vel[c].dot(dir).max(0.0).min(ph.speed);
+        let t_acc = ((ph.speed - v0) / ph.accel).clamp(0.0, TOSS_FLIGHT);
+        let run = v0 * t_acc + 0.5 * ph.accel * t_acc * t_acc + ph.speed * (TOSS_FLIGHT - t_acc);
+        let from = self.carry_point(self.qb);
+        let to = (me + dir * run).extend(1.1);
+        self.holder = None;
+        self.ball.pos = from;
+        self.ball.launch(launch_velocity(from, to, TOSS_FLIGHT));
+        self.toss = Some(Toss::InFlight(self.tick));
+        self.event(EventKind::Pitch {
+            from: self.qb as u8,
+            to: c as u8,
+        });
+        self.job[self.qb] = Job::Idle;
+    }
+
     fn handoff(&mut self, c: usize) {
-        self.holder = Some(c);
-        self.phase = Phase::Run;
         self.event(EventKind::Handoff {
             from: self.qb as u8,
             to: c as u8,
         });
+        self.take_handoff(c);
+    }
+
+    /// The back has the ball: the run is on.
+    fn take_handoff(&mut self, c: usize) {
+        self.holder = Some(c);
+        self.phase = Phase::Run;
         self.job[self.qb] = Job::Idle;
         if self.scheme == Some(RunScheme::Draw) {
             // The pass set was the bait: now everyone run-blocks.
@@ -2195,6 +2283,7 @@ fn in_bounds(p: Vec2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formation::FORMATIONS;
     use crate::units::yard_line_to_x;
 
     fn setup(seed: u64) -> (PlaySetup, Pcg32) {
@@ -2211,6 +2300,77 @@ mod tests {
             &squads[1],
         );
         (setup, rng)
+    }
+
+    #[test]
+    fn a_toss_is_pitched_through_the_air_to_a_back_running_wide() {
+        let toss = RUN_CONCEPTS
+            .iter()
+            .position(|c| c.scheme == RunScheme::Sweep)
+            .expect("the playbook has a toss");
+        let (mut pitched, mut gathered, mut wide, mut edge, mut n) = (0, 0, 0.0, 0.0, 0);
+        for seed in 0..60 {
+            let (mut s, rng) = setup(seed);
+            s.offense = OffenseCall {
+                formation: (seed % FORMATIONS.len() as u64) as usize,
+                play: OffensePlay::Run {
+                    concept: toss,
+                    right: seed % 2 == 0,
+                },
+            };
+            let mut p = Play::new(s, rng);
+            let mid = p.ball_y();
+            let mut gather = None;
+            let mut out = 0.0f32;
+            while p.result.is_none() {
+                p.step();
+                if let Some(c) = p.carrier
+                    && p.players.pos[c].x < p.los_x()
+                {
+                    out = out.max((p.players.pos[c].y - mid).abs());
+                }
+                if gather.is_none() && p.holder.is_some() && p.holder == p.carrier {
+                    gather = Some((p.tick, p.players.pos[p.carrier.unwrap()]));
+                }
+            }
+            n += 1;
+            let pitch = p
+                .events
+                .iter()
+                .find(|e| matches!(e.kind, EventKind::Pitch { .. }));
+            assert!(
+                !p.events
+                    .iter()
+                    .any(|e| matches!(e.kind, EventKind::Handoff { .. })),
+                "seed {seed}: a toss is never handed off"
+            );
+            if let (Some(e), Some((t, at))) = (pitch, gather) {
+                pitched += 1;
+                // In the air for a while, and gathered wide of the ball.
+                assert!(
+                    t - e.tick >= 8,
+                    "seed {seed}: caught {} ticks after the pitch",
+                    t - e.tick
+                );
+                gathered += 1;
+                wide += (at.y - mid).abs();
+                edge += out;
+            } else if pitch.is_some() {
+                pitched += 1;
+            }
+        }
+        assert!(pitched * 100 >= n * 95, "{pitched} pitches in {n} tosses");
+        assert!(
+            gathered * 100 >= pitched * 90,
+            "{gathered} of {pitched} pitches gathered"
+        );
+        let (wide, edge) = (wide / gathered as f32, edge / gathered as f32);
+        // Gathered outside the QB and carried wider still before he turns up.
+        assert!(wide > 2.0, "gathered {wide:.1} yd outside the ball");
+        assert!(
+            edge > 7.0,
+            "reached {edge:.1} yd outside the ball behind the line"
+        );
     }
 
     #[test]
@@ -2252,7 +2412,9 @@ mod tests {
                 PlayKind::Run => {
                     // Penetration can blow up the mesh, but that should be rare.
                     runs += 1;
-                    handoffs += usize::from(has(|k| matches!(k, EventKind::Handoff { .. })));
+                    handoffs += usize::from(has(|k| {
+                        matches!(k, EventKind::Handoff { .. } | EventKind::Pitch { .. })
+                    }));
                 }
                 kind => panic!("seed {seed}: a scrimmage call ended as {kind:?}"),
             }

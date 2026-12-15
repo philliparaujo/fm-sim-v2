@@ -725,7 +725,7 @@ impl OpenField {
         let handoff = play
             .events
             .iter()
-            .any(|e| matches!(e.kind, EventKind::Handoff { .. }));
+            .any(|e| matches!(e.kind, EventKind::Handoff { .. } | EventKind::Pitch { .. }));
         self.touches += u32::from(handoff || r.is_completion() || r.scramble);
         let mut piled = false;
         for e in &play.events {
@@ -778,7 +778,12 @@ impl OpenField {
                 EventKind::Fumble { carrier, .. } => {
                     self.fumbles += 1;
                     let in_pocket = play.events.iter().all(|e| {
-                        !matches!(e.kind, EventKind::Throw { .. } | EventKind::Handoff { .. })
+                        !matches!(
+                            e.kind,
+                            EventKind::Throw { .. }
+                                | EventKind::Handoff { .. }
+                                | EventKind::Pitch { .. }
+                        )
                     }) && usize::from(carrier)
                         == play.roles.iter().position(|&x| x == Role::Qb).unwrap_or(99)
                         && !r.scramble;

@@ -301,7 +301,10 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
         } => Some(block_goal(p, i, *kind, *target, *anchor)),
         Job::Carrier if p.tick < p.carrier_start => Some(Goal::arrive(me)),
         // To the mesh until he has the ball, then for the hole.
-        Job::Carrier => Some(if p.holder != Some(i) {
+        Job::Carrier => Some(if p.holder != Some(i) && p.toss.is_some() {
+            // A toss: flat out for the sideline; the pitch leads him.
+            Goal::through(p.mesh)
+        } else if p.holder != Some(i) {
             Goal::with_speed(p.mesh, 5.0)
         } else {
             Goal::through(p.aim.unwrap_or(p.mesh))

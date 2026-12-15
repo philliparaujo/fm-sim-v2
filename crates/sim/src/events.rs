@@ -23,6 +23,11 @@ pub enum EventKind {
         from: u8,
         to: u8,
     },
+    /// A toss: the QB pitches it to the back (who has it when he gathers it).
+    Pitch {
+        from: u8,
+        to: u8,
+    },
     /// A press jam at the snap; `won` is the defender's.
     Jam {
         defender: u8,

@@ -16,8 +16,9 @@
 //!   the back-side guard pulls to kick him out. Duo: everyone takes the man
 //!   in front (doubles where nobody is), straight ahead. Lead: the same,
 //!   with a fullback (or tight end) leading on the play-side linebacker.
-//!   Sweep: the play side blocks down, the play-side guard pulls around
-//!   them, and the back runs wide like the outside zone. Split zone: zone,
+//!   Sweep (the toss): the play side blocks down, the play-side guard pulls
+//!   around them, and the back runs flat for the sideline while the QB
+//!   pitches it to him in the air (`play`'s `TOSS_*`); then he turns up. Split zone: zone,
 //!   with a fullback or tight end crossing to kick out the back-side end.
 //! - Fits ([`assign_fits`]): before the snap every front defender owns a
 //!   gap. Ends own the C gaps; the rest take the closest free gaps within

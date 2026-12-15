@@ -832,7 +832,7 @@ impl Game {
         if self.presnap.offense.is_none() {
             let tend = &self.config.tendencies[o];
             if self.coach_calls(o) {
-                let options = calling::offense_options(tend, &self.memory[o], &sit);
+                let options = calling::offense_options(tend, &self.memory[o], &sit, &mut rng);
                 self.presnap.offense_options = Some(options);
                 self.pending = Some(Decision::OffenseCall {
                     team: o,
@@ -853,7 +853,8 @@ impl Game {
         if self.presnap.defense.is_none() {
             let tend = &self.config.tendencies[d];
             if self.coach_calls(d) {
-                let options = calling::defense_options(tend, &self.memory[d], &sit, personnel);
+                let options =
+                    calling::defense_options(tend, &self.memory[d], &sit, personnel, &mut rng);
                 self.presnap.defense_options = Some(options);
                 self.pending = Some(Decision::DefenseCall {
                     team: d,

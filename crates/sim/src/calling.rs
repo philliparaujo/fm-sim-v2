@@ -9,9 +9,15 @@
 //!
 //! Calls are drawn by weighted chance. An offensive call is a play type
 //! (pass share), then a formation for it, then a concept; a defensive call
-//! is a package for the offense's personnel, then a coverage. Smart's
-//! weights also rank coach mode's suggestions ([`offense_options`],
-//! [`defense_options`]).
+//! is a package for the offense's personnel, then a coverage.
+//!
+//! Coach mode's three suggestions ([`offense_options`], [`defense_options`])
+//! are drawn from Smart's weights, so they change from snap to snap, and
+//! built to be different kinds of call: on offense always at least one run
+//! and one pass, each with its own formation; on defense one pressure look
+//! (Cover 0 or 1, the all-out blitz at least `BLITZ_SHARE` of the time),
+//! one single-high zone and one two-high shell, each with its own package.
+//! The one Smart weighs highest is listed first, as the recommendation.
 //!
 //! Smart's knobs:
 //! - Pass share by situation (`pass_share`): long yardage throws, short
@@ -49,6 +55,7 @@ const NO_ROOM: f32 = 0.3;
 const BLITZ_ANSWER: f32 = 1.5;
 const TWO_HIGH_RUN: f32 = 0.06;
 const TENDENCY_ANSWER: f32 = 1.3;
+const BLITZ_SHARE: f32 = 0.4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum CallMode {
@@ -262,41 +269,61 @@ pub fn offense_call(
     OffenseCall { formation, play }
 }
 
-/// Coach mode: the three calls Smart likes best, best first.
+/// Coach mode: three of Smart's calls, at least one run and one pass,
+/// drawn by its weights; the one it weighs highest first.
 pub fn offense_options(
     tend: &Tendencies,
     memory: &Memory,
     sit: &CallSituation,
+    rng: &mut Pcg32,
 ) -> [OffenseCall; 3] {
     let w = OffenseWeights::new(tend, Some(memory), Some(sit));
-    let mut all: Vec<(f32, OffenseCall)> = Vec::new();
-    let best_formation = |pass: bool| argmax(&w.formations[usize::from(pass)]);
     let (np, nr) = (
         w.concepts.iter().sum::<f32>().max(1e-6),
         w.runs.iter().sum::<f32>().max(1e-6),
     );
-    for (concept, cw) in w.concepts.iter().enumerate() {
-        all.push((
-            w.pass * cw / np,
-            OffenseCall {
-                formation: best_formation(true),
-                play: OffensePlay::Pass { concept },
-            },
-        ));
-    }
-    for (concept, rw) in w.runs.iter().enumerate() {
-        all.push((
-            (1.0 - w.pass) * rw / nr,
-            OffenseCall {
-                formation: best_formation(false),
-                play: OffensePlay::Run {
-                    concept,
-                    right: concept % 2 == 0,
-                },
-            },
-        ));
-    }
-    top3(all)
+    // Every concept and run, weighted as Smart would call it: (weight, pass, index).
+    let mut all: Vec<(f32, bool, usize)> = w
+        .concepts
+        .iter()
+        .enumerate()
+        .map(|(i, cw)| (w.pass * cw / np, true, i))
+        .chain(
+            w.runs
+                .iter()
+                .enumerate()
+                .map(|(i, rw)| ((1.0 - w.pass) * rw / nr, false, i)),
+        )
+        .collect();
+    let draw = |all: &mut Vec<(f32, bool, usize)>, kind: Option<bool>, rng: &mut Pcg32| {
+        let weights: Vec<f32> = all
+            .iter()
+            .map(|&(x, pass, _)| {
+                if kind.is_none_or(|k| k == pass) {
+                    x.max(1e-6)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        all.swap_remove(pick(&weights, rng))
+    };
+    let first = draw(&mut all, None, rng);
+    let second = draw(&mut all, Some(!first.1), rng);
+    let third = draw(&mut all, None, rng);
+    let mut picks = [first, second, third];
+    picks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    picks.map(|(_, pass, i)| OffenseCall {
+        formation: pick(&w.formations[usize::from(pass)], rng),
+        play: if pass {
+            OffensePlay::Pass { concept: i }
+        } else {
+            OffensePlay::Run {
+                concept: i,
+                right: rng.chance(0.5),
+            }
+        },
+    })
 }
 
 /// The defense's call against `personnel`.
@@ -324,33 +351,42 @@ pub fn defense_call(
     }
 }
 
-/// Coach mode on defense: the three calls Smart likes best.
+/// Coach mode on defense: a pressure look, a single-high zone and a
+/// two-high shell, each drawn by Smart's weights with its own package; the
+/// one it weighs highest first.
 pub fn defense_options(
     tend: &Tendencies,
     memory: &Memory,
     sit: &CallSituation,
     personnel: OffPersonnel,
+    rng: &mut Pcg32,
 ) -> [DefenseCall; 3] {
     let (packages, coverages) = defense_weights(tend, Some(memory), Some(sit), personnel);
-    let package = DefPackage::ALL[argmax(&packages)];
-    let all = Coverage::ALL
-        .iter()
-        .zip(&coverages)
-        .map(|(&coverage, &w)| (w, DefenseCall { package, coverage }))
-        .collect();
-    top3(all)
-}
-
-fn top3<T: Copy>(mut all: Vec<(f32, T)>) -> [T; 3] {
-    all.sort_by(|a, b| b.0.total_cmp(&a.0));
-    [all[0].1, all[1].1, all[2].1]
-}
-
-fn argmax(w: &[f32]) -> usize {
-    w.iter()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .map_or(0, |(i, _)| i)
+    let groups: [fn(Coverage) -> bool; 3] = [pressure, |c| c == Coverage::Cover3, two_high];
+    let mut picks = groups.map(|in_group| {
+        let mut w: Vec<f32> = Coverage::ALL
+            .iter()
+            .zip(&coverages)
+            .map(|(&c, &x)| if in_group(c) { x.max(1e-6) } else { 0.0 })
+            .collect();
+        if in_group(Coverage::Cover0) {
+            // The blitz shows up often enough to be a real option.
+            let total: f32 = w.iter().sum();
+            let floor = BLITZ_SHARE / (1.0 - BLITZ_SHARE) * (total - w[0]);
+            w[0] = w[0].max(floor);
+        }
+        let c = pick(&w, rng);
+        let p = pick(&packages, rng);
+        (
+            coverages[c] * packages[p],
+            DefenseCall {
+                package: DefPackage::ALL[p],
+                coverage: Coverage::ALL[c],
+            },
+        )
+    });
+    picks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    picks.map(|(_, call)| call)
 }
 
 /// An index drawn with chance proportional to its weight.
@@ -657,19 +693,39 @@ mod tests {
     }
 
     #[test]
-    fn coach_options_are_three_different_calls() {
-        let o = offense_options(
-            &Tendencies::default(),
-            &Memory::default(),
-            &sit(2, 6.0, 50.0),
+    fn coach_options_mix_kinds_and_change_from_snap_to_snap() {
+        let t = Tendencies::default();
+        let m = Memory::default();
+        let mut rng = Pcg32::new(3, 1);
+        let mut offense = std::collections::BTreeSet::new();
+        let mut blitzes = 0;
+        for (n, s) in [sit(1, 10.0, 30.0), sit(3, 12.0, 40.0), sit(3, 1.0, 60.0)]
+            .iter()
+            .cycle()
+            .take(60)
+            .enumerate()
+        {
+            let o = offense_options(&t, &m, s, &mut rng);
+            assert!(o[0] != o[1] && o[1] != o[2] && o[0] != o[2]);
+            // Always a run and a pass to choose between.
+            assert!(o.iter().any(OffenseCall::is_pass), "{n}: {o:?}");
+            assert!(o.iter().any(|c| !c.is_pass()), "{n}: {o:?}");
+            offense.extend(o.iter().map(|c| format!("{c:?}")));
+            let d = defense_options(&t, &m, s, OffPersonnel::P11, &mut rng);
+            // A pressure look, a single-high zone and a two-high shell.
+            assert_eq!(d.iter().filter(|c| pressure(c.coverage)).count(), 1);
+            assert_eq!(
+                d.iter().filter(|c| c.coverage == Coverage::Cover3).count(),
+                1
+            );
+            assert_eq!(d.iter().filter(|c| two_high(c.coverage)).count(), 1);
+            blitzes += usize::from(d.iter().any(|c| c.coverage == Coverage::Cover0));
+        }
+        assert!(
+            offense.len() > 100,
+            "only {} different offensive options",
+            offense.len()
         );
-        assert!(o[0] != o[1] && o[1] != o[2] && o[0] != o[2]);
-        let d = defense_options(
-            &Tendencies::default(),
-            &Memory::default(),
-            &sit(2, 6.0, 50.0),
-            OffPersonnel::P11,
-        );
-        assert!(d[0] != d[1] && d[1] != d[2]);
+        assert!(blitzes >= 20, "a blitz offered in {blitzes} of 60 menus");
     }
 }

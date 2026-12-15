@@ -158,6 +158,8 @@
           return "Snap";
         case "Handoff":
           return `Handoff to ${who("to")}`;
+        case "Pitch":
+          return `${who("from")} pitches to ${who("to")}`;
         case "Throw":
           return `${who("passer")} throws to ${who("target")} (${String(e.trajectory)}, ${String(e.placement)})`;
         case "Jam":
