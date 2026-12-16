@@ -105,7 +105,8 @@ const TOSS_GATHER: f32 = 0.7;
 /// Seconds a tackled runner and his tackler fall before they're down, and
 /// the forward lean (yards/s) of a runner still driving.
 const FALL_TIME: f32 = 0.45;
-const FALL_LEAN: f32 = 1.4;
+/// The average player's; each has his own (`Skills::fall_lean`).
+pub(crate) const FALL_LEAN: f32 = 1.4;
 const MAX_PLAY_SECONDS: f32 = 25.0;
 /// Seconds after the snap a kneeling QB is down, and a spike hits the turf.
 const KNEEL_TIME: f32 = 0.8;
@@ -134,7 +135,8 @@ const TRAIL_TICKS: usize = 24;
 
 /// Throw accuracy: spread grows per yard/s of the passer's own speed, and
 /// when an unblocked defender is on him (within 1.5 yards) or close (3).
-const ON_THE_MOVE: f32 = 0.05;
+/// The average player's; each has his own (`Skills::on_the_move`).
+pub(crate) const ON_THE_MOVE: f32 = 0.05;
 const HIT_AS_HE_THROWS: f32 = 1.0;
 const CROWDED: f32 = 0.4;
 const THROW_AWAY_SPEED: f32 = 18.0;
@@ -143,7 +145,8 @@ const THROW_AWAY_SPEED: f32 = 18.0;
 /// last `TRACK_SHARE` of a long flight (he finds a deep ball over his
 /// shoulder); a defender with his back to the passer picks it up
 /// `BACK_TURNED` late.
-const TARGET_ADJUST: f32 = 0.45;
+/// The average player's; each has his own (`Skills::track`).
+pub(crate) const TARGET_ADJUST: f32 = 0.45;
 const TRACK_SHARE: f32 = 0.5;
 const BACK_TURNED: f32 = 0.5;
 /// Rushers within `HANDS_UP_RANGE` of the passer, facing him, get their hands
@@ -168,12 +171,14 @@ const GRAZE_MISS: f32 = 0.5;
 /// Players this close to a tipped ball go after it.
 const TIP_RANGE: f32 = 10.0;
 /// Seconds a receiver has to hold on before the catch is his.
-const SECURE: f32 = 0.3;
+/// The average player's; each has his own (`Skills::secure`).
+pub(crate) const SECURE: f32 = 0.3;
 /// Speed a receiver keeps through a catch in stride, less `CATCH_BEHIND`
 /// per yard the ball is behind him, `CATCH_REACH` per yard it is off his
 /// body (to the side, or above or below his chest), and `CATCH_TRAFFIC` for
 /// a contested ball; never under `CATCH_MIN`.
-const CATCH_KEEP: f32 = 0.92;
+/// The average player's; each has his own (`Skills::stride`).
+pub(crate) const CATCH_KEEP: f32 = 0.92;
 const CATCH_BEHIND: f32 = 0.45;
 const CATCH_REACH: f32 = 0.3;
 const CATCH_TRAFFIC: f32 = 0.3;
@@ -1424,7 +1429,7 @@ impl Play {
         if pile.x * forward > -1.0 {
             let sk = self.players.skills[h];
             let drive = mc / 215.0 * (0.7 + 0.6 * sk.truck);
-            pile.x += forward * FALL_LEAN * drive;
+            pile.x += forward * sk.fall_lean * drive;
         }
         for i in [h, d] {
             self.burst(i, pile, FALL_TIME);
@@ -1559,13 +1564,14 @@ impl Play {
         let odds = if at_the_line {
             BATTED_PICK
         } else {
-            passing::catch_odds(self.players.skills[i].hands, &t, &attempt)
+            passing::catch_odds(&self.players.skills[i], &t, &attempt)
         };
         let caught = self.rng.chance(odds);
         match side {
             Side::Offense if caught => {
                 if let Some(j) = rival {
-                    let punch = PUNCH_OUT * self.players.skills[j].hands / 0.6;
+                    let sj = &self.players.skills[j];
+                    let punch = PUNCH_OUT * sj.strip * sj.hands / 0.6;
                     if self.rng.chance(punch) {
                         self.event(EventKind::PunchOut {
                             player: j as u8,
@@ -1627,15 +1633,14 @@ impl Play {
             let side = (off - heading * ahead).length();
             let height = (self.ball.pos.z - CHEST).abs();
             let traffic = if contested { CATCH_TRAFFIC } else { 0.0 };
-            let keep = CATCH_KEEP
-                - CATCH_BEHIND * (-ahead).max(0.0)
-                - CATCH_REACH * (side + height)
-                - traffic;
-            self.players.vel[i] = v * keep.clamp(CATCH_MIN, CATCH_KEEP);
+            let stride = self.players.skills[i].stride;
+            let keep =
+                stride - CATCH_BEHIND * (-ahead).max(0.0) - CATCH_REACH * (side + height) - traffic;
+            self.players.vel[i] = v * keep.clamp(CATCH_MIN, stride);
         }
         self.secure = Some(Secure {
             player: i,
-            until: self.tick + seconds_to_ticks(SECURE),
+            until: self.tick + seconds_to_ticks(self.players.skills[i].secure),
             landed: false,
             at: self.ball.pos.xy(),
             hit_checked: 0,
@@ -1995,7 +2000,8 @@ impl Play {
 
     /// Starts the throwing motion; the ball comes out `THROW_MOTION` later.
     pub(crate) fn start_throw(&mut self, target: Option<usize>) {
-        self.windup = Some((self.tick + seconds_to_ticks(qb::THROW_MOTION), target));
+        let motion = self.players.skills[self.qb].throw_motion;
+        self.windup = Some((self.tick + seconds_to_ticks(motion), target));
     }
 
     /// Throws `plan`, with the passer's aim error on top.
@@ -2007,13 +2013,17 @@ impl Play {
             .filter(|&d| self.engaged[d].is_none())
             .map(|d| self.players.pos[d].distance(me))
             .fold(f32::INFINITY, f32::min);
-        let mut sigma = self.players.skills[qb].accuracy * (1.0 + ON_THE_MOVE * carry.length());
+        let sk = self.players.skills[qb];
+        let mut sigma = sk.accuracy * (1.0 + sk.on_the_move * carry.length());
         if near < 1.5 {
-            sigma *= 1.0 + HIT_AS_HE_THROWS;
+            sigma *= 1.0 + HIT_AS_HE_THROWS * sk.poise;
         } else if near < 3.0 {
-            sigma *= 1.0 + CROWDED;
+            sigma *= 1.0 + CROWDED * sk.poise;
         }
-        let vel = carry + passing::perturb(plan.vel - carry, sigma, &mut self.rng);
+        // Deep throws: his deep accuracy takes over from 10 yards to 30.
+        let long = ((plan.from.xy().distance(plan.catch.xy()) - 10.0) / 20.0).clamp(0.0, 1.0);
+        sigma *= 1.0 + (sk.deep_spread - 1.0) * long;
+        let vel = carry + passing::perturb(plan.vel - carry, sigma, sk.touch, &mut self.rng);
         let target = plan.target;
         let placement = passing::placement(plan.from, vel, plan.catch, self.players.vel[target]);
         self.release(plan.from, vel, Some(target), plan.catch.xy());
@@ -2038,7 +2048,7 @@ impl Play {
 
     /// Who picks the ball up, and when.
     fn start_tracking(&mut self, target: usize, flight: f32) {
-        let adjust = (flight - TARGET_ADJUST)
+        let adjust = (flight - self.players.skills[target].track)
             .min(flight * (1.0 - TRACK_SHARE))
             .max(0.1);
         self.schedule(target, (adjust, adjust), Job::PlayBall);
@@ -2054,11 +2064,12 @@ impl Play {
                 }
                 _ => {
                     if facing && pos.distance(qb_at) < HANDS_UP_RANGE {
-                        let odds = if self.engaged[d].is_some() {
+                        let base = if self.engaged[d].is_some() {
                             HANDS_UP_ENGAGED
                         } else {
                             HANDS_UP
                         };
+                        let odds = base * self.players.skills[d].bat;
                         if self.rng.chance(odds) {
                             self.hands_up[d] = self.tick + seconds_to_ticks(HANDS_UP_TIME);
                         }

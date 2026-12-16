@@ -104,11 +104,11 @@ impl Install {
     pub fn attrs(self) -> &'static [Attr] {
         use Attr::*;
         match self {
-            Install::RunOffense => &[Rbk, Vis, Elu],
-            Install::PassOffense => &[Pbk, Rte, Cth, Awr],
-            Install::RunDefense => &[Bsh, Tak, Prc],
-            Install::PassDefense => &[Mcv, Awr],
-            Install::PassRush => &[Pmv, Fmv],
+            Install::RunOffense => &[Rbk, Vis, Jkm, Rbp],
+            Install::PassOffense => &[Pbk, Rte, Cth, Awr, Pro],
+            Install::RunDefense => &[Bsh, Tak, Prc, Hld, Pur],
+            Install::PassDefense => &[Mcv, Awr, Zcv, Dsc],
+            Install::PassRush => &[Pmv, Fmv, Bnd],
         }
     }
 }

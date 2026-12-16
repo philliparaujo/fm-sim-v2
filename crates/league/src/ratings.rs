@@ -2,32 +2,44 @@
 //! each one becomes the sim's settings.
 //!
 //! Every attribute is a straight line onto one or more sim settings
-//! ([`profile`]). Two kinds:
+//! ([`profile`]). Three kinds of line:
 //! - **Absolute**: the same line for every position, so a fast lineman and
 //!   a fast receiver run the same speed. SPD, ACC, AGI, STR, JMP, STA, DUR,
-//!   THP, THA, KPW, KAC, and the 0–1 technique skills (RTE, VIS, ELU, BSC,
-//!   PBK, RBK, PMV, FMV, BSH, TAK, HIT), which the sim reads directly.
+//!   THP, THA, KPW, KAC, and the 0–1 technique skills the sim reads directly
+//!   (RTE, VIS, ELU, BSC, PBK, RBK, PMV, FMV, BSH, TAK, HIT, JKM, SPM, SFA,
+//!   TRK, HRD).
 //! - **Against his position** (CTH, AWR, MCV, PRC): 0.5 is the position's
 //!   average, and the setting scales from there (`RELATIVE`). These are
 //!   settings whose sensible range differs by position (a safety's hands
 //!   and a receiver's are different scales).
+//! - **Around the old constant** (everything from QKR on): each sim setting
+//!   that used to be one tuning constant for everybody. A rating of 0.5 gives
+//!   exactly that constant, and the setting moves `±spread` of it at 0 and 1
+//!   ([`around`]), or by a fixed offset for settings whose average is 0
+//!   ([`offset`]). The spreads are in [`profile`]; they are first guesses,
+//!   not tuned.
+//!
+//! [`Attr::group`] sorts the attributes for display; [`Attr::kind`] says
+//! whether more is better (a skill) or it's a tendency (a style, ideal 0.5,
+//! where either end plays differently rather than worse).
 //!
 //! Generation means per position ([`mean`]) are set so an average player
 //! reproduces the placeholder profiles the sim was tuned on (a test checks
-//! it). A player's quality `q` (0 is an average starter, 1 per σ) moves
-//! the attributes his position's OVR uses (`ρ` = `QUALITY_CORR`, scaled by
-//! `QUALITY_SPREAD`); the others vary on their own.
+//! it). Every "around" attribute averages 0.5 at every position. A player's
+//! quality `q` (0 is an average starter, 1 per σ) moves the attributes his
+//! position's OVR uses (`ρ` = `QUALITY_CORR`, scaled by `QUALITY_SPREAD`);
+//! the others vary on their own.
 //!
-//! OVR ([`ovr`]): a weighted average of a small set per position
-//! (`weights`), of each attribute's closeness to its ideal (1, except ELU
-//! 0.9 and HIT 0.8: a runner who always tries moves, or a hitter who
-//! always goes for the big one, is worse), put on a scale where the
-//! average starter is 60 and one σ of starters is `OVR_PER_SIGMA`.
+//! OVR ([`ovr`]): a weighted average of a set per position (`weights`), of
+//! each attribute's closeness to its ideal (1, except ELU 0.9 and HIT 0.8:
+//! a runner who always tries moves, or a hitter who always goes for the big
+//! one, is worse), put on a scale where the average starter is 60 and one σ
+//! of starters is `OVR_PER_SIGMA`.
 //!
 //! Grades ([`grade`]): letters from that same closeness (`GRADES`).
 //!
 //! Move unlocks (D20): the spin and the hurdle are moves a ball carrier
-//! has only once ELU (spin) or JMP and ELU (hurdle) reach `UNLOCKS`'s
+//! has only once SPM (spin) or HRD and JMP (hurdle) reach `UNLOCKS`'s
 //! thresholds; until then the sim's skill for them is 0.
 
 use std::sync::OnceLock;
@@ -37,11 +49,12 @@ use sim::players::{Physical, Position};
 use sim::rng::Pcg32;
 use sim::skills::{Profile, Skills};
 
-pub const ATTRS: usize = 26;
+pub const ATTRS: usize = 84;
 pub type Ratings = [f32; ATTRS];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Attr {
+    // The original set.
     Spd,
     Acc,
     Agi,
@@ -68,54 +81,153 @@ pub enum Attr {
     Prc,
     Kpw,
     Kac,
+    // Ball-carrier moves, split out of ELU and STR.
+    Jkm,
+    Spm,
+    Sfa,
+    Trk,
+    Hrd,
+    // Passing.
+    Qkr,
+    Pkt,
+    Bld,
+    Ant,
+    Pro,
+    Gun,
+    Cmp,
+    Imp,
+    Ppt,
+    Tor,
+    Tup,
+    Dac,
+    Tch,
+    Scr,
+    // Receiving.
+    Rls,
+    Spc,
+    Cit,
+    Sft,
+    Btr,
+    Cis,
+    // Ball carrying.
+    Pat,
+    Lgd,
+    Ffw,
+    // Blocking.
+    Bpu,
+    Pnc,
+    Anc,
+    Ftw,
+    Ppa,
+    Rbp,
+    Gof,
+    Lbk,
+    Lsn,
+    // Pass rush and run defense.
+    Bnd,
+    Rpl,
+    Dta,
+    Hld,
+    Bat,
+    // Coverage and pursuit.
+    Pur,
+    Zcv,
+    Dsc,
+    Prs,
+    Cls,
+    Bsk,
+    Stp,
+    // Tackling.
+    Dvr,
+    Mtr,
+    Sht,
+    // Special teams.
+    Hng,
+    Pin,
+    Fld,
+    Rta,
+    // The body over a season.
+    Rcv,
+    Tgh,
+}
+
+/// Where an attribute sits on a player card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Group {
+    Physical,
+    Passing,
+    Receiving,
+    BallCarrying,
+    Blocking,
+    PassRush,
+    Coverage,
+    Tackling,
+    SpecialTeams,
+}
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Physical => "Physical",
+            Group::Passing => "Passing",
+            Group::Receiving => "Receiving",
+            Group::BallCarrying => "Ball carrying",
+            Group::Blocking => "Blocking",
+            Group::PassRush => "Pass rush & run defense",
+            Group::Coverage => "Coverage",
+            Group::Tackling => "Tackling & pursuit",
+            Group::SpecialTeams => "Special teams",
+        }
+    }
+}
+
+/// More is better, or a tendency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Skill,
+    Style,
 }
 
 impl Attr {
-    pub const ALL: [Attr; ATTRS] = [
-        Attr::Spd,
-        Attr::Acc,
-        Attr::Agi,
-        Attr::Str,
-        Attr::Jmp,
-        Attr::Sta,
-        Attr::Dur,
-        Attr::Thp,
-        Attr::Tha,
-        Attr::Cth,
-        Attr::Rte,
-        Attr::Awr,
-        Attr::Mcv,
-        Attr::Vis,
-        Attr::Elu,
-        Attr::Bsc,
-        Attr::Pbk,
-        Attr::Rbk,
-        Attr::Pmv,
-        Attr::Fmv,
-        Attr::Bsh,
-        Attr::Tak,
-        Attr::Hit,
-        Attr::Prc,
-        Attr::Kpw,
-        Attr::Kac,
-    ];
+    pub const ALL: [Attr; ATTRS] = {
+        let mut all = [Attr::Spd; ATTRS];
+        let mut i = 0;
+        while i < ATTRS {
+            all[i] = INFO[i].0;
+            i += 1;
+        }
+        all
+    };
 
     pub fn abbr(self) -> &'static str {
-        INFO[self as usize].0
-    }
-
-    pub fn label(self) -> &'static str {
         INFO[self as usize].1
     }
 
-    /// The value that plays best.
-    pub fn ideal(self) -> f32 {
+    pub fn label(self) -> &'static str {
         INFO[self as usize].2
+    }
+
+    pub fn group(self) -> Group {
+        INFO[self as usize].3
+    }
+
+    pub fn kind(self) -> Kind {
+        INFO[self as usize].4
+    }
+
+    /// The value that plays best (for a style, the middle).
+    pub fn ideal(self) -> f32 {
+        INFO[self as usize].5
     }
 
     /// Generation spread (σ, rating units) around the position mean.
     pub fn spread(self) -> f32 {
-        INFO[self as usize].3
+        INFO[self as usize].6
+    }
+
+    /// What it does, in a line.
+    pub fn about(self) -> &'static str {
+        INFO[self as usize].7
     }
 
     pub fn from_abbr(abbr: &str) -> Option<Attr> {
@@ -125,35 +237,114 @@ impl Attr {
     }
 }
 
-/// (abbreviation, name, ideal, generation σ)
-const INFO: [(&str, &str, f32, f32); ATTRS] = [
-    ("SPD", "Speed", 1.0, 0.07),
-    ("ACC", "Acceleration", 1.0, 0.09),
-    ("AGI", "Agility", 1.0, 0.12),
-    ("STR", "Strength", 1.0, 0.12),
-    ("JMP", "Jumping", 1.0, 0.10),
-    ("STA", "Stamina", 1.0, 0.15),
-    ("DUR", "Durability", 1.0, 0.15),
-    ("THP", "Throw power", 1.0, 0.085),
-    ("THA", "Throw accuracy", 1.0, 0.08),
-    ("CTH", "Catching", 1.0, 0.12),
-    ("RTE", "Route running", 1.0, 0.12),
-    ("AWR", "Awareness", 1.0, 0.11),
-    ("MCV", "Man coverage", 1.0, 0.10),
-    ("VIS", "Vision", 1.0, 0.10),
-    ("ELU", "Elusiveness", 0.9, 0.12),
-    ("BSC", "Ball security", 1.0, 0.10),
-    ("PBK", "Pass blocking", 1.0, 0.10),
-    ("RBK", "Run blocking", 1.0, 0.10),
-    ("PMV", "Power moves", 1.0, 0.10),
-    ("FMV", "Finesse moves", 1.0, 0.10),
-    ("BSH", "Block shedding", 1.0, 0.10),
-    ("TAK", "Tackling", 1.0, 0.10),
-    ("HIT", "Hit power", 0.8, 0.10),
-    ("PRC", "Play recognition", 1.0, 0.10),
-    ("KPW", "Kick power", 1.0, 0.05),
-    ("KAC", "Kick accuracy", 1.0, 0.067),
+use Group as G;
+use Kind::{Skill as K, Style as Y};
+
+/// (attribute, abbreviation, name, group, kind, ideal, generation σ, what
+/// it does).
+type Row = (
+    Attr,
+    &'static str,
+    &'static str,
+    Group,
+    Kind,
+    f32,
+    f32,
+    &'static str,
+);
+
+/// Every attribute's row, in `Attr` order.
+#[rustfmt::skip]
+const INFO: [Row; ATTRS] = [
+    (Attr::Spd, "SPD", "Speed", G::Physical, K, 1.0, 0.07, "Top speed."),
+    (Attr::Acc, "ACC", "Acceleration", G::Physical, K, 1.0, 0.09, "How fast he gets to top speed."),
+    (Attr::Agi, "AGI", "Agility", G::Physical, K, 1.0, 0.12, "How sharply he changes direction."),
+    (Attr::Str, "STR", "Strength", G::Physical, K, 1.0, 0.12, "Force in contact and in blocks."),
+    (Attr::Jmp, "JMP", "Jumping", G::Physical, K, 1.0, 0.10, "How high he gets for a ball."),
+    (Attr::Sta, "STA", "Stamina", G::Physical, K, 1.0, 0.15, "How slowly he tires during a game."),
+    (Attr::Dur, "DUR", "Durability", G::Physical, K, 1.0, 0.15, "How rarely he gets hurt."),
+    (Attr::Thp, "THP", "Throw power", G::Passing, K, 1.0, 0.085, "Fastest throw: distance and zip."),
+    (Attr::Tha, "THA", "Throw accuracy", G::Passing, K, 1.0, 0.08, "How close his throws land to the aim point."),
+    (Attr::Cth, "CTH", "Catching", G::Receiving, K, 1.0, 0.12, "Securing a ball that reaches his hands."),
+    (Attr::Rte, "RTE", "Route running", G::Receiving, K, 1.0, 0.12, "How sharply he breaks at speed."),
+    (Attr::Awr, "AWR", "Awareness", G::Coverage, K, 1.0, 0.11, "How fast he picks up a thrown ball."),
+    (Attr::Mcv, "MCV", "Man coverage", G::Coverage, K, 1.0, 0.10, "How closely he mirrors his man."),
+    (Attr::Vis, "VIS", "Vision", G::BallCarrying, K, 1.0, 0.10, "Seeing running lanes and what a tackler will do."),
+    (Attr::Elu, "ELU", "Elusiveness", G::BallCarrying, K, 0.9, 0.12, "How often he tries a move instead of running through contact."),
+    (Attr::Bsc, "BSC", "Ball security", G::BallCarrying, K, 1.0, 0.10, "Holding on through contact."),
+    (Attr::Pbk, "PBK", "Pass blocking", G::Blocking, K, 1.0, 0.10, "Set, punch and mirror in pass protection."),
+    (Attr::Rbk, "RBK", "Run blocking", G::Blocking, K, 1.0, 0.10, "Winning and sustaining a run block."),
+    (Attr::Pmv, "PMV", "Power moves", G::PassRush, K, 1.0, 0.10, "Bull rush."),
+    (Attr::Fmv, "FMV", "Finesse moves", G::PassRush, K, 1.0, 0.10, "Speed rush, rip, swim, spin."),
+    (Attr::Bsh, "BSH", "Block shedding", G::PassRush, K, 1.0, 0.10, "Getting off a run block."),
+    (Attr::Tak, "TAK", "Tackling", G::Tackling, K, 1.0, 0.10, "Wrapping up and finishing."),
+    (Attr::Hit, "HIT", "Hit power", G::Tackling, K, 0.8, 0.10, "Going for the big hit: knocks the ball loose, misses more."),
+    (Attr::Prc, "PRC", "Play recognition", G::Tackling, K, 1.0, 0.10, "How fast he reads run."),
+    (Attr::Kpw, "KPW", "Kick power", G::SpecialTeams, K, 1.0, 0.05, "Fastest kick: distance."),
+    (Attr::Kac, "KAC", "Kick accuracy", G::SpecialTeams, K, 1.0, 0.067, "How straight his kicks fly."),
+    (Attr::Jkm, "JKM", "Juke move", G::BallCarrying, K, 1.0, 0.12, "How well his juke works (and how often he picks it)."),
+    (Attr::Spm, "SPM", "Spin move", G::BallCarrying, K, 1.0, 0.12, "How well his spin works, once he has it."),
+    (Attr::Sfa, "SFA", "Stiff arm", G::BallCarrying, K, 1.0, 0.12, "How well his stiff arm works."),
+    (Attr::Trk, "TRK", "Trucking", G::BallCarrying, K, 1.0, 0.12, "Running over a tackler; leg drive in a pile."),
+    (Attr::Hrd, "HRD", "Hurdle", G::BallCarrying, K, 1.0, 0.12, "How well his hurdle works, once he has it."),
+    (Attr::Qkr, "QKR", "Quick release", G::Passing, K, 1.0, 0.12, "Time from deciding to throw to the ball leaving his hand."),
+    (Attr::Pkt, "PKT", "Pocket presence", G::Passing, K, 1.0, 0.12, "How early he feels pressure and moves in the pocket."),
+    (Attr::Bld, "BLD", "Blind-side feel", G::Passing, K, 1.0, 0.12, "How late a rusher from his blind side registers."),
+    (Attr::Ant, "ANT", "Anticipation", G::Passing, K, 1.0, 0.12, "How early he throws before a route comes open."),
+    (Attr::Pro, "PRO", "Processing", G::Passing, K, 1.0, 0.12, "How fast he works through his reads."),
+    (Attr::Gun, "GUN", "Gunslinger", G::Passing, Y, 0.5, 0.12, "How tight a window he'll throw into, deep most of all."),
+    (Attr::Cmp, "CMP", "Composure", G::Passing, K, 1.0, 0.12, "How close a rusher gets before he panics and throws."),
+    (Attr::Imp, "IMP", "Improvisation", G::Passing, K, 1.0, 0.12, "How long he extends a play out of the pocket."),
+    (Attr::Ppt, "PPT", "Pocket patience", G::Passing, Y, 0.5, 0.12, "How long he'll hold the ball before getting rid of it."),
+    (Attr::Tor, "TOR", "Throw on the run", G::Passing, K, 1.0, 0.12, "Accuracy while moving."),
+    (Attr::Tup, "TUP", "Throw under pressure", G::Passing, K, 1.0, 0.12, "Accuracy with a rusher in his face."),
+    (Attr::Dac, "DAC", "Deep accuracy", G::Passing, K, 1.0, 0.12, "Accuracy on throws past 10 yards, fully at 30."),
+    (Attr::Tch, "TCH", "Touch", G::Passing, K, 1.0, 0.12, "Getting the distance right: fewer balls long or short."),
+    (Attr::Scr, "SCR", "Scramble", G::Passing, Y, 0.5, 0.12, "How readily he takes off when the pocket breaks down."),
+    (Attr::Rls, "RLS", "Release", G::Receiving, K, 1.0, 0.12, "Beating a press jam."),
+    (Attr::Spc, "SPC", "Spectacular catch", G::Receiving, K, 1.0, 0.12, "Fingertip, diving and leaping catches."),
+    (Attr::Cit, "CIT", "Catch in traffic", G::Receiving, K, 1.0, 0.12, "Catching with a defender's hands there; securing it fast."),
+    (Attr::Sft, "SFT", "Soft hands", G::Receiving, K, 1.0, 0.12, "Holding on to fastballs."),
+    (Attr::Btr, "BTR", "Ball tracking", G::Receiving, K, 1.0, 0.12, "How early he turns to play the ball in the air."),
+    (Attr::Cis, "CIS", "Catch in stride", G::Receiving, K, 1.0, 0.12, "Speed kept through a catch."),
+    (Attr::Pat, "PAT", "Patience", G::BallCarrying, Y, 0.5, 0.12, "How much he slows to wait for a lane."),
+    (Attr::Lgd, "LGD", "Leg drive", G::BallCarrying, K, 1.0, 0.12, "Driving forward while wrapped up."),
+    (Attr::Ffw, "FFW", "Falls forward", G::BallCarrying, K, 1.0, 0.12, "Yards gained falling as he's tackled."),
+    (Attr::Bpu, "BPU", "Blitz pickup", G::Blocking, K, 1.0, 0.12, "A back's range picking up blitzers, and his chip."),
+    (Attr::Pnc, "PNC", "Punch", G::Blocking, K, 1.0, 0.12, "How far his first punch sets a rusher back."),
+    (Attr::Anc, "ANC", "Anchor", G::Blocking, K, 1.0, 0.12, "Giving ground slowly to a rusher."),
+    (Attr::Ftw, "FTW", "Footwork", G::Blocking, K, 1.0, 0.12, "Mirroring where a rusher is going."),
+    (Attr::Ppa, "PPA", "Protection awareness", G::Blocking, K, 1.0, 0.12, "How far he looks to help when nobody comes."),
+    (Attr::Rbp, "RBP", "Drive blocking", G::Blocking, K, 1.0, 0.12, "Moving a defender he's beating."),
+    (Attr::Gof, "GOF", "Get-off", G::Blocking, K, 1.0, 0.12, "Firing off the ball on a run."),
+    (Attr::Lbk, "LBK", "Blocking in space", G::Blocking, K, 1.0, 0.12, "Taking an angle on a moving defender."),
+    (Attr::Lsn, "LSN", "Long snapping", G::SpecialTeams, K, 1.0, 0.12, "Speed of his snaps on punts and kicks."),
+    (Attr::Bnd, "BND", "Bend", G::PassRush, K, 1.0, 0.12, "Working around a blocker once he's winning."),
+    (Attr::Rpl, "RPL", "Rush plan", G::PassRush, K, 1.0, 0.12, "How soon he goes to his counter when a move stalls."),
+    (Attr::Dta, "DTA", "Double-team anchor", G::PassRush, K, 1.0, 0.12, "Still winning against two blockers."),
+    (Attr::Hld, "HLD", "Hold the point", G::PassRush, K, 1.0, 0.12, "Fighting back to his spot in a run block."),
+    (Attr::Bat, "BAT", "Batting passes", G::PassRush, K, 1.0, 0.12, "Getting his hands up at the throw."),
+    (Attr::Pur, "PUR", "Pursuit", G::Tackling, K, 1.0, 0.12, "Taking a cut-off angle on a ball carrier."),
+    (Attr::Zcv, "ZCV", "Zone coverage", G::Coverage, K, 1.0, 0.12, "Closing on the receiver in his zone."),
+    (Attr::Dsc, "DSC", "Discipline", G::Coverage, K, 1.0, 0.12, "Not biting on the QB's eyes or a draw."),
+    (Attr::Prs, "PRS", "Press", G::Coverage, K, 1.0, 0.12, "Winning a jam at the line."),
+    (Attr::Cls, "CLS", "Closing", G::Coverage, K, 1.0, 0.12, "Making up ground on his man in man coverage."),
+    (Attr::Bsk, "BSK", "Ball skills", G::Coverage, K, 1.0, 0.12, "Catching what he gets his hands on, even over his shoulder."),
+    (Attr::Stp, "STP", "Strip", G::Tackling, K, 1.0, 0.12, "Punching the ball out at the catch and in a tackle."),
+    (Attr::Dvr, "DVR", "Diving reach", G::Tackling, K, 1.0, 0.12, "How far a diving tackle reaches."),
+    (Attr::Mtr, "MTR", "Motor", G::Tackling, K, 1.0, 0.12, "How fast he's back in the play after a miss."),
+    (Attr::Sht, "SHT", "Shed tackle", G::Tackling, K, 1.0, 0.12, "Grabbing a runner while still blocked."),
+    (Attr::Hng, "HNG", "Hang time", G::SpecialTeams, K, 1.0, 0.12, "Kickoff hang time and punt height."),
+    (Attr::Pin, "PIN", "Coffin corner", G::SpecialTeams, K, 1.0, 0.12, "Pinning a short punt near the goal line."),
+    (Attr::Fld, "FLD", "Fielding", G::SpecialTeams, K, 1.0, 0.12, "A returner's hands: fewer muffs."),
+    (Attr::Rta, "RTA", "Return aggression", G::SpecialTeams, Y, 0.5, 0.12, "How rarely he fair-catches."),
+    (Attr::Rcv, "RCV", "Recovery", G::Physical, K, 1.0, 0.12, "Getting his wind back on the sideline and at breaks."),
+    (Attr::Tgh, "TGH", "Toughness", G::Physical, K, 1.0, 0.12, "How fast he comes back from an injury."),
 ];
+
+/// The first attribute whose sim setting sits "around" an old constant;
+/// every attribute from here on averages 0.5 at every position.
+const FIRST_AROUND: Attr = Attr::Qkr;
 
 /// How strongly quality moves the attributes his OVR uses, and how far.
 const QUALITY_CORR: f32 = 0.75;
@@ -210,9 +401,9 @@ impl Move {
 
 /// (move, attribute, at least): every row for a move must hold.
 const UNLOCKS: [(Move, Attr, f32); 3] = [
-    (Move::Spin, Attr::Elu, 0.6),
+    (Move::Spin, Attr::Spm, 0.55),
+    (Move::Hurdle, Attr::Hrd, 0.35),
     (Move::Hurdle, Attr::Jmp, 0.65),
-    (Move::Hurdle, Attr::Elu, 0.5),
 ];
 
 /// The defensive line's two builds: ends (lighter, quicker, finesse) and
@@ -228,7 +419,7 @@ pub enum Style {
 pub fn mean(position: Position, style: Option<Style>) -> Ratings {
     use Position::*;
     // SPD ACC AGI STR JMP STA DUR THP THA CTH RTE AWR MCV VIS ELU BSC PBK RBK PMV FMV BSH TAK HIT PRC KPW KAC
-    match (position, style) {
+    let core: [f32; 26] = match (position, style) {
         (Qb, _) => [
             0.444, 0.5, 0.5, 0.45, 0.4, 0.5, 0.5, 0.607, 0.6, 0.5, 0.3, 0.5, 0.5, 0.5, 0.3, 0.5,
             0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.1, 0.5, 0.0, 0.0,
@@ -277,24 +468,58 @@ pub fn mean(position: Position, style: Option<Style>) -> Ratings {
             0.333, 0.4, 0.4, 0.3, 0.4, 0.5, 0.5, 0.07, 0.0, 0.5, 0.0, 0.5, 0.5, 0.4, 0.3, 0.5, 0.1,
             0.1, 0.1, 0.1, 0.1, 0.2, 0.1, 0.5, 0.719, 0.444,
         ],
-    }
+    };
+    // JKM SPM SFA TRK HRD: the placeholder's move skills.
+    let moves: [f32; 5] = match position {
+        Qb | K | P => [0.3, 0.25, 0.2, 0.15, 0.1],
+        Rb => [0.5, 0.45, 0.45, 0.45, 0.3],
+        Wr => [0.5, 0.4, 0.3, 0.2, 0.25],
+        Te => [0.25, 0.2, 0.45, 0.5, 0.15],
+        Ol | Dl => [0.1, 0.1, 0.2, 0.3, 0.0],
+        Lb => [0.25, 0.2, 0.3, 0.35, 0.1],
+        Cb | S => [0.45, 0.35, 0.25, 0.2, 0.2],
+    };
+    let mut m = [0.5; ATTRS];
+    m[..26].copy_from_slice(&core);
+    m[Attr::Jkm as usize..FIRST_AROUND as usize].copy_from_slice(&moves);
+    m
 }
 
-/// OVR weights: a small set per position.
+/// OVR weights: a set per position.
 pub fn weights(position: Position) -> &'static [(Attr, f32)] {
     use Attr::*;
     match position {
-        Position::Qb => &[(Tha, 4.0), (Thp, 3.0), (Awr, 2.0), (Spd, 1.0)],
+        Position::Qb => &[
+            (Tha, 4.0),
+            (Thp, 3.0),
+            (Awr, 2.0),
+            (Pro, 2.0),
+            (Spd, 1.0),
+            (Pkt, 1.0),
+            (Qkr, 1.0),
+            (Dac, 1.0),
+        ],
         Position::Rb => &[
             (Spd, 3.0),
             (Acc, 2.0),
-            (Elu, 2.0),
             (Vis, 2.0),
+            (Jkm, 2.0),
             (Bsc, 1.0),
             (Str, 1.0),
+            (Trk, 1.0),
+            (Lgd, 1.0),
             (Cth, 1.0),
         ],
-        Position::Wr => &[(Spd, 3.0), (Cth, 3.0), (Rte, 3.0), (Acc, 1.0), (Jmp, 1.0)],
+        Position::Wr => &[
+            (Spd, 3.0),
+            (Cth, 3.0),
+            (Rte, 3.0),
+            (Acc, 1.0),
+            (Jmp, 1.0),
+            (Rls, 1.0),
+            (Cit, 1.0),
+            (Spc, 1.0),
+        ],
         Position::Te => &[
             (Cth, 2.0),
             (Rte, 2.0),
@@ -302,8 +527,17 @@ pub fn weights(position: Position) -> &'static [(Attr, f32)] {
             (Pbk, 1.0),
             (Spd, 1.0),
             (Str, 1.0),
+            (Cit, 1.0),
         ],
-        Position::Ol => &[(Pbk, 3.0), (Rbk, 3.0), (Str, 2.0), (Agi, 1.0)],
+        Position::Ol => &[
+            (Pbk, 3.0),
+            (Rbk, 3.0),
+            (Str, 2.0),
+            (Agi, 1.0),
+            (Pnc, 1.0),
+            (Anc, 1.0),
+            (Rbp, 1.0),
+        ],
         Position::Dl => &[
             (Pmv, 2.0),
             (Fmv, 2.0),
@@ -311,19 +545,41 @@ pub fn weights(position: Position) -> &'static [(Attr, f32)] {
             (Str, 2.0),
             (Acc, 1.0),
             (Tak, 1.0),
+            (Bnd, 1.0),
+            (Hld, 1.0),
         ],
-        Position::Lb => &[(Tak, 3.0), (Prc, 2.0), (Bsh, 2.0), (Spd, 2.0), (Mcv, 1.0)],
-        Position::Cb => &[(Mcv, 3.0), (Spd, 3.0), (Awr, 2.0), (Acc, 1.0), (Jmp, 1.0)],
+        Position::Lb => &[
+            (Tak, 3.0),
+            (Prc, 2.0),
+            (Bsh, 2.0),
+            (Spd, 2.0),
+            (Mcv, 1.0),
+            (Zcv, 1.0),
+            (Pur, 1.0),
+        ],
+        Position::Cb => &[
+            (Mcv, 3.0),
+            (Spd, 3.0),
+            (Awr, 2.0),
+            (Acc, 1.0),
+            (Jmp, 1.0),
+            (Prs, 1.0),
+            (Cls, 1.0),
+            (Bsk, 1.0),
+        ],
         Position::S => &[
             (Spd, 2.0),
             (Awr, 2.0),
             (Tak, 2.0),
             (Mcv, 1.0),
+            (Zcv, 1.0),
             (Prc, 1.0),
             (Hit, 1.0),
+            (Bsk, 1.0),
+            (Pur, 1.0),
         ],
-        Position::K => &[(Kac, 3.0), (Kpw, 2.0)],
-        Position::P => &[(Kpw, 3.0), (Kac, 2.0)],
+        Position::K => &[(Kac, 3.0), (Kpw, 2.0), (Hng, 1.0)],
+        Position::P => &[(Kpw, 3.0), (Kac, 2.0), (Hng, 2.0), (Pin, 1.0)],
     }
 }
 
@@ -457,6 +713,18 @@ fn lerp(lo: f32, hi: f32, t: f32) -> f32 {
     lo + (hi - lo) * t
 }
 
+/// A setting around its old constant `average`: exactly `average` at a
+/// rating of 0.5, `average` × (1 ± `spread`) at 1 and 0. A negative spread
+/// is for settings where less is better (times, odds against him).
+pub fn around(average: f32, rating: f32, spread: f32) -> f32 {
+    average * (1.0 + spread * (2.0 * rating - 1.0))
+}
+
+/// A setting whose average is 0: ±`range` at 1 and 0.
+pub fn offset(rating: f32, range: f32) -> f32 {
+    range * (2.0 * rating - 1.0)
+}
+
 /// A player's body and ratings, plus the moves he has, as the sim's profile.
 pub struct Body {
     pub position: Position,
@@ -467,66 +735,146 @@ pub struct Body {
 
 /// The sim profile for these ratings (the mapping in the module header).
 pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
+    use Attr::*;
     let at = |a: Attr| r[a as usize];
+    let avg = Skills::default();
+    let near = |average: f32, a: Attr, spread: f32| around(average, at(a), spread);
     let p = body.position;
     let (hands, reaction, mirror, diagnose, reach, hand_height) = base(p);
     let (mean_height, _) = body_mean(p, body.style);
     let taller = body.height - mean_height;
     let time = |base: f32, a: Attr| base * (RELATIVE.0 - RELATIVE.1 * at(a));
-    let accel = lerp(5.4, 9.4, at(Attr::Acc));
+    let accel = lerp(5.4, 9.4, at(Acc));
     let phys = Physical {
-        speed: lerp(7.0, 10.6, at(Attr::Spd)),
+        speed: lerp(7.0, 10.6, at(Spd)),
         accel,
-        cut: accel * lerp(1.25, 1.75, at(Attr::Agi)),
+        cut: accel * lerp(1.25, 1.75, at(Agi)),
         mass: body.weight,
-        strength: lerp(0.8, 1.2, at(Attr::Str)),
+        strength: lerp(0.8, 1.2, at(Str)),
     };
-    let elu = at(Attr::Elu);
     let has = |m: Move| moves.contains(&m);
     let skills = Skills {
-        arm: lerp(18.0, 32.0, at(Attr::Thp)),
-        accuracy: lerp(0.06, 0.01, at(Attr::Tha)),
-        hands: (1.0 - (1.0 - hands) * (DROPS.0 - DROPS.1 * at(Attr::Cth))).clamp(0.1, 0.995),
+        arm: lerp(18.0, 32.0, at(Thp)),
+        accuracy: lerp(0.06, 0.01, at(Tha)),
+        hands: (1.0 - (1.0 - hands) * (DROPS.0 - DROPS.1 * at(Cth))).clamp(0.1, 0.995),
         reach: reach + taller * 0.012,
         height: hand_height + taller * 0.033,
-        leap: lerp(2.4, 4.4, at(Attr::Jmp)),
-        reaction: time(reaction, Attr::Awr).max(0.1),
-        mirror: time(mirror, Attr::Mcv).max(0.1),
-        route: at(Attr::Rte),
-        power: at(Attr::Pmv),
-        finesse: at(Attr::Fmv),
-        pass_block: at(Attr::Pbk),
-        run_block: at(Attr::Rbk),
-        shed: at(Attr::Bsh),
-        vision: at(Attr::Vis),
-        diagnose: time(diagnose, Attr::Prc).max(0.15),
+        leap: lerp(2.4, 4.4, at(Jmp)),
+        reaction: time(reaction, Awr).max(0.1),
+        mirror: time(mirror, Mcv).max(0.1),
+        route: at(Rte),
+        power: at(Pmv),
+        finesse: at(Fmv),
+        pass_block: at(Pbk),
+        run_block: at(Rbk),
+        shed: at(Bsh),
+        vision: at(Vis),
+        diagnose: time(diagnose, Prc).max(0.15),
+        // A quick passer who likes to run takes off most.
         scramble: if p == Position::Qb {
-            0.55 * at(Attr::Spd)
+            0.55 * at(Spd) * 2.0 * at(Scr)
         } else {
             0.0
         },
-        juke: elu,
-        spin: if has(Move::Spin) { 0.9 * elu } else { 0.0 },
-        stiff_arm: 0.9 * at(Attr::Str),
-        truck: 0.9 * at(Attr::Str),
-        hurdle: if has(Move::Hurdle) {
-            0.6 * at(Attr::Jmp)
-        } else {
-            0.0
-        },
-        flair: 0.1 + 0.8 * elu,
-        tackle: at(Attr::Tak),
-        hit: at(Attr::Hit),
-        ball_security: at(Attr::Bsc),
-        kick_power: lerp(18.0, 34.0, at(Attr::Kpw)),
-        kick_accuracy: lerp(0.10, 0.01, at(Attr::Kac)),
+        juke: at(Jkm),
+        spin: if has(Move::Spin) { at(Spm) } else { 0.0 },
+        stiff_arm: at(Sfa),
+        truck: at(Trk),
+        hurdle: if has(Move::Hurdle) { at(Hrd) } else { 0.0 },
+        flair: 0.1 + 0.8 * at(Elu),
+        tackle: at(Tak),
+        hit: at(Hit),
+        ball_security: at(Bsc),
+        kick_power: lerp(18.0, 34.0, at(Kpw)),
+        kick_accuracy: lerp(0.10, 0.01, at(Kac)),
+        throw_motion: near(avg.throw_motion, Qkr, -0.4),
+        feel: near(avg.feel, Pkt, 0.35),
+        blind: near(avg.blind, Bld, -0.6),
+        anticipate: near(avg.anticipate, Ant, 0.75),
+        read_time: near(avg.read_time, Pro, -0.4),
+        // A gunslinger throws into tighter windows, deep ones most.
+        open_bar: near(avg.open_bar, Gun, -0.4),
+        deep_need: near(avg.deep_need, Gun, -0.6),
+        panic: near(avg.panic, Cmp, -0.4),
+        extend: near(avg.extend, Imp, 0.5),
+        late: near(avg.late, Ppt, 0.25),
+        on_the_move: near(avg.on_the_move, Tor, -0.6),
+        poise: near(avg.poise, Tup, -0.5),
+        deep_spread: near(avg.deep_spread, Dac, -0.4),
+        touch: near(avg.touch, Tch, -0.5),
+        release: offset(at(Rls), 0.25),
+        fingertips: near(avg.fingertips, Spc, 0.25),
+        diving: near(avg.diving, Spc, 0.4),
+        leaping: near(avg.leaping, Spc, 0.1),
+        traffic: near(avg.traffic, Cit, 0.3),
+        secure: near(avg.secure, Cit, -0.4),
+        fast_penalty: near(avg.fast_penalty, Sft, -0.7),
+        track: near(avg.track, Btr, 0.5),
+        stride: near(avg.stride, Cis, 0.06),
+        throttle: near(avg.throttle, Pat, -0.15),
+        leg_drive: near(avg.leg_drive, Lgd, 0.4),
+        fall_lean: near(avg.fall_lean, Ffw, 0.5),
+        pickup: near(avg.pickup, Bpu, 0.4),
+        chip: near(avg.chip, Bpu, 0.5),
+        muff: near(avg.muff, Fld, -0.6),
+        fair_catch: near(avg.fair_catch, Rta, -0.5),
+        punch: near(avg.punch, Pnc, 0.4),
+        anchor: near(avg.anchor, Anc, -0.5),
+        mirror_lead: near(avg.mirror_lead, Ftw, 0.6),
+        help_range: near(avg.help_range, Ppa, 0.4),
+        drive: near(avg.drive, Rbp, 0.4),
+        fire: near(avg.fire, Gof, 0.5),
+        lead: near(avg.lead, Lbk, 0.5),
+        long_snap: near(avg.long_snap, Lsn, 0.25),
+        bend: near(avg.bend, Bnd, 0.4),
+        counter: near(avg.counter, Rpl, -0.6),
+        double: near(avg.double, Dta, 0.5),
+        hold: near(avg.hold, Hld, 0.5),
+        bat: near(avg.bat, Bat, 0.8),
+        pursuit: near(avg.pursuit, Pur, 0.5),
+        squeeze: near(avg.squeeze, Zcv, 0.25),
+        eyes: near(avg.eyes, Dsc, -0.6),
+        draw_read: near(avg.draw_read, Dsc, -0.5),
+        jam: near(avg.jam, Prs, 0.4),
+        close: near(avg.close, Cls, 0.4),
+        pick: near(avg.pick, Bsk, 0.4),
+        over_shoulder: near(avg.over_shoulder, Bsk, 0.5),
+        strip: near(avg.strip, Stp, 0.8),
+        dive_reach: near(avg.dive_reach, Dvr, 0.6),
+        retry: near(avg.retry, Mtr, -0.5),
+        engaged_grab: near(avg.engaged_grab, Sht, 0.6),
+        kick_hang: offset(at(Hng), 0.4),
+        punt_loft: offset(at(Hng), 0.06),
+        pin: offset(at(Pin), -4.0),
     };
     Profile {
         id,
         phys,
         skills,
-        drain: lerp(1.4, 0.6, at(Attr::Sta)),
-        fragility: lerp(1.6, 0.4, at(Attr::Dur)),
+        drain: lerp(1.4, 0.6, at(Sta)),
+        fragility: lerp(1.6, 0.4, at(Dur)),
+        recovery: around(1.0, at(Rcv), 0.4),
+        severity: around(1.0, at(Tgh), -0.4),
+    }
+}
+
+/// Ratings in a save: a list in `Attr` order (serde has no arrays this
+/// long). A save with a different count is refused.
+pub mod as_list {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{ATTRS, Ratings};
+
+    pub fn serialize<S: Serializer>(r: &Ratings, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(r.iter())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Ratings, D::Error> {
+        let v = Vec::<f32>::deserialize(d)?;
+        let n = v.len();
+        v.try_into()
+            .map_err(|_| D::Error::custom(format!("{n} ratings, expected {ATTRS}")))
     }
 }
 
@@ -543,6 +891,15 @@ mod tests {
             weight,
         };
         profile(1, &body, &mean(position, style), &[])
+    }
+
+    #[test]
+    fn the_table_is_in_attr_order_and_abbreviations_are_unique() {
+        for (i, row) in INFO.iter().enumerate() {
+            assert_eq!(row.0 as usize, i, "{} out of order", row.1);
+            assert_eq!(Attr::from_abbr(row.1), Some(row.0));
+            assert!(row.5 > 0.0 && row.6 > 0.0 && !row.7.is_empty());
+        }
     }
 
     #[test]
@@ -568,6 +925,8 @@ mod tests {
                 sum.skills.pass_block += q.skills.pass_block;
                 sum.skills.tackle += q.skills.tackle;
                 sum.skills.mirror += q.skills.mirror;
+                sum.skills.juke += q.skills.juke;
+                sum.skills.truck += q.skills.truck;
             }
             let n = n as f32;
             if position != Position::Dl {
@@ -596,6 +955,14 @@ mod tests {
                 "tackle",
                 position,
             );
+            close(p.skills.juke, sum.skills.juke / n, 0.03, "juke", position);
+            close(
+                p.skills.truck,
+                sum.skills.truck / n,
+                0.03,
+                "truck",
+                position,
+            );
             if position == Position::Qb {
                 close(p.skills.arm, arm / n, 0.2, "arm", position);
             }
@@ -603,6 +970,93 @@ mod tests {
                 close(p.skills.kick_power, kick / n, 0.2, "kick power", position);
             }
             close(p.phys.strength, 1.0, 0.1, "strength", position);
+        }
+    }
+
+    #[test]
+    fn an_average_rating_gives_exactly_the_old_constants() {
+        // Every setting that replaced a constant is that constant at 0.5,
+        // to the bit, so an average player plays as the sim was tuned.
+        let mut r = mean(Position::Wr, None);
+        r[FIRST_AROUND as usize..].fill(0.5);
+        let body = Body {
+            position: Position::Wr,
+            style: None,
+            height: 73.0,
+            weight: 200.0,
+        };
+        let p = profile(1, &body, &r, &[]);
+        let a = Skills::default();
+        // Every field from `throw_motion` on.
+        let pick = |s: &Skills| {
+            [
+                s.throw_motion,
+                s.feel,
+                s.blind,
+                s.anticipate,
+                s.read_time,
+                s.open_bar,
+                s.deep_need,
+                s.panic,
+                s.extend,
+                s.late,
+                s.on_the_move,
+                s.poise,
+                s.deep_spread,
+                s.touch,
+                s.release,
+                s.fingertips,
+                s.diving,
+                s.leaping,
+                s.traffic,
+                s.secure,
+                s.fast_penalty,
+                s.track,
+                s.stride,
+                s.throttle,
+                s.leg_drive,
+                s.fall_lean,
+                s.pickup,
+                s.chip,
+                s.muff,
+                s.fair_catch,
+                s.punch,
+                s.anchor,
+                s.mirror_lead,
+                s.help_range,
+                s.drive,
+                s.fire,
+                s.lead,
+                s.long_snap,
+                s.bend,
+                s.counter,
+                s.double,
+                s.hold,
+                s.bat,
+                s.pursuit,
+                s.squeeze,
+                s.eyes,
+                s.draw_read,
+                s.jam,
+                s.close,
+                s.pick,
+                s.over_shoulder,
+                s.strip,
+                s.dive_reach,
+                s.retry,
+                s.engaged_grab,
+                s.kick_hang,
+                s.punt_loft,
+                s.pin,
+            ]
+        };
+        assert_eq!(pick(&p.skills), pick(&a));
+        assert_eq!((p.recovery, p.severity), (1.0, 1.0));
+        // And they move: a 1 differs from a 0 for each.
+        let hi = profile(1, &body, &[1.0; ATTRS], &[]);
+        let lo = profile(1, &body, &[0.0; ATTRS], &[]);
+        for (k, (h, l)) in pick(&hi.skills).iter().zip(pick(&lo.skills)).enumerate() {
+            assert!(h != &l, "setting {k} doesn't move");
         }
     }
 
@@ -640,16 +1094,33 @@ mod tests {
         // Past its ideal, hit power grades down again.
         assert_eq!(grade(Attr::Hit, 0.8), "A+");
         assert!(closeness(Attr::Hit, 1.0) < closeness(Attr::Hit, 0.85));
+        // A style is best in the middle.
+        assert_eq!(Attr::Gun.kind(), Kind::Style);
+        assert_eq!(grade(Attr::Gun, 0.5), "A+");
     }
 
     #[test]
     fn moves_unlock_at_their_thresholds() {
         let mut r = mean(Position::Rb, None);
-        r[Attr::Elu as usize] = 0.55;
+        r[Attr::Spm as usize] = 0.5;
         assert!(!Move::Spin.earned(&r));
-        r[Attr::Elu as usize] = 0.6;
+        r[Attr::Spm as usize] = 0.55;
         assert!(Move::Spin.earned(&r));
+        r[Attr::Hrd as usize] = 0.4;
+        r[Attr::Jmp as usize] = 0.6;
+        assert!(!Move::Hurdle.earned(&r));
         r[Attr::Jmp as usize] = 0.7;
         assert!(Move::Hurdle.earned(&r));
+    }
+
+    #[test]
+    fn ratings_survive_a_save() {
+        #[derive(Serialize, Deserialize)]
+        struct W(#[serde(with = "as_list")] Ratings);
+        let mut rng = Pcg32::new(3, 3);
+        let r = generate(Position::Cb, None, 0.4, &mut rng);
+        let json = serde_json::to_string(&W(r)).unwrap();
+        assert_eq!(serde_json::from_str::<W>(&json).unwrap().0, r);
+        assert!(serde_json::from_str::<W>("[0.5, 0.5]").is_err());
     }
 }

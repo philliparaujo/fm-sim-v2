@@ -84,7 +84,8 @@ pub(crate) fn carrier_delay(scheme: RunScheme) -> f32 {
 const RUN_READ: f32 = 0.6;
 /// A draw is built to fool the rush: a rushing lineman takes this many
 /// times his `diagnose` to see the handoff.
-const DRAW_READ: f32 = 2.0;
+/// The average player's; each has his own (`Skills::draw_read`).
+pub(crate) const DRAW_READ: f32 = 2.0;
 /// A defender takes a free gap only within this (yards across).
 const FIT_REACH: f32 = 4.0;
 /// Gap widths outside the tackle when no tight end is attached.
@@ -262,7 +263,8 @@ pub(crate) fn read_run(p: &mut Play, linemen_now: bool) {
             p.pending[d] = None;
         } else if p.players.position[d] == Position::Dl {
             // Fooled: he was rushing the passer.
-            let r = p.players.skills[d].diagnose * DRAW_READ;
+            let sk = &p.players.skills[d];
+            let r = sk.diagnose * sk.draw_read;
             p.schedule(d, (r, r + 0.2), job);
         } else {
             let r = p.players.skills[d].diagnose * RUN_READ;

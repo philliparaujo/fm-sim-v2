@@ -173,9 +173,9 @@ impl TeamWear {
             if on.contains(&i) {
                 *e -= drain(*position) * profile.drain * effort;
             } else {
-                *e += BENCH;
+                *e += BENCH * profile.recovery;
             }
-            *e = (*e + BREATHER).clamp(0.0, 1.0);
+            *e = (*e + BREATHER * profile.recovery).clamp(0.0, 1.0);
             if self.resting[i] {
                 self.resting[i] = *e < SUB_IN;
             } else {
@@ -184,10 +184,11 @@ impl TeamWear {
         }
     }
 
-    /// A break in the game.
-    pub fn rest(&mut self, amount: f32) {
-        for e in &mut self.energy {
-            *e = (*e + amount).min(1.0);
+    /// A break in the game: each player gets `amount` back, scaled by his
+    /// recovery.
+    pub fn rest(&mut self, squad: &Squad, amount: f32) {
+        for (e, (_, profile)) in self.energy.iter_mut().zip(&squad.players) {
+            *e = (*e + amount * profile.recovery).min(1.0);
         }
     }
 
@@ -295,9 +296,10 @@ fn tired(mut profile: Profile, energy: f32) -> Profile {
     profile
 }
 
-/// Weeks out after the game for a new injury.
-pub(crate) fn weeks_out(rng: &mut Pcg32) -> u8 {
-    let mut u = rng.next_f32();
+/// Weeks out after the game for a new injury, for a player of this
+/// `severity` (his toughness: 1 is average, more is longer).
+pub(crate) fn weeks_out(rng: &mut Pcg32, severity: f32) -> u8 {
+    let mut u = rng.next_f32() * severity;
     for (w, p) in WEEKS {
         if u < p {
             return w;
@@ -379,7 +381,7 @@ mod tests {
         let mut rng = Pcg32::new(1, 2);
         let mut n = [0; 3];
         for _ in 0..10_000 {
-            n[usize::from(weeks_out(&mut rng))] += 1;
+            n[usize::from(weeks_out(&mut rng, 1.0))] += 1;
         }
         assert!((5200..5800).contains(&n[0]), "{n:?}");
         assert!((1300..1700).contains(&n[2]), "{n:?}");

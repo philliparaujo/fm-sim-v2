@@ -89,9 +89,10 @@ pub fn order(chart: &DepthChart, roster: &[&Player], position: Position) -> Vec<
 /// How dangerous a returner is.
 fn return_score(p: &Player) -> f32 {
     2.0 * p.rating(Attr::Spd)
-        + p.rating(Attr::Elu)
+        + p.rating(Attr::Jkm)
         + p.rating(Attr::Acc)
         + 0.5 * p.rating(Attr::Cth)
+        + 0.5 * p.rating(Attr::Fld)
 }
 
 /// The returner: named, or the best non-starter ball carrier.

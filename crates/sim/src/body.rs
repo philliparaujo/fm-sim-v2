@@ -24,7 +24,6 @@ use crate::duel::{Move, Tech};
 use crate::math::{Vec2, atan2};
 use crate::play::{Phase, Play};
 use crate::players::Side;
-use crate::qb::THROW_MOTION;
 use crate::units::{DT, seconds_to_ticks};
 
 /// A carrier shows the move he's chosen once the tackler is this close
@@ -262,7 +261,7 @@ fn pose(p: &Play, i: usize) -> (Pose, f32, Vec2) {
     if i == p.qb
         && let Some((release, _)) = p.windup
     {
-        let motion = seconds_to_ticks(THROW_MOTION).max(1) as f32;
+        let motion = seconds_to_ticks(pl.skills[i].throw_motion).max(1) as f32;
         let left = release.saturating_sub(p.tick) as f32;
         return (
             Pose::Throw,

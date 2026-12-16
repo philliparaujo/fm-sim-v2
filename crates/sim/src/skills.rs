@@ -48,6 +48,106 @@
 //! - `kick_power`: fastest launch speed of a kick, yards/s (KICKPOWER). With
 //!   no air drag, 27 yd/s carries a field goal over the bar from about 64.
 //! - `kick_accuracy`: spread of a kick's direction, radians (KICKACCURACY).
+//!
+//! Finer technique. Each of these replaces what was one tuning constant for
+//! everybody, and its default *is* that constant (named after each), so a
+//! player left at the default plays exactly as before. Units are the
+//! constant's; "×" marks a plain multiplier (1 is average).
+//!
+//! The passer (`qb`, `play`, `passing`):
+//! - `throw_motion`: seconds from deciding to throw to release
+//!   (`qb::THROW_MOTION`).
+//! - `feel`: seconds-to-hit at which he starts moving in the pocket
+//!   (`qb::FEEL`); `blind`: how late he feels a blind-side rusher, seconds
+//!   (`qb::BLIND`).
+//! - `anticipate`: how early he gets to a route before it's designed to come
+//!   open, seconds (`qb::ANTICIPATE`); `read_time`: seconds on one read
+//!   (`qb::READ_TIME`).
+//! - `open_bar`: how open a throw must be at first, yards (`qb::OPEN_EARLY`);
+//!   `deep_need`: extra room per yard past 20 a long throw needs
+//!   (`qb::DEEP_NEED`). Together, how much risk he takes.
+//! - `panic`: seconds-to-hit at which he throws whatever's best or gets rid
+//!   of it (`qb::PANIC`); `extend`: extra seconds he holds the ball once out
+//!   of the pocket (`qb::EXTEND`); `late`: seconds by which he gets the ball
+//!   out (`qb::LATE`).
+//! - `on_the_move`: aim spread added per yard/s of his own speed
+//!   (`play::ON_THE_MOVE`); `poise` ×: on the spread a defender in his face
+//!   adds; `deep_spread` ×: on his spread for throws of 30 yards and more
+//!   (scaling in from 10); `touch`: share of his spread that goes into the
+//!   ball's speed, which is what puts it long or short
+//!   (`passing::SPEED_SHARE`).
+//!
+//! Receivers (`coverage`, `passing`, `play`):
+//! - `release`: knocked off the odds a press defender wins his jam.
+//! - `fingertips`, `diving`, `leaping`: catch odds multipliers for a ball
+//!   at his fingertips, a diving catch and one in the air
+//!   (`passing::FINGERTIPS`, `DIVING`, `LEAPING`).
+//! - `traffic`: catch odds multiplier with a defender's hands in the window
+//!   (`passing::RIVAL_OFFENSE`); `secure`: seconds he must hold on before
+//!   the catch is his (`play::SECURE`).
+//! - `fast_penalty`: catch odds lost per yard/s of a ball over 25 yd/s
+//!   (`passing::FAST_PENALTY`).
+//! - `track`: seconds before the ball arrives that he turns to play it
+//!   (`play::TARGET_ADJUST`); `stride`: share of his speed he keeps through
+//!   a clean catch (`play::CATCH_KEEP`).
+//!
+//! Ball carriers (`agents`, `duel`, `play`), returners (`kicking`) and
+//! backs in protection:
+//! - `throttle`: share of his speed he slows to when his lane shuts
+//!   (`agents::PATIENCE`).
+//! - `leg_drive`: yards/s he keeps driving when wrapped up
+//!   (`duel::WRAP_DRIVE`); `fall_lean`: his forward lean when he's brought
+//!   down still driving, yards/s (`play::FALL_LEAN`).
+//! - `pickup`: how close a free rusher must be for a back checking the blitz
+//!   to pick him up, yards (`agents::PICKUP_RANGE`); `chip`: what his chip
+//!   takes off a rusher's edge (`trench::CHIP`).
+//! - `muff` ×: on a returner's muff odds; `fair_catch`: how close (seconds)
+//!   the coverage must be at the catch for him to fair-catch
+//!   (`kicking::FAIR_CATCH`).
+//!
+//! Blockers (`trench`, `agents`, `kicking`):
+//! - `punch`: how far a perfect blocker's punch sets a rusher back, in edge
+//!   (`trench::PUNCH`); `anchor`: yards/s an engaged rusher drives him back
+//!   (`trench::ADVANCE`); `mirror_lead`: seconds of the rusher's run he
+//!   mirrors ahead (`trench::MIRROR_LEAD`); `help_range`: yards he looks to
+//!   help a teammate when nobody comes (`agents::HELP_RANGE`).
+//! - `drive`: yards/s he drives a defender he's beating (`trench::DRIVE`);
+//!   `fire`: how much faster than the defender holds he comes off the ball,
+//!   yards/s (`trench::FIRE`); `lead`: seconds ahead he aims at a defender
+//!   on the move (`agents::LEAD_CAP`).
+//! - `long_snap`: speed of his long snap, yards/s (`kicking::LONG_SNAP`).
+//!
+//! Defenders (`trench`, `play`, `agents`, `coverage`, `run_game`, `duel`):
+//! - `bend`: yards/s he works around a blocker per unit of edge
+//!   (`trench::ROUND_SPEED`); `counter`: how far a move must stall before he
+//!   counters it (`trench::STALL`); `double`: the share of his gains he
+//!   keeps against a double team (`trench::HELP_SCALE`); `hold`: yards/s he
+//!   fights back to his spot in a run block (`trench::HOLD`); `bat` ×: on
+//!   his odds of getting his hands up at the throw.
+//! - `pursuit`: seconds ahead he leads a ball carrier
+//!   (`agents::PURSUIT_HORIZON`).
+//! - `squeeze`: how far an underneath zone defender leaves his landmark for
+//!   the receiver in his area (`coverage::ZONE_SQUEEZE`); `eyes` ×: on how
+//!   far the QB's eyes pull him; `draw_read`: how many of his `diagnose`
+//!   a draw fools him for (`run_game::DRAW_READ`).
+//! - `jam`: his jam odds at even force (`coverage::JAM_BASE`); `close`: the
+//!   share of the gap to his spot in man coverage he makes up per second
+//!   (`coverage::CATCH_UP`).
+//! - `pick`: catch odds multiplier on a ball he plays
+//!   (`passing::DEFENDER_HANDS`); `over_shoulder`: and on one coming over
+//!   his shoulder (`passing::FROM_BEHIND`).
+//! - `strip` ×: on the odds he punches a ball out at the catch and knocks
+//!   it loose in a tackle.
+//! - `dive_reach`: extra yards a diving tackle reaches (`duel::DIVE_REACH`);
+//!   `retry`: seconds before he can try again after a miss (`duel::RETRY`);
+//!   `engaged_grab`: his odds of grabbing a runner while blocked and holding
+//!   his own (`duel::ENGAGED_GRAB`).
+//!
+//! Kickers and punters (`kicking`):
+//! - `kick_hang`: seconds added to a kickoff's hang time; `punt_loft`:
+//!   radians added to a punt's launch angle.
+//! - `pin`: yards a pooch punt's target moves from the goal line (less is
+//!   closer).
 
 use serde::Serialize;
 
@@ -55,7 +155,7 @@ use crate::players::{Physical, Position};
 use crate::rng::Pcg32;
 use crate::units::GRAVITY;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Skills {
     pub arm: f32,
     pub accuracy: f32,
@@ -85,6 +185,166 @@ pub struct Skills {
     pub ball_security: f32,
     pub kick_power: f32,
     pub kick_accuracy: f32,
+    // The passer.
+    pub throw_motion: f32,
+    pub feel: f32,
+    pub blind: f32,
+    pub anticipate: f32,
+    pub read_time: f32,
+    pub open_bar: f32,
+    pub deep_need: f32,
+    pub panic: f32,
+    pub extend: f32,
+    pub late: f32,
+    pub on_the_move: f32,
+    pub poise: f32,
+    pub deep_spread: f32,
+    pub touch: f32,
+    // Receivers.
+    pub release: f32,
+    pub fingertips: f32,
+    pub diving: f32,
+    pub leaping: f32,
+    pub traffic: f32,
+    pub secure: f32,
+    pub fast_penalty: f32,
+    pub track: f32,
+    pub stride: f32,
+    // Ball carriers, returners, backs in protection.
+    pub throttle: f32,
+    pub leg_drive: f32,
+    pub fall_lean: f32,
+    pub pickup: f32,
+    pub chip: f32,
+    pub muff: f32,
+    pub fair_catch: f32,
+    // Blockers.
+    pub punch: f32,
+    pub anchor: f32,
+    pub mirror_lead: f32,
+    pub help_range: f32,
+    pub drive: f32,
+    pub fire: f32,
+    pub lead: f32,
+    pub long_snap: f32,
+    // Defenders.
+    pub bend: f32,
+    pub counter: f32,
+    pub double: f32,
+    pub hold: f32,
+    pub bat: f32,
+    pub pursuit: f32,
+    pub squeeze: f32,
+    pub eyes: f32,
+    pub draw_read: f32,
+    pub jam: f32,
+    pub close: f32,
+    pub pick: f32,
+    pub over_shoulder: f32,
+    pub strip: f32,
+    pub dive_reach: f32,
+    pub retry: f32,
+    pub engaged_grab: f32,
+    // Kickers and punters.
+    pub kick_hang: f32,
+    pub punt_loft: f32,
+    pub pin: f32,
+}
+
+impl Default for Skills {
+    /// The basic skills at 0; the finer technique at the constants it
+    /// replaced (an average player).
+    fn default() -> Self {
+        use crate::{agents, coverage, duel, kicking, passing, play, qb, run_game, trench};
+        Self {
+            arm: 0.0,
+            accuracy: 0.0,
+            hands: 0.0,
+            reach: 0.0,
+            height: 0.0,
+            leap: 0.0,
+            reaction: 0.0,
+            mirror: 0.0,
+            route: 0.0,
+            power: 0.0,
+            finesse: 0.0,
+            pass_block: 0.0,
+            run_block: 0.0,
+            shed: 0.0,
+            vision: 0.0,
+            diagnose: 0.0,
+            scramble: 0.0,
+            juke: 0.0,
+            spin: 0.0,
+            stiff_arm: 0.0,
+            truck: 0.0,
+            hurdle: 0.0,
+            flair: 0.0,
+            tackle: 0.0,
+            hit: 0.0,
+            ball_security: 0.0,
+            kick_power: 0.0,
+            kick_accuracy: 0.0,
+            throw_motion: qb::THROW_MOTION,
+            feel: qb::FEEL,
+            blind: qb::BLIND,
+            anticipate: qb::ANTICIPATE,
+            read_time: qb::READ_TIME,
+            open_bar: qb::OPEN_EARLY,
+            deep_need: qb::DEEP_NEED,
+            panic: qb::PANIC,
+            extend: qb::EXTEND,
+            late: qb::LATE,
+            on_the_move: play::ON_THE_MOVE,
+            poise: 1.0,
+            deep_spread: 1.0,
+            touch: passing::SPEED_SHARE,
+            release: 0.0,
+            fingertips: passing::FINGERTIPS,
+            diving: passing::DIVING,
+            leaping: passing::LEAPING,
+            traffic: passing::RIVAL_OFFENSE,
+            secure: play::SECURE,
+            fast_penalty: passing::FAST_PENALTY,
+            track: play::TARGET_ADJUST,
+            stride: play::CATCH_KEEP,
+            throttle: agents::PATIENCE,
+            leg_drive: duel::WRAP_DRIVE,
+            fall_lean: play::FALL_LEAN,
+            pickup: agents::PICKUP_RANGE,
+            chip: trench::CHIP,
+            muff: 1.0,
+            fair_catch: kicking::FAIR_CATCH,
+            punch: trench::PUNCH,
+            anchor: trench::ADVANCE,
+            mirror_lead: trench::MIRROR_LEAD,
+            help_range: agents::HELP_RANGE,
+            drive: trench::DRIVE,
+            fire: trench::FIRE,
+            lead: agents::LEAD_CAP,
+            long_snap: kicking::LONG_SNAP,
+            bend: trench::ROUND_SPEED,
+            counter: trench::STALL,
+            double: trench::HELP_SCALE,
+            hold: trench::HOLD,
+            bat: 1.0,
+            pursuit: agents::PURSUIT_HORIZON,
+            squeeze: coverage::ZONE_SQUEEZE,
+            eyes: 1.0,
+            draw_read: run_game::DRAW_READ,
+            jam: coverage::JAM_BASE,
+            close: coverage::CATCH_UP,
+            pick: passing::DEFENDER_HANDS,
+            over_shoulder: passing::FROM_BEHIND,
+            strip: 1.0,
+            dive_reach: duel::DIVE_REACH,
+            retry: duel::RETRY,
+            engaged_grab: duel::ENGAGED_GRAB,
+            kick_hang: 0.0,
+            punt_loft: 0.0,
+            pin: 0.0,
+        }
+    }
 }
 
 impl Skills {
@@ -180,6 +440,7 @@ impl Skills {
             ball_security: q(ball_security, n(0.1)),
             kick_power: kick_power + n(0.8),
             kick_accuracy: (kick_accuracy + n(0.006)).max(0.015),
+            ..Self::default()
         }
     }
 
@@ -202,6 +463,12 @@ pub struct Profile {
     pub drain: f32,
     /// Injury risk, a multiplier (DURABILITY): 1 is average.
     pub fragility: f32,
+    /// How fast he gets his wind back on the sideline and at breaks, a
+    /// multiplier (RECOVERY): 1 is average.
+    pub recovery: f32,
+    /// How long an injury keeps him out, a multiplier on the draw that sets
+    /// it (TOUGHNESS): 1 is average, lower heals faster.
+    pub severity: f32,
 }
 
 impl Default for Profile {
@@ -212,6 +479,8 @@ impl Default for Profile {
             skills: Skills::default(),
             drain: 1.0,
             fragility: 1.0,
+            recovery: 1.0,
+            severity: 1.0,
         }
     }
 }
@@ -221,11 +490,9 @@ impl Profile {
         let phys = Physical::placeholder(position, rng);
         let skills = Skills::placeholder(position, rng);
         Self {
-            id: 0,
             phys,
             skills,
-            drain: 1.0,
-            fragility: 1.0,
+            ..Self::default()
         }
     }
 }

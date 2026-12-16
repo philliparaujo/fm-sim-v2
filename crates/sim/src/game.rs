@@ -1104,8 +1104,8 @@ impl Game {
         } else {
             wear::QUARTER_BREAK
         };
-        for w in &mut self.wear {
-            w.rest(rest);
+        for (w, squad) in self.wear.iter_mut().zip(&self.squads) {
+            w.rest(squad, rest);
         }
         self.refresh_lineups();
         self.presnap = PreSnap::default();
@@ -1295,7 +1295,7 @@ impl Game {
                         position,
                         period: self.period,
                         clock: self.clock,
-                        weeks: wear::weeks_out(&mut rng),
+                        weeks: wear::weeks_out(&mut rng, profile.severity),
                     });
                 }
             }

@@ -65,7 +65,8 @@ const SKILL: f32 = 0.12;
 const PHYS: f32 = 0.1;
 /// Starting `edge` for a blocker of `pass_block` 0 (better blockers punch
 /// the rusher back further: down to −`PUNCH` at 1), and its spread.
-const PUNCH: f32 = 0.5;
+/// The average player's; each has his own (`Skills::punch`).
+pub(crate) const PUNCH: f32 = 0.5;
 const PUNCH_SPREAD: f32 = 0.15;
 /// The most a blocker can bank against a rusher.
 const FLOOR: f32 = -0.6;
@@ -73,22 +74,27 @@ const FLOOR: f32 = -0.6;
 /// this much `edge` has slipped the block: he's beaten it.
 pub(crate) const ESCAPE: f32 = 0.5;
 /// A second blocker on the defender.
-const HELP_SCALE: f32 = 0.35;
+/// The average player's; each has his own (`Skills::double`).
+pub(crate) const HELP_SCALE: f32 = 0.35;
 const HELP_DRAG: f32 = 0.06;
 /// A back's chip on his way out.
+/// The average player's; each has his own (`Skills::chip`).
 pub(crate) const CHIP: f32 = 0.35;
 /// How far `edge` falls below its best for the move before he counters,
 /// after at least `STALL_REPS` reps on it.
-const STALL: f32 = 0.2;
+/// The average player's; each has his own (`Skills::counter`).
+pub(crate) const STALL: f32 = 0.2;
 const STALL_REPS: u8 = 5;
 /// How fast an engaged rusher drives his blocker toward the QB (yards/s):
 /// everyone a little, a bull rusher more for each unit of advantage.
-const ADVANCE: f32 = 1.0;
+/// The average player's; each has his own (`Skills::anchor`).
+pub(crate) const ADVANCE: f32 = 1.0;
 const BULL_PUSH: f32 = 2.2;
 /// How much faster (yards/s) a rusher works round the blocker per unit of
 /// `edge` he has gained, and how much ground the blocker gives up on that
 /// side (yards at `edge` 1).
-const ROUND_SPEED: f32 = 2.5;
+/// The average player's; each has his own (`Skills::bend`).
+pub(crate) const ROUND_SPEED: f32 = 2.5;
 const GIVE: f32 = 0.8;
 /// An edge rusher's arc runs this far outside the QB, until he's within
 /// `ARC_TURN` of the QB's depth and turns in.
@@ -104,7 +110,8 @@ const SET_INSIDE: f32 = 0.7;
 const SET_CONTACT: f32 = 0.6;
 const SET_ABSORB: f32 = 0.9;
 /// Seconds of the rusher's run a blocker mirrors ahead.
-const MIRROR_LEAD: f32 = 0.25;
+/// The average player's; each has his own (`Skills::mirror_lead`).
+pub(crate) const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
 const RUN_DRIFT: f32 = 0.015;
 const RUN_SPREAD: f32 = 0.16;
@@ -113,9 +120,12 @@ const NEAR_BALL_RANGE: f32 = 2.5;
 /// How fast an engaged run defender fights toward his spot, how much
 /// faster a run blocker comes off the ball (he knows the snap count), and
 /// how much faster again a winning blocker drives him (yards/s).
-const HOLD: f32 = 0.6;
-const FIRE: f32 = 0.8;
-const DRIVE: f32 = 1.6;
+/// The average player's; each has his own (`Skills::hold`).
+pub(crate) const HOLD: f32 = 0.6;
+/// The average player's; each has his own (`Skills::fire`).
+pub(crate) const FIRE: f32 = 0.8;
+/// The average player's; each has his own (`Skills::drive`).
+pub(crate) const DRIVE: f32 = 1.6;
 /// How fast (yards/s per unit of the blocker's advantage, `-edge`) a
 /// defender losing a run block is moved off his spot.
 const YIELD: f32 = 2.0;
@@ -202,7 +212,7 @@ pub(crate) fn engage(p: &mut Play, b: usize, d: usize) -> Contest {
     } else {
         sk_b.run_block
     };
-    let edge = -PUNCH * pb + p.rng.normal() * PUNCH_SPREAD;
+    let edge = -sk_b.punch * pb + p.rng.normal() * PUNCH_SPREAD;
     let lane = match p.job[d] {
         Job::Rush { lane, .. } => lane,
         _ => side_sign(p.players.pos[d].y - p.players.pos[b].y),
@@ -219,7 +229,7 @@ pub(crate) fn engage(p: &mut Play, b: usize, d: usize) -> Contest {
         mv,
         best: edge,
         reps: 0,
-        advance: ADVANCE,
+        advance: sk_b.anchor,
         helper: None,
         chipped: false,
         lane,
@@ -265,7 +275,7 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
             // He has read the draw: it's a run block now.
             c.pass = false;
         }
-        let (sk_b, sk_d) = (p.players.skills[b], p.players.skills[d]);
+        let (sk_b, sk_d) = (&p.players.skills[b], &p.players.skills[d]);
         let (ph_b, ph_d) = (p.players.phys[b], p.players.phys[d]);
         let force = (ph_d.force() - ph_b.force()) / (ph_d.force() + ph_b.force());
         let mut gain = if c.pass {
@@ -277,7 +287,7 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
             };
             let (spread, bias) = c.mv.shape();
             let mean = DRIFT + bias + SKILL * (skill - sk_b.pass_block) + PHYS * phys;
-            c.advance = ADVANCE;
+            c.advance = sk_b.anchor;
             if c.mv == RushMove::Bull {
                 c.advance +=
                     BULL_PUSH * (0.1 + force * 2.0 + sk_d.power - sk_b.pass_block).max(0.0);
@@ -294,14 +304,14 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
             mean + RUN_SPREAD * p.rng.normal()
         };
         if c.helper.is_some() {
-            gain = gain.min(gain * HELP_SCALE) - HELP_DRAG;
+            gain = gain.min(gain * sk_d.double) - HELP_DRAG;
         }
         c.edge = (c.edge + gain).max(FLOOR);
         c.reps = c.reps.saturating_add(1);
         if c.edge > c.best {
             c.best = c.edge;
         }
-        if c.pass && c.reps >= STALL_REPS && c.edge < c.best - STALL {
+        if c.pass && c.reps >= STALL_REPS && c.edge < c.best - sk_d.counter {
             let inside = p.players.position[d] == Position::Dl;
             c.mv = c.mv.counter(inside && p.rng.chance(0.5));
             c.best = c.edge;
@@ -361,9 +371,10 @@ pub(crate) fn scales(p: &Play, i: usize) -> (f32, f32) {
         },
     };
     let top = p.players.phys[i].speed.max(1.0);
+    let (sk_b, sk_d) = (&p.players.skills[c.blocker], &p.players.skills[d]);
     if c.pass {
         if i == d {
-            ((c.advance + 0.4 + ROUND_SPEED * c.edge.max(0.0)) / top, 0.8)
+            ((c.advance + 0.4 + sk_d.bend * c.edge.max(0.0)) / top, 0.8)
         } else {
             (0.7, 1.0)
         }
@@ -373,11 +384,11 @@ pub(crate) fn scales(p: &Play, i: usize) -> (f32, f32) {
             // Losing it: he gives ground (see `give_ground`).
             ((YIELD * winning) / top, 0.8)
         } else if i == d {
-            ((HOLD + 1.5 * c.edge) / top, 0.8)
+            ((sk_d.hold + 1.5 * c.edge) / top, 0.8)
         } else if c.edge > 0.0 {
             ((YIELD * c.edge) / top, 1.0)
         } else {
-            ((HOLD + FIRE + DRIVE * winning) / top, 1.0)
+            ((sk_d.hold + sk_b.fire + sk_b.drive * winning) / top, 1.0)
         }
     }
 }
@@ -431,7 +442,7 @@ fn across(dir: Vec2, side: f32) -> Vec2 {
 /// past the mesh, opening the middle.
 pub(crate) fn pass_set(p: &Play, b: usize, d: usize, qb: Vec2) -> Goal {
     // Mirror: play where the rusher is going, not where he is.
-    let them = p.players.pos[d] + p.players.vel[d] * MIRROR_LEAD;
+    let them = p.players.pos[d] + p.players.vel[d] * p.players.skills[b].mirror_lead;
     let draw_set = p.scheme == Some(RunScheme::Draw) && p.holder == Some(p.qb);
     let to_qb = if draw_set {
         Vec2::new(-0.4, side_sign(p.ball_y() - them.y)).normalized_or_zero()

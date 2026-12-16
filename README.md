@@ -2,7 +2,7 @@
 
 A browser football management roguelike: build a team from a random base roster and a draft, train it through a 14-game season, and watch (or coach) 11-on-11 games simulated play by play. The successor to [FM Sim](https://github.com/philliparaujo/fm-sim), rebuilt from scratch in Rust compiled to WebAssembly.
 
-**Status:** Phase 6 (league) done. A whole run (generated league, snake draft, depth charts, weekly training, 14 weeks, playoffs, awards) plays through the WASM API and the harness, with ratings, fatigue, injuries, player stats and versioned saves. The page still shows the Phase 5 game viewer; the league screens are Phase 7. See [plan.md](plan.md) for the design and roadmap.
+**Status:** Phase 6 (league) done. A whole run (generated league, snake draft, depth charts, weekly training, 14 weeks, playoffs, awards) plays through the WASM API and the harness, with 84 ratings (every sim setting that describes a player is one), fatigue, injuries, player stats and versioned saves. The page still shows the Phase 5 game viewer; the league screens are Phase 7. See [plan.md](plan.md) for the design and roadmap.
 
 ## Layout
 

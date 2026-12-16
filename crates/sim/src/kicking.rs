@@ -76,7 +76,8 @@ const TOUCHBACK: f32 = 20.0;
 const KICKOFF_SHORT: f32 = 40.0;
 const ONSIDE_RESTRAINT: f32 = 10.0;
 /// Long snaps, yards/s.
-const LONG_SNAP: f32 = 20.0;
+/// The average player's; each has his own (`Skills::long_snap`).
+pub(crate) const LONG_SNAP: f32 = 20.0;
 const PUNT_DEPTH: f32 = 14.5;
 const PUNT_TIME: f32 = 2.0;
 const PUNT_ANGLE: (f32, f32) = (0.98, 1.08);
@@ -106,7 +107,8 @@ const DECIDE: f32 = 1.2;
 const LET_GO_X: f32 = GOAL_DEFENSE + 10.0;
 /// Kickoffs coming down this deep in the end zone are let go (touchback).
 const KICKOFF_LET_GO: f32 = GOAL_DEFENSE - 1.0;
-const FAIR_CATCH: f32 = 2.0;
+/// The average player's; each has his own (`Skills::fair_catch`).
+pub(crate) const FAIR_CATCH: f32 = 2.0;
 const MUFF_PUNT: f32 = 0.015;
 const MUFF_KICKOFF: f32 = 0.006;
 /// A returner catches a ball this close (yards) and this low.
@@ -469,7 +471,8 @@ pub(crate) fn assign(p: &mut Play, kind: KickKind) {
             k.spot = p.players.pos[kicker];
             let from = Vec3::new(los + 0.4, by, 0.4);
             let to = (p.players.pos[kicker] + Vec2::new(-0.3, 0.0)).extend(1.2);
-            let ticks = seconds_to_ticks((to - from).length() / LONG_SNAP).max(1);
+            let snap = long_snap(p);
+            let ticks = seconds_to_ticks((to - from).length() / snap).max(1);
             k.snap_arrive = ticks;
             k.kick_at = seconds_to_ticks(PUNT_TIME);
             p.job[0] = Job::Field;
@@ -502,7 +505,8 @@ pub(crate) fn assign(p: &mut Play, kind: KickKind) {
             k.spot = Vec2::new(los + FG_HOLD, by);
             let from = Vec3::new(los + 0.4, by, 0.4);
             let to = k.spot.extend(0.5);
-            let ticks = seconds_to_ticks((to - from).length() / LONG_SNAP).max(1);
+            let snap = long_snap(p);
+            let ticks = seconds_to_ticks((to - from).length() / snap).max(1);
             k.snap_arrive = ticks;
             k.kick_at = seconds_to_ticks(FG_TIME);
             p.job[0..9].fill(Job::Pursue);
@@ -514,6 +518,14 @@ pub(crate) fn assign(p: &mut Play, kind: KickKind) {
         }
     }
     p.kick = Some(k);
+}
+
+/// The long snapper's snap speed.
+fn long_snap(p: &Play) -> f32 {
+    DEFENSE
+        .clone()
+        .find(|&i| p.roles[i] == Role::Ls)
+        .map_or(LONG_SNAP, |i| p.players.skills[i].long_snap)
 }
 
 /// The snap (or the kicker's approach on a kickoff).
@@ -612,7 +624,9 @@ fn launch(p: &mut Play) {
                 p.rng.range(GOAL_DEFENSE + 2.0, GOAL_DEFENSE + 12.0)
             };
             let to = Vec3::new(x, MID + p.rng.range(-8.0, 8.0), REST_HEIGHT);
-            let hang = p.rng.range(KICKOFF_HANG.0, KICKOFF_HANG.1);
+            let hang = p
+                .rng
+                .range(KICKOFF_HANG.0 + sk.kick_hang, KICKOFF_HANG.1 + sk.kick_hang);
             aim(from, to, hang, sk.kick_power)
         }
         KickKind::Onside => {
@@ -623,7 +637,7 @@ fn launch(p: &mut Play) {
                 p.rng.range(1.5, 3.0),
             )
         }
-        KickKind::Punt => punt_velocity(p, from, sk.kick_power),
+        KickKind::Punt => punt_velocity(p, from, &sk),
         KickKind::FieldGoal | KickKind::ExtraPoint => fg_velocity(from, sk.kick_power),
     };
     let vel = if k.kind == KickKind::Onside {
@@ -710,8 +724,11 @@ fn aim(from: Vec3, to: Vec3, hang: f32, power: f32) -> Vec3 {
     (dir * (power * c)).extend(power * c)
 }
 
-fn punt_velocity(p: &mut Play, from: Vec3, power: f32) -> Vec3 {
-    let theta = p.rng.range(PUNT_ANGLE.0, PUNT_ANGLE.1);
+fn punt_velocity(p: &mut Play, from: Vec3, sk: &crate::skills::Skills) -> Vec3 {
+    let power = sk.kick_power;
+    let theta = p
+        .rng
+        .range(PUNT_ANGLE.0 + sk.punt_loft, PUNT_ANGLE.1 + sk.punt_loft);
     let v = power * p.rng.range(PUNT_EFFORT.0, PUNT_EFFORT.1);
     let aim_y = MID + p.rng.range(-6.0, 6.0);
     let range = v * v * sin(2.0 * theta) / GRAVITY;
@@ -721,7 +738,11 @@ fn punt_velocity(p: &mut Play, from: Vec3, power: f32) -> Vec3 {
     if land.x >= POOCH_X {
         return full;
     }
-    let target = Vec2::new(p.rng.range(POOCH_TARGET.0, POOCH_TARGET.1), aim_y);
+    let target = Vec2::new(
+        p.rng
+            .range(POOCH_TARGET.0 + sk.pin, POOCH_TARGET.1 + sk.pin),
+        aim_y,
+    );
     let d = from.xy().distance(target);
     let v = (GRAVITY * d / sin(2.0 * POOCH_ANGLE)).sqrt().min(power);
     let dir = (target - from.xy()).normalized_or_zero();
@@ -814,9 +835,12 @@ fn decide(p: &mut Play) {
     let cover = DEFENSE
         .map(|d| p.players.pos[d].distance(k.land) / p.players.phys[d].speed)
         .fold(f32::INFINITY, f32::min);
+    let fair_catch = k
+        .fielder
+        .map_or(FAIR_CATCH, |f| p.players.skills[f].fair_catch);
     k.plan = Some(if k.land.x < LET_GO_X {
         Field::LetGo
-    } else if cover - left < FAIR_CATCH {
+    } else if cover - left < fair_catch {
         Field::FairCatch
     } else {
         Field::Catch
@@ -850,7 +874,8 @@ fn try_catch(p: &mut Play) {
     } else {
         MUFF_KICKOFF
     };
-    let muff = base * (1.0 - p.players.skills[f].hands).max(0.0) / 0.04;
+    let sk = &p.players.skills[f];
+    let muff = base * (1.0 - sk.hands).max(0.0) / 0.04 * sk.muff;
     if p.rng.chance(muff.min(0.5)) {
         p.event(EventKind::Muff { player: f as u8 });
         k.released = true;

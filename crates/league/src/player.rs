@@ -38,6 +38,7 @@ pub struct Player {
     pub height: f32,
     /// Pounds.
     pub weight: f32,
+    #[serde(with = "ratings::as_list")]
     pub ratings: Ratings,
     pub moves: Vec<Move>,
     pub team: Option<usize>,

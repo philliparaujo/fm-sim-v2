@@ -204,6 +204,9 @@ fn player_view(p: &Player) -> Value {
         .map(|&a| {
             json!({
                 "attr": a.abbr(),
+                "name": a.label(),
+                "group": a.group().label(),
+                "style": a.kind() == ratings::Kind::Style,
                 "rating": (p.rating(a) * 100.0).round(),
                 "grade": ratings::grade(a, p.rating(a)),
             })

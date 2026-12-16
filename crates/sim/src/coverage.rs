@@ -37,7 +37,8 @@ const CLOSE_RATE: f32 = 0.5;
 /// Cushion left (yards over the trail) at which he starts turning to run.
 const TURN: f32 = 4.0;
 /// Share of the gap to his spot a man defender makes up per second.
-const CATCH_UP: f32 = 2.5;
+/// The average player's; each has his own (`Skills::close`).
+pub(crate) const CATCH_UP: f32 = 2.5;
 /// Trail depth over the receiver: with no help, and with deep help.
 const TRAIL_NO_HELP: f32 = 0.9;
 const TRAIL_HELP: f32 = 0.3;
@@ -46,7 +47,8 @@ const LEVERAGE: f32 = 1.0;
 /// A defender this close to his man at the snap presses him.
 const PRESS_RANGE: f32 = 2.5;
 /// Jam odds at equal force, and how much a force edge moves them.
-const JAM_BASE: f32 = 0.45;
+/// The average player's; each has his own (`Skills::jam`).
+pub(crate) const JAM_BASE: f32 = 0.45;
 const JAM_FORCE: f32 = 0.6;
 /// A won jam delays the release by this much (seconds); a whiff stuns the
 /// defender for `WHIFF`.
@@ -59,7 +61,8 @@ const EYES_DEEP: f32 = 1.0;
 const EYES_RANGE: f32 = 6.0;
 /// How far an underneath defender moves from his landmark toward the
 /// receiver in his zone (0 = stays home, 1 = on top of him).
-const ZONE_SQUEEZE: f32 = 0.75;
+/// The average player's; each has his own (`Skills::squeeze`).
+pub(crate) const ZONE_SQUEEZE: f32 = 0.75;
 /// Deep defenders pick up receivers this far past the line of scrimmage.
 const DEEP_ALERT: f32 = 6.0;
 /// Depth a deep defender keeps over his receiver: a base cushion plus
@@ -94,7 +97,8 @@ pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32
     let eaten = rv.x.max(0.0) * CLOSE_RATE * turning;
     let me = p.players.pos[d];
     let ph = &p.players.phys[d];
-    let v = (rv - Vec2::new(eaten, 0.0) + (spot - me) * CATCH_UP).clamp_length(ph.speed);
+    let close = p.players.skills[d].close;
+    let v = (rv - Vec2::new(eaten, 0.0) + (spot - me) * close).clamp_length(ph.speed);
     Goal::velocity(me, v, ph.cut)
 }
 
@@ -136,14 +140,15 @@ pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
                 let spot = Vec2::new((rp.x + cushion).max(landmark.x), lerp(z.spot.y, rp.y, 0.65));
                 (spot, rv.length())
             } else {
-                (z.spot.lerp(rp + rv * 0.3, ZONE_SQUEEZE), rv.length() * 0.9)
+                let squeeze = p.players.skills[d].squeeze;
+                (z.spot.lerp(rp + rv * 0.3, squeeze), rv.length() * 0.9)
             }
         }
     };
     if let Some(e) = p.eyes {
         let look = p.players.pos[e];
         if look.distance(z.spot) < z.radius + EYES_RANGE {
-            let drift = if deep { EYES_DEEP } else { EYES_UNDER };
+            let drift = if deep { EYES_DEEP } else { EYES_UNDER } * p.players.skills[d].eyes;
             let to = look - spot;
             spot += to.normalized_or_zero() * drift.min(to.length() * 0.3);
         }
@@ -176,7 +181,8 @@ pub(crate) fn press(p: &mut Play) {
             continue;
         }
         let (fd, fr) = (p.players.phys[d].force(), p.players.phys[man].force());
-        let odds = (JAM_BASE + JAM_FORCE * (fd - fr) / (fd + fr)).clamp(0.15, 0.8);
+        let (jam, release) = (p.players.skills[d].jam, p.players.skills[man].release);
+        let odds = (jam + JAM_FORCE * (fd - fr) / (fd + fr) - release).clamp(0.15, 0.8);
         let won = p.rng.chance(odds);
         if won {
             let delay = seconds_to_ticks(p.rng.range(JAM_DELAY.0, JAM_DELAY.1));

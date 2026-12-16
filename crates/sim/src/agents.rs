@@ -53,18 +53,22 @@ use crate::units::{DT, FIELD_WIDTH};
 
 /// A back checking for the blitz picks up a free rusher this close to him
 /// or the QB, and chips an engaged one this close.
-const PICKUP_RANGE: f32 = 4.0;
+/// The average player's; each has his own (`Skills::pickup`).
+pub(crate) const PICKUP_RANGE: f32 = 4.0;
 const PICKUP_QB_RANGE: f32 = 5.0;
 const CHIP_RANGE: f32 = 1.8;
 /// A free pass blocker goes to help on a rusher this close.
-const HELP_RANGE: f32 = 3.0;
+/// The average player's; each has his own (`Skills::help_range`).
+pub(crate) const HELP_RANGE: f32 = 3.0;
 /// Pursuers aim where they'd meet the ball carrier at most this far ahead
 /// (seconds).
-const PURSUIT_HORIZON: f32 = 2.0;
+/// The average player's; each has his own (`Skills::pursuit`).
+pub(crate) const PURSUIT_HORIZON: f32 = 2.0;
 /// A ball carrier runs flat out when his lane stays clear for `OPEN_LANE`
 /// seconds or more, and down to `PATIENCE` of his speed when it's shut.
 const OPEN_LANE: f32 = 0.4;
-const PATIENCE: f32 = 0.8;
+/// The average player's; each has his own (`Skills::throttle`).
+pub(crate) const PATIENCE: f32 = 0.8;
 /// The designed lane pulls a back fully when it gains this many yards, and
 /// a fifth as hard when it's filled.
 const DESIGN_OPEN: f32 = 3.0;
@@ -73,7 +77,8 @@ const DESIGN_OPEN: f32 = 3.0;
 const STALK: f32 = 1.0;
 /// A run blocker on his way to a defender aims where the defender will be
 /// when he gets there, looking at most this far ahead (seconds).
-const LEAD_CAP: f32 = 0.6;
+/// The average player's; each has his own (`Skills::lead`).
+pub(crate) const LEAD_CAP: f32 = 0.6;
 
 pub(crate) fn think(p: &mut Play) {
     promote_pending(p);
@@ -232,7 +237,7 @@ fn check_release(p: &mut Play) {
         let free = DEFENSE.clone().find(|&d| {
             matches!(p.job[d], Job::Rush { .. })
                 && p.engaged[d].is_none()
-                && (p.players.pos[d].distance(me) < PICKUP_RANGE
+                && (p.players.pos[d].distance(me) < p.players.skills[o].pickup
                     || p.players.pos[d].distance(qb_at) < PICKUP_QB_RANGE)
                 && !p
                     .job
@@ -253,7 +258,7 @@ fn check_release(p: &mut Play) {
                 && !c.chipped
                 && p.players.pos[d].distance(me) < CHIP_RANGE
             {
-                c.edge -= trench::CHIP;
+                c.edge -= p.players.skills[o].chip;
                 c.chipped = true;
                 p.contest[d] = Some(c);
             }
@@ -351,7 +356,7 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
                 let me = p.players.pos[b];
                 let help = DEFENSE
                     .filter(|&d| p.contest[d].is_some_and(|c| c.pass))
-                    .filter(|&d| p.players.pos[d].distance(me) < HELP_RANGE)
+                    .filter(|&d| p.players.pos[d].distance(me) < p.players.skills[b].help_range)
                     .min_by(|&a, &c| {
                         p.players.pos[a]
                             .distance(me)
@@ -375,7 +380,8 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
             if p.engaged[b].is_none() {
                 // Meet him where he's going, not where he is.
                 let me = p.players.pos[b];
-                let lead = (them.distance(me) / p.players.phys[b].speed).min(LEAD_CAP);
+                let lead =
+                    (them.distance(me) / p.players.phys[b].speed).min(p.players.skills[b].lead);
                 them += p.players.vel[d] * lead;
             }
             let lane_y = match kind {
@@ -483,26 +489,27 @@ fn pursue_goal(p: &Play, i: usize) -> Goal {
     }
     let (cp, cv) = (p.players.pos[c], p.players.vel[c]);
     let speed = p.players.phys[i].speed.max(1.0);
-    duel::approach(p, i, Goal::through(intercept(me, speed, cp, cv)))
+    let horizon = p.players.skills[i].pursuit;
+    duel::approach(p, i, Goal::through(intercept(me, speed, cp, cv, horizon)))
 }
 
 /// Where a pursuer at `me` with top speed `speed` meets a runner at `cp`
 /// moving at `cv`, if both hold their line: the earliest time t with
-/// |cp + cv·t − me| = speed·t (up to `PURSUIT_HORIZON`). A runner he
-/// can't catch, he chases toward where the runner will be at the horizon
-/// (the angle that cuts him off soonest).
-fn intercept(me: Vec2, speed: f32, cp: Vec2, cv: Vec2) -> Vec2 {
+/// |cp + cv·t − me| = speed·t (up to his `horizon`, his `pursuit`). A
+/// runner he can't catch, he chases toward where the runner will be at the
+/// horizon (the angle that cuts him off soonest).
+fn intercept(me: Vec2, speed: f32, cp: Vec2, cv: Vec2, horizon: f32) -> Vec2 {
     let d = cp - me;
     // |d + cv t|² = s² t²  →  (cv² − s²) t² + 2 d·cv t + d² = 0.
     let a = cv.length_sq() - speed * speed;
     let b = 2.0 * d.dot(cv);
     let c = d.length_sq();
     let t = if a.abs() < 1e-4 {
-        if b < 0.0 { -c / b } else { PURSUIT_HORIZON }
+        if b < 0.0 { -c / b } else { horizon }
     } else {
         let disc = b * b - 4.0 * a * c;
         if disc < 0.0 {
-            PURSUIT_HORIZON
+            horizon
         } else {
             let r = disc.sqrt();
             let (t1, t2) = ((-b - r) / (2.0 * a), (-b + r) / (2.0 * a));
@@ -513,11 +520,11 @@ fn intercept(me: Vec2, speed: f32, cp: Vec2, cv: Vec2) -> Vec2 {
             } else if hi > 0.0 {
                 hi
             } else {
-                PURSUIT_HORIZON
+                horizon
             }
         }
     };
-    cp + cv * t.min(PURSUIT_HORIZON)
+    cp + cv * t.min(horizon)
 }
 
 fn escort_goal(p: &Play, i: usize) -> Option<Goal> {
@@ -553,7 +560,8 @@ fn steer(p: &Play, c: usize) -> Goal {
     let clear = lane_time(p, c, heading);
     let ph = &p.players.phys[c];
     let open = (clear / OPEN_LANE).clamp(0.0, 1.0);
-    let pace = PATIENCE + (1.0 - PATIENCE) * open;
+    let throttle = p.players.skills[c].throttle;
+    let pace = throttle + (1.0 - throttle) * open;
     Goal::velocity(p.players.pos[c], heading * (ph.speed * pace), ph.cut)
 }
 

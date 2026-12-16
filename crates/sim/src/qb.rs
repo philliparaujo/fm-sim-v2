@@ -44,7 +44,8 @@ use crate::players::DEFENSE;
 use crate::units::DT;
 
 /// Seconds to hit at which the QB starts moving in the pocket.
-const FEEL: f32 = 1.6;
+/// The average player's; each has his own (`Skills::feel`).
+pub(crate) const FEEL: f32 = 1.6;
 /// Pocket spots he considers, relative to where he stands.
 const MOVES: [(f32, f32); 14] = [
     (1.5, 0.0),
@@ -74,7 +75,8 @@ const DRIFT_RANGE: f32 = 5.0;
 const DRIFT_BLOCKED: f32 = 0.2;
 const DRIFT_STEP: f32 = 0.25;
 /// Extra seconds he holds the ball once he's escaped the box.
-const EXTEND: f32 = 2.0;
+/// The average player's; each has his own (`Skills::extend`).
+pub(crate) const EXTEND: f32 = 2.0;
 /// Score cost per yard moved, and how much better a spot must be to move.
 const MOVE_COST: f32 = 0.08;
 const MOVE_GAIN: f32 = 0.05;
@@ -89,14 +91,18 @@ const TACKLE_REACH: f32 = 1.0;
 /// A defender more than this far behind the QB's line of sight (cosine of
 /// the angle off where he's looking) is on his blind side, felt `BLIND` late.
 const BLIND_COS: f32 = 0.0;
-const BLIND: f32 = 0.6;
+/// The average player's; each has his own (`Skills::blind`).
+pub(crate) const BLIND: f32 = 0.6;
 /// Seconds from deciding to throw to the ball leaving his hand.
+/// The average player's; each has his own (`Skills::throw_motion`).
 pub(crate) const THROW_MOTION: f32 = 0.25;
 
 /// He gets to a receiver this long before the route's designed open time.
-const ANTICIPATE: f32 = 0.2;
+/// The average player's; each has his own (`Skills::anticipate`).
+pub(crate) const ANTICIPATE: f32 = 0.2;
 /// Time on one read, or less if the receiver is clearly covered.
-const READ_TIME: f32 = 0.5;
+/// The average player's; each has his own (`Skills::read_time`).
+pub(crate) const READ_TIME: f32 = 0.5;
 const GLANCE: f32 = 0.2;
 const COVERED: f32 = -1.0;
 /// The QB leads a receiver along the path he'll really run (speeding up,
@@ -106,7 +112,8 @@ const LEAD_STEPS: usize = 40;
 /// How open a throw must be (yards a defender's hands stay from the ball):
 /// high at first, lowering as he holds it; lower still when hot or about to
 /// be hit; whatever is catchable when it's time to get rid of it.
-const OPEN_EARLY: f32 = 1.3;
+/// The average player's; each has his own (`Skills::open_bar`).
+pub(crate) const OPEN_EARLY: f32 = 1.3;
 const OPEN_DECAY: f32 = 0.5;
 const OPEN_LATE: f32 = 0.0;
 const OPEN_PRESSURED: f32 = -0.3;
@@ -114,13 +121,16 @@ const OPEN_DESPERATE: f32 = -0.8;
 /// A throw longer than `DEEP_FROM` yards needs `DEEP_NEED` more room per
 /// extra yard.
 const DEEP_FROM: f32 = 20.0;
-const DEEP_NEED: f32 = 0.06;
+/// The average player's; each has his own (`Skills::deep_need`).
+pub(crate) const DEEP_NEED: f32 = 0.06;
 /// Seconds to hit that count as pressured, and as about to be hit.
 const UNDER_FIRE: f32 = 0.8;
-const PANIC: f32 = 0.35;
+/// The average player's; each has his own (`Skills::panic`).
+pub(crate) const PANIC: f32 = 0.35;
 /// He checks for a free rusher at this time, and gets the ball out by `LATE`.
 const HOT_CHECK: f32 = 0.5;
-const LATE: f32 = 4.0;
+/// The average player's; each has his own (`Skills::late`).
+pub(crate) const LATE: f32 = 4.0;
 /// A scramble lane must give him this much clear ground (yards upfield
 /// before anyone can get to him).
 const SCRAMBLE_GAIN: f32 = 6.0;
@@ -140,6 +150,7 @@ pub(crate) fn think(p: &mut Play) {
     let concept = &PASS_CONCEPTS[concept];
     let t = p.tick as f32 * DT;
     let me = p.players.pos[p.qb];
+    let sk = p.players.skills[p.qb];
     let hit = time_to_hit(p, me);
     if !p.scramble && t >= concept.read_at && hit < UNDER_FIRE {
         let (_, gained) = agents::lane(p, p.qb);
@@ -164,14 +175,14 @@ pub(crate) fn think(p: &mut Play) {
     }
     if !p.scramble && t >= concept.read_at * 0.8 {
         drift(p, me);
-        if hit < FEEL {
+        if hit < sk.feel {
             move_in_pocket(p, me, hit);
         }
     }
     let late = if (me.y - p.ball_y()).abs() > BOX {
-        LATE + EXTEND
+        sk.late + sk.extend
     } else {
-        LATE
+        sk.late
     };
     if p.progression.is_empty() {
         if t > concept.read_at + 2.0 {
@@ -195,7 +206,7 @@ pub(crate) fn think(p: &mut Play) {
     }
 
     let held = t - concept.read_at;
-    let mut need = (OPEN_EARLY - OPEN_DECAY * held).max(OPEN_LATE);
+    let mut need = (sk.open_bar - OPEN_DECAY * held).max(OPEN_LATE);
     if p.hot {
         need = need.min(OPEN_LATE);
     }
@@ -208,23 +219,24 @@ pub(crate) fn think(p: &mut Play) {
 
     let r = p.progression[p.read_index];
     p.eyes = Some(r);
-    if t >= open_at(p, r) - ANTICIPATE {
+    if t >= open_at(p, r) - sk.anticipate {
         let plan = plan_for(p, r);
         if let Some(plan) = plan
-            && plan.open >= need + deep(&plan)
+            && plan.open >= need + deep(&plan, sk.deep_need)
         {
             p.start_throw(Some(plan.target));
             return;
         }
         let on = (p.tick - p.read_since) as f32 * DT;
         let covered = plan.is_none_or(|pl| pl.open < COVERED);
-        if on >= READ_TIME || (covered && on >= GLANCE) {
+        if on >= sk.read_time || (covered && on >= GLANCE) {
             p.read_index = (p.read_index + 1) % p.progression.len();
             p.read_since = p.tick;
         }
     }
 
-    if hit < PANIC || t > late {
+    if hit < sk.panic || t > late {
+        let deep = |plan: &ThrowPlan| deep(plan, sk.deep_need);
         let best = p
             .progression
             .clone()
@@ -233,15 +245,16 @@ pub(crate) fn think(p: &mut Play) {
             .max_by(|a, b| (a.open - deep(a)).total_cmp(&(b.open - deep(b))));
         match best {
             Some(plan) if plan.open >= OPEN_DESPERATE => p.start_throw(Some(plan.target)),
-            _ if hit < PANIC * 0.7 || t > late + 1.0 => p.start_throw(None),
+            _ if hit < sk.panic * 0.7 || t > late + 1.0 => p.start_throw(None),
             _ => {}
         }
     }
 }
 
-/// The extra room a throw needs for its length.
-fn deep(plan: &ThrowPlan) -> f32 {
-    (plan.from.xy().distance(plan.catch.xy()) - DEEP_FROM).max(0.0) * DEEP_NEED
+/// The extra room a throw needs for its length, at `per_yard` past
+/// `DEEP_FROM`.
+fn deep(plan: &ThrowPlan, per_yard: f32) -> f32 {
+    (plan.from.xy().distance(plan.catch.xy()) - DEEP_FROM).max(0.0) * per_yard
 }
 
 /// The best throw to receiver `r` right now, if he's running a route.
@@ -295,7 +308,7 @@ pub(crate) fn time_to_hit(p: &Play, spot: Vec2) -> f32 {
                 t += STUN_DELAY;
             }
             if (dp - me).normalized_or_zero().dot(facing) < BLIND_COS {
-                t += BLIND;
+                t += p.players.skills[p.qb].blind;
             }
             t
         })

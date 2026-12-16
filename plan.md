@@ -222,22 +222,106 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 - OVR weights live in data.
 - Guardrail: each role's OVR stays a small, readable set.
 
-**The Phase 6 set** (`league::ratings`), 26 attributes, each 0–1:
+**The current set** (`league::ratings`), 84 attributes, each 0–1. The first 26 came with Phase 6. The other 58 each replace a sim constant that used to be the same for every player (see "Ratings expansion" below).
 
-| Group | Attributes |
-|---|---|
-| Physical | SPD speed, ACC acceleration, AGI agility (cutting), STR strength, JMP jumping, STA stamina, DUR durability |
-| Passing and catching | THP throw power, THA throw accuracy, CTH catching, RTE route running, AWR awareness |
-| Ball carrying | VIS vision, ELU elusiveness, BSC ball security |
-| Trenches | PBK pass blocking, RBK run blocking, PMV power moves, FMV finesse moves, BSH block shedding |
-| Defense | MCV man coverage, TAK tackling, HIT hit power, PRC play recognition |
-| Kicking | KPW kick power, KAC kick accuracy |
+| Group | Attribute | What it does | Sim setting |
+|---|---|---|---|
+| Physical | **SPD** Speed | Top speed. | speed 7.0–10.6 yd/s |
+| Physical | **ACC** Acceleration | How fast he gets to top speed. | accel 5.4–9.4 yd/s² |
+| Physical | **AGI** Agility | How sharply he changes direction. | cut: accel × 1.25–1.75 |
+| Physical | **STR** Strength | Force in contact and in blocks. | strength 0.8–1.2 (force) |
+| Physical | **JMP** Jumping | How high he gets for a ball. | leap 2.4–4.4 yd/s |
+| Physical | **STA** Stamina | How slowly he tires during a game. | drain 1.4–0.6 |
+| Physical | **DUR** Durability | How rarely he gets hurt. | fragility 1.6–0.4 |
+| Physical | **RCV** Recovery | Getting his wind back on the sideline and at breaks. | recovery ×1 ±40% |
+| Physical | **TGH** Toughness | How fast he comes back from an injury. | severity ×1 ∓40% |
+| Passing | **THP** Throw power | Fastest throw: distance and zip. | arm 18–32 yd/s |
+| Passing | **THA** Throw accuracy | How close his throws land to the aim point. | accuracy 0.06–0.01 rad |
+| Passing | **QKR** Quick release | Time from deciding to throw to the ball leaving his hand. | throw_motion 0.25 s ∓40% |
+| Passing | **PKT** Pocket presence | How early he feels pressure and moves in the pocket. | feel 1.6 s ±35% |
+| Passing | **BLD** Blind-side feel | How late a rusher from his blind side registers. | blind 0.6 s ∓60% |
+| Passing | **ANT** Anticipation | How early he throws before a route comes open. | anticipate 0.2 s ±75% |
+| Passing | **PRO** Processing | How fast he works through his reads. | read_time 0.5 s ∓40% |
+| Passing | **GUN** Gunslinger (style) | How tight a window he'll throw into, deep most of all. | open_bar 1.3 yd ∓40%; deep_need 0.06 ∓60% |
+| Passing | **CMP** Composure | How close a rusher gets before he panics and throws. | panic 0.35 s ∓40% |
+| Passing | **IMP** Improvisation | How long he extends a play out of the pocket. | extend 2.0 s ±50% |
+| Passing | **PPT** Pocket patience (style) | How long he'll hold the ball before getting rid of it. | late 4.0 s ±25% |
+| Passing | **TOR** Throw on the run | Accuracy while moving. | on_the_move 0.05 ∓60% |
+| Passing | **TUP** Throw under pressure | Accuracy with a rusher in his face. | poise ×1 ∓50% |
+| Passing | **DAC** Deep accuracy | Accuracy on throws past 10 yards, fully at 30. | deep_spread ×1 ∓40% |
+| Passing | **TCH** Touch | Getting the distance right: fewer balls long or short. | touch 0.7 ∓50% |
+| Passing | **SCR** Scramble (style) | How readily he takes off when the pocket breaks down. | scramble: 0.55 × SPD × 2 × SCR |
+| Receiving | **CTH** Catching | Securing a ball that reaches his hands. | hands: drops × 1.7–0.3 of the position base |
+| Receiving | **RTE** Route running | How sharply he breaks at speed. | route |
+| Receiving | **RLS** Release | Beating a press jam. | release: ±0.25 off the jam odds |
+| Receiving | **SPC** Spectacular catch | Fingertip, diving and leaping catches. | fingertips 0.75 ±25%; diving 0.55 ±40%; leaping 0.9 ±10% |
+| Receiving | **CIT** Catch in traffic | Catching with a defender's hands there; securing it fast. | traffic 0.72 ±30%; secure 0.3 s ∓40% |
+| Receiving | **SFT** Soft hands | Holding on to fastballs. | fast_penalty 0.02 ∓70% |
+| Receiving | **BTR** Ball tracking | How early he turns to play the ball in the air. | track 0.45 s ±50% |
+| Receiving | **CIS** Catch in stride | Speed kept through a catch. | stride 0.92 ±6% |
+| Ball carrying | **VIS** Vision | Seeing running lanes and what a tackler will do. | vision |
+| Ball carrying | **ELU** Elusiveness | How often he tries a move instead of running through contact. | flair 0.1–0.9 |
+| Ball carrying | **BSC** Ball security | Holding on through contact. | ball_security |
+| Ball carrying | **JKM** Juke move | How well his juke works (and how often he picks it). | juke |
+| Ball carrying | **SPM** Spin move | How well his spin works, once he has it. | spin, once unlocked |
+| Ball carrying | **SFA** Stiff arm | How well his stiff arm works. | stiff_arm |
+| Ball carrying | **TRK** Trucking | Running over a tackler; leg drive in a pile. | truck |
+| Ball carrying | **HRD** Hurdle | How well his hurdle works, once he has it. | hurdle, once unlocked |
+| Ball carrying | **PAT** Patience (style) | How much he slows to wait for a lane. | throttle 0.8 ∓15% |
+| Ball carrying | **LGD** Leg drive | Driving forward while wrapped up. | leg_drive 3.0 yd/s ±40% |
+| Ball carrying | **FFW** Falls forward | Yards gained falling as he's tackled. | fall_lean 1.4 yd/s ±50% |
+| Blocking | **PBK** Pass blocking | Set, punch and mirror in pass protection. | pass_block |
+| Blocking | **RBK** Run blocking | Winning and sustaining a run block. | run_block |
+| Blocking | **BPU** Blitz pickup | A back's range picking up blitzers, and his chip. | pickup 4.0 yd ±40%; chip 0.35 ±50% |
+| Blocking | **PNC** Punch | How far his first punch sets a rusher back. | punch 0.5 ±40% |
+| Blocking | **ANC** Anchor | Giving ground slowly to a rusher. | anchor 1.0 yd/s ∓50% |
+| Blocking | **FTW** Footwork | Mirroring where a rusher is going. | mirror_lead 0.25 s ±60% |
+| Blocking | **PPA** Protection awareness | How far he looks to help when nobody comes. | help_range 3.0 yd ±40% |
+| Blocking | **RBP** Drive blocking | Moving a defender he's beating. | drive 1.6 yd/s ±40% |
+| Blocking | **GOF** Get-off | Firing off the ball on a run. | fire 0.8 yd/s ±50% |
+| Blocking | **LBK** Blocking in space | Taking an angle on a moving defender. | lead 0.6 s ±50% |
+| Pass rush and run defense | **PMV** Power moves | Bull rush. | power |
+| Pass rush and run defense | **FMV** Finesse moves | Speed rush, rip, swim, spin. | finesse |
+| Pass rush and run defense | **BSH** Block shedding | Getting off a run block. | shed |
+| Pass rush and run defense | **BND** Bend | Working around a blocker once he's winning. | bend 2.5 yd/s ±40% |
+| Pass rush and run defense | **RPL** Rush plan | How soon he goes to his counter when a move stalls. | counter 0.2 ∓60% |
+| Pass rush and run defense | **DTA** Double-team anchor | Still winning against two blockers. | double 0.35 ±50% |
+| Pass rush and run defense | **HLD** Hold the point | Fighting back to his spot in a run block. | hold 0.6 yd/s ±50% |
+| Pass rush and run defense | **BAT** Batting passes | Getting his hands up at the throw. | bat ×1 ±80% |
+| Coverage | **AWR** Awareness | How fast he picks up a thrown ball. | reaction × 1.6–0.4 of the position base |
+| Coverage | **MCV** Man coverage | How closely he mirrors his man. | mirror × 1.6–0.4 |
+| Coverage | **ZCV** Zone coverage | Closing on the receiver in his zone. | squeeze 0.75 ±25% |
+| Coverage | **DSC** Discipline | Not biting on the QB's eyes or a draw. | eyes ×1 ∓60%; draw_read 2.0 ∓50% |
+| Coverage | **PRS** Press | Winning a jam at the line. | jam 0.45 ±40% |
+| Coverage | **CLS** Closing | Making up ground on his man in man coverage. | close 2.5/s ±40% |
+| Coverage | **BSK** Ball skills | Catching what he gets his hands on, even over his shoulder. | pick 0.6 ±40%; over_shoulder 0.45 ±50% |
+| Tackling and pursuit | **TAK** Tackling | Wrapping up and finishing. | tackle |
+| Tackling and pursuit | **HIT** Hit power | Going for the big hit: knocks the ball loose, misses more. | hit |
+| Tackling and pursuit | **PRC** Play recognition | How fast he reads run. | diagnose × 1.6–0.4 |
+| Tackling and pursuit | **PUR** Pursuit | Taking a cut-off angle on a ball carrier. | pursuit 2.0 s ±50% |
+| Tackling and pursuit | **STP** Strip | Punching the ball out at the catch and in a tackle. | strip ×1 ±80% |
+| Tackling and pursuit | **DVR** Diving reach | How far a diving tackle reaches. | dive_reach 0.6 yd ±60% |
+| Tackling and pursuit | **MTR** Motor | How fast he's back in the play after a miss. | retry 0.8 s ∓50% |
+| Tackling and pursuit | **SHT** Shed tackle | Grabbing a runner while still blocked. | engaged_grab 0.15 ±60% |
+| Special teams | **KPW** Kick power | Fastest kick: distance. | kick_power 18–34 yd/s |
+| Special teams | **KAC** Kick accuracy | How straight his kicks fly. | kick_accuracy 0.10–0.01 rad |
+| Special teams | **LSN** Long snapping | Speed of his snaps on punts and kicks. | long_snap 20 yd/s ±25% |
+| Special teams | **HNG** Hang time | Kickoff hang time and punt height. | kick_hang ±0.4 s; punt_loft ±0.06 rad |
+| Special teams | **PIN** Coffin corner | Pinning a short punt near the goal line. | pin ∓4 yd |
+| Special teams | **FLD** Fielding | A returner's hands: fewer muffs. | muff ×1 ∓60% |
+| Special teams | **RTA** Return aggression (style) | How rarely he fair-catches. | fair_catch 2.0 s ∓50% |
+
+How to read the setting column:
+- A range (`7.0–10.6`) is the value at a rating of 0 and at 1.
+- The rest sit **around the old constant**: a rating of 0.5 gives exactly that constant (a test checks this to the bit), and the setting moves by the percentage at 1 and at 0. ± means a higher rating raises the value; ∓ means it lowers it (for times and odds where less is better). "×1" is a plain multiplier.
+- The spreads are first guesses, untuned (Phase 8).
+- Five are styles, best in the middle (ideal 0.5): GUN, PPT, SCR, PAT and RTA. Either end plays differently rather than worse.
 
 - Most attributes map onto the same sim setting line for every position (a fast lineman runs as fast as a fast receiver).
 - CTH, AWR, MCV and PRC are rated against the player's position: 0.5 is the position's average, because their sensible ranges differ by position (a safety's hands and a receiver's are different scales).
 - Generation means reproduce the placeholder profiles the sim was tuned on (a test checks this).
 - Ideals: 1, except ELU 0.9 and HIT 0.8 (a runner who always tries moves, or a hitter who always goes for the big one, is worse).
-- Move unlocks: the spin and the hurdle.
+- Move unlocks: the spin (SPM ≥ 0.55) and the hurdle (HRD ≥ 0.35 and JMP ≥ 0.65).
 - Body: height and weight per player. Weight is the sim's mass; height sets reach and catch height.
 
 ---
@@ -630,5 +714,15 @@ Phase 6 done (league).
   - Backs draw 35% of targets (a Phase 2 trait), so RBs lead the league in receptions and often win MVP.
   - Leagues come out level (σ 0.9 OVR after the draft), so the draft decides less than intended; Phase 8 tunes draft difficulty.
   - Playoff games and the human team's games are headless; watching or coaching a league game is Phase 7.
+
+Ratings expansion (after Phase 6).
+- **Every player-like constant is now a rating.** Every tunable number in the sim was sorted, and the ones that describe a player rather than physics or the rules were kept. Each became a per-player setting (`sim::skills::Skills`, plus `recovery` and `severity` on `Profile`), and each has a rating (§4).
+  - 58 new attributes; 84 in all. They're grouped (`Attr::group`) and marked skill or style (`Attr::kind`), each with a one-line description (`Attr::about`). The WASM player view now carries name, group and style per rating.
+  - The setting's default is the old constant, so an average player plays exactly as before. The exhibition hash is unchanged (`2bce988c5c94271b`, native = WASM).
+  - The juke, spin, stiff arm, truck and hurdle each have their own rating (JKM, SPM, SFA, TRK, HRD). They used to be read from ELU and STR, and ELU now sets only how often a carrier tries a move.
+  - OVR weights take in a few of the new ones per position (QB: PRO, PKT, QKR, DAC; OL: PNC, ANC, RBP; DL: BND, HLD; CB: PRS, CLS, BSK; P: HNG, PIN; and so on). Installs drill some of them too.
+  - Save version 2: the ratings list grew, so version-1 saves are refused.
+- **Left out, on purpose:** field geometry, rules, clock and physics constants; coaching (`calling`); the shapes of the contests (rock-paper-scissors table, logistic slopes); and per-play randomness. Coaching traits could become coach ratings later.
+- **Metrics** (`seasons 12`): 31.8 points per team, comp 68.2%, Y/A 8.8, sacks 4.1%, YPC 3.7, 1.06 injuries per team-game. That's level with before, as expected, since the new ratings average out to the old constants.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

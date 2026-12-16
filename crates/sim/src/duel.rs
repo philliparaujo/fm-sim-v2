@@ -60,7 +60,8 @@ const DUEL_RANGE: f32 = 3.0;
 const TRAIL_RANGE: f32 = 2.2;
 /// Contact: a tackler this close gets his shot; a diving one further.
 pub(crate) const TACKLE_RANGE: f32 = 1.4;
-const DIVE_REACH: f32 = 0.6;
+/// The average player's; each has his own (`Skills::dive_reach`).
+pub(crate) const DIVE_REACH: f32 = 0.6;
 /// Escape odds: logistic(`SLOPE` × (score − `CENTER`)).
 const SLOPE: f32 = 2.5;
 const CENTER: f32 = 1.0;
@@ -83,7 +84,8 @@ const BREAK_DOWN_SPEED: f32 = 0.75;
 /// tackler's `tackle`, less for a carrier with more momentum.
 const FINISH: f32 = 0.15;
 /// A wrapped carrier drives on at up to this speed (yards/s).
-const WRAP_DRIVE: f32 = 3.0;
+/// The average player's; each has his own (`Skills::leg_drive`).
+pub(crate) const WRAP_DRIVE: f32 = 3.0;
 /// Grip that stops a carrier's drive dead, per unit of his drive.
 const WRAP_HOLD: f32 = 2.0;
 /// Tacklers finish a wrapped carrier at this rate (per second, per unit of
@@ -97,13 +99,15 @@ const WRAP_MAX: f32 = 2.0;
 const JOIN_RANGE: f32 = 1.3;
 /// A blocked defender holding his own grabs at these odds, rising to
 /// `ENGAGED_GRAB_WINNING` as he wins the block; his grip is weak.
-const ENGAGED_GRAB: f32 = 0.15;
+/// The average player's; each has his own (`Skills::engaged_grab`).
+pub(crate) const ENGAGED_GRAB: f32 = 0.15;
 const ENGAGED_GRAB_WINNING: f32 = 0.45;
 const ENGAGED_GRIP: f32 = 0.5;
 /// A carrier who slips a blocked defender's grab keeps this share of speed.
 const GRABBED_SPEED: f32 = 0.65;
 /// Seconds before a defender who missed can try again.
-const RETRY: f32 = 0.8;
+/// The average player's; each has his own (`Skills::retry`).
+pub(crate) const RETRY: f32 = 0.8;
 /// Fumble odds per hit, for `ball_security` 0.4, before the technique's
 /// force; more from behind, far less protecting the ball.
 const FUMBLE: f32 = 0.012;
@@ -565,7 +569,7 @@ pub(crate) fn wrap_scale(p: &Play, i: usize) -> Option<f32> {
     let w = p.wrap?;
     if i == w.carrier {
         let free = (1.0 - w.grip / (drive(p, i) * WRAP_HOLD)).max(0.0);
-        Some(WRAP_DRIVE * free / p.players.phys[i].speed.max(1.0))
+        Some(p.players.skills[i].leg_drive * free / p.players.phys[i].speed.max(1.0))
     } else {
         None
     }
@@ -573,7 +577,7 @@ pub(crate) fn wrap_scale(p: &Play, i: usize) -> Option<f32> {
 
 /// A carrier's leg drive through contact.
 fn drive(p: &Play, h: usize) -> f32 {
-    let sk = p.players.skills[h];
+    let sk = &p.players.skills[h];
     p.players.phys[h].mass / 215.0 * (0.7 + 0.6 * sk.truck)
 }
 
@@ -595,7 +599,12 @@ pub(crate) fn contact(p: &mut Play, h: usize) {
     for d in Side::of(h).opponents() {
         let dist = p.players.pos[d].distance(me);
         let dive = p.duel[d].is_some_and(|x| x.tech == Tech::Dive && x.carrier == h);
-        let reach = TACKLE_RANGE + if dive { DIVE_REACH } else { 0.0 };
+        let reach = TACKLE_RANGE
+            + if dive {
+                p.players.skills[d].dive_reach
+            } else {
+                0.0
+            };
         if dist > reach || !able(p, d) {
             continue;
         }
@@ -606,13 +615,14 @@ pub(crate) fn contact(p: &mut Play, h: usize) {
                 continue;
             };
             p.touched(h);
-            let odds = ENGAGED_GRAB + (ENGAGED_GRAB_WINNING - ENGAGED_GRAB) * c.edge.min(1.0);
+            let grab = p.players.skills[d].engaged_grab;
+            let odds = grab + (ENGAGED_GRAB_WINNING - grab) * c.edge.min(1.0);
             if p.rng.chance(odds) {
                 start_wrap(p, h, d, ENGAGED_GRIP * grip(p, d, Tech::WrapUp));
                 hit(p, h, d, 0.5);
                 return;
             }
-            p.tackle_ready[d] = p.tick + seconds_to_ticks(RETRY);
+            p.tackle_ready[d] = p.tick + seconds_to_ticks(p.players.skills[d].retry);
             p.players.vel[h] = p.players.vel[h] * GRABBED_SPEED;
             continue;
         }
@@ -635,7 +645,7 @@ pub(crate) fn contact(p: &mut Play, h: usize) {
 /// The carrier's score in the duel: his edge from the table, skill,
 /// momentum, and how far the tackler reached.
 fn score(p: &Play, h: usize, d: usize, duel: Duel, stretch: f32) -> f32 {
-    let sk = p.players.skills[d];
+    let sk = &p.players.skills[d];
     let tackler = if duel.tech == Tech::BigHit {
         sk.hit
     } else {
@@ -665,7 +675,7 @@ fn score(p: &Play, h: usize, d: usize, duel: Duel, stretch: f32) -> f32 {
 fn resolve(p: &mut Play, h: usize, d: usize, duel: Duel, stretch: f32) -> bool {
     let s = score(p, h, d, duel, stretch);
     let escape = logistic(SLOPE * (s - CENTER));
-    p.tackle_ready[d] = p.tick + seconds_to_ticks(RETRY);
+    p.tackle_ready[d] = p.tick + seconds_to_ticks(p.players.skills[d].retry);
     if p.rng.chance(escape) {
         escaped(p, h, d, duel);
         return false;
@@ -827,7 +837,7 @@ fn hit(p: &mut Play, h: usize, d: usize, force: f32) -> bool {
     };
     let security = 1.4 - p.players.skills[h].ball_security;
     let pocket = if in_pocket(p, h) { FUMBLE_POCKET } else { 1.0 };
-    let odds = FUMBLE * force * behind * security * pocket;
+    let odds = FUMBLE * force * behind * security * pocket * p.players.skills[d].strip;
     if p.rng.chance(odds) {
         p.fumble(h, d);
         return true;
@@ -898,7 +908,7 @@ fn hold(p: &mut Play, h: usize) {
         p.wrap = None;
         let d = w.first;
         p.stun_until[d] = p.tick + seconds_to_ticks(0.7);
-        p.tackle_ready[d] = p.tick + seconds_to_ticks(RETRY);
+        p.tackle_ready[d] = p.tick + seconds_to_ticks(p.players.skills[d].retry);
         p.event(EventKind::Duel {
             carrier: h as u8,
             defender: d as u8,

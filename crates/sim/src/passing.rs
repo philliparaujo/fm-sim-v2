@@ -73,24 +73,32 @@ const FLIGHT_COST: f32 = 0.05;
 
 /// Aim spread multipliers: pitch and speed errors relative to yaw.
 const PITCH_SHARE: f32 = 0.8;
-const SPEED_SHARE: f32 = 0.7;
+/// The average player's; each has his own (`Skills::touch`).
+pub(crate) const SPEED_SHARE: f32 = 0.7;
 
 /// Multipliers on `hands` for how the ball arrives.
-const FINGERTIPS: f32 = 0.75;
+/// The average player's; each has his own (`Skills::fingertips`).
+pub(crate) const FINGERTIPS: f32 = 0.75;
 const FINGERTIPS_DEFENDER: f32 = 0.35;
-const DIVING: f32 = 0.55;
-const LEAPING: f32 = 0.9;
+/// The average player's; each has his own (`Skills::diving`).
+pub(crate) const DIVING: f32 = 0.55;
+/// The average player's; each has his own (`Skills::leaping`).
+pub(crate) const LEAPING: f32 = 0.9;
 /// An opponent's hands in the window at the same moment.
-const RIVAL_OFFENSE: f32 = 0.72;
+/// The average player's; each has his own (`Skills::traffic`).
+pub(crate) const RIVAL_OFFENSE: f32 = 0.72;
 const RIVAL_DEFENSE: f32 = 0.5;
 /// Defenders catch less of what they touch: they break on it rather than
 /// expect it.
-const DEFENDER_HANDS: f32 = 0.6;
+/// The average player's; each has his own (`Skills::pick`).
+pub(crate) const DEFENDER_HANDS: f32 = 0.6;
 /// A defender playing a ball that comes over his shoulder.
-const FROM_BEHIND: f32 = 0.45;
+/// The average player's; each has his own (`Skills::over_shoulder`).
+pub(crate) const FROM_BEHIND: f32 = 0.45;
 /// Balls arriving faster than this (yards/s) get harder to hold, per yard/s.
 const FAST_BALL: f32 = 25.0;
-const FAST_PENALTY: f32 = 0.02;
+/// The average player's; each has his own (`Skills::fast_penalty`).
+pub(crate) const FAST_PENALTY: f32 = 0.02;
 
 /// A planned throw.
 #[derive(Clone, Copy, Debug)]
@@ -229,11 +237,13 @@ fn lane_threat(
 
 /// Applies the passer's aim error to a release velocity given relative to
 /// his body (so a throw on the run keeps his running velocity on top).
-pub fn perturb(rel: Vec3, sigma: f32, rng: &mut Pcg32) -> Vec3 {
+/// `speed_share` is the passer's `touch`: how much of the error goes into
+/// the ball's speed.
+pub fn perturb(rel: Vec3, sigma: f32, speed_share: f32, rng: &mut Pcg32) -> Vec3 {
     let h = rel.xy();
     let pitch = atan2(rel.z, h.length()) + rng.normal() * sigma * PITCH_SHARE;
     let yaw = rng.normal() * sigma;
-    let mag = rel.length() * (1.0 + rng.normal() * sigma * SPEED_SHARE);
+    let mag = rel.length() * (1.0 + rng.normal() * sigma * speed_share);
     let dir = h.normalized_or_zero().rotated(yaw);
     (dir * (mag * cos(pitch))).extend(mag * sin(pitch))
 }
@@ -473,35 +483,35 @@ pub struct Attempt {
 }
 
 /// Chance the player secures a ball that reached his hands.
-pub fn catch_odds(hands: f32, touch: &Touch, a: &Attempt) -> f32 {
-    let mut p = hands;
+pub fn catch_odds(sk: &Skills, touch: &Touch, a: &Attempt) -> f32 {
+    let mut p = sk.hands;
     if touch.fingertips {
         p *= if a.defender {
             FINGERTIPS_DEFENDER
         } else {
-            FINGERTIPS
+            sk.fingertips
         };
     }
     if touch.dive {
-        p *= DIVING;
+        p *= sk.diving;
     }
     if a.airborne {
-        p *= LEAPING;
+        p *= sk.leaping;
     }
     if a.ball_speed > FAST_BALL {
-        p *= (1.0 - (a.ball_speed - FAST_BALL) * FAST_PENALTY).max(0.8);
+        p *= (1.0 - (a.ball_speed - FAST_BALL) * sk.fast_penalty).max(0.8);
     }
     if a.rival {
         p *= if a.defender {
             RIVAL_DEFENSE
         } else {
-            RIVAL_OFFENSE
+            sk.traffic
         };
     }
     if a.defender {
-        p *= DEFENDER_HANDS;
+        p *= sk.pick;
         if a.from_behind {
-            p *= FROM_BEHIND;
+            p *= sk.over_shoulder;
         }
     }
     p.clamp(0.0, 1.0)
@@ -566,7 +576,7 @@ mod tests {
     #[test]
     fn zero_spread_throws_exactly() {
         let v = Vec3::new(18.0, -4.0, 5.0);
-        let out = perturb(v, 0.0, &mut Pcg32::new(1, 2));
+        let out = perturb(v, 0.0, SPEED_SHARE, &mut Pcg32::new(1, 2));
         assert!((out - v).length() < 1e-4);
         let from = Vec3::new(0.0, 0.0, 2.0);
         let aim = ball_at(from, v, 1.0);
@@ -637,9 +647,13 @@ mod tests {
             dive: false,
             fingertips: false,
         };
-        let base = catch_odds(0.9, &clean, &Attempt::default());
+        let sk = Skills {
+            hands: 0.9,
+            ..Skills::default()
+        };
+        let base = catch_odds(&sk, &clean, &Attempt::default());
         let tips = catch_odds(
-            0.9,
+            &sk,
             &Touch {
                 fingertips: true,
                 ..clean
@@ -647,7 +661,7 @@ mod tests {
             &Attempt::default(),
         );
         let fought = catch_odds(
-            0.9,
+            &sk,
             &clean,
             &Attempt {
                 rival: true,
@@ -655,7 +669,7 @@ mod tests {
             },
         );
         let pick = catch_odds(
-            0.9,
+            &sk,
             &clean,
             &Attempt {
                 defender: true,

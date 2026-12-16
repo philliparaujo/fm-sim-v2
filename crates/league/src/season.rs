@@ -42,7 +42,7 @@ use crate::stats::{self, Awards, SeasonStats};
 use crate::team::{self, Team};
 use crate::training::{self, ScoutingReport, TrainingPlan};
 
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 2;
 const GENERATE: u64 = 0x6e6e_0000;
 const SCHEDULE: u64 = 0x5c4e_0000;
 const DRAFT: u64 = 0xd4af_0000;
@@ -891,7 +891,10 @@ mod tests {
     #[test]
     fn saves_from_another_version_are_refused() {
         let run = Run::new(1, None);
-        let saved = run.save().replacen("\"version\":1", "\"version\":99", 1);
+        let version = format!("\"version\":{SAVE_VERSION}");
+        let saved = run.save();
+        assert!(saved.contains(&version));
+        let saved = saved.replacen(&version, "\"version\":99", 1);
         assert!(Run::load(&saved).is_err());
     }
 }
