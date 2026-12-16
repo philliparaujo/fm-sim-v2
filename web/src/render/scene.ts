@@ -181,6 +181,15 @@ export class FieldScene {
     this.broadcast = new THREE.PerspectiveCamera(BROADCAST_CAM.fov, 1, 0.5, 500);
     this.lookAt.set(field.length / 2, 0, field.width / 2);
     this.game = new THREE.PerspectiveCamera(GAME_CAM.fov, 1, 0.5, 500);
+    this.setTeamColors(TEAM_COLORS);
+  }
+
+  /** Team 0's and team 1's colors (a league game's teams). */
+  setTeamColors(colors: readonly [string, string]) {
+    colors.forEach((c, t) => {
+      TEAM[t].color.set(c);
+      TEAM_DOWN[t].color.set(c).multiplyScalar(0.5);
+    });
   }
 
   setMode(mode: CameraMode) {

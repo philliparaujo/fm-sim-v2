@@ -1,0 +1,291 @@
+<script lang="ts">
+  // Title: continue a saved run, start a new one (seed, team, injuries),
+  // and the hall of fame (P5).
+  import { onMount } from "svelte";
+  import { League, Session, ink, parse, type Team } from "../lib/league";
+  import { deleteRun, listHall, listRuns, loadRun, newSlot, type HallEntry, type RunSlot } from "../lib/store";
+
+  let { onstart }: { onstart: (s: Session) => void } = $props();
+
+  let runs = $state<Omit<RunSlot, "data">[]>([]);
+  let hall = $state<HallEntry[]>([]);
+  let error = $state("");
+  let seed = $state(Math.floor(Math.random() * 1_000_000));
+  let teams = $state<Team[]>([]);
+  let pick = $state<number | null>(null);
+  let injuries = $state(true);
+  let busy = $state(false);
+
+  async function refresh() {
+    try {
+      [runs, hall] = await Promise.all([listRuns(), listHall()]);
+    } catch (e) {
+      error = `Saves are unavailable: ${String(e)}`;
+    }
+  }
+
+  function preview() {
+    const l = new League(BigInt(Math.max(0, Math.floor(seed))), -1);
+    teams = parse<Team[]>(l.teams());
+    l.free();
+    pick = null;
+  }
+
+  async function begin() {
+    if (pick === null) return;
+    busy = true;
+    try {
+      const s = Math.max(0, Math.floor(seed));
+      const league = new League(BigInt(s), pick);
+      league.setInjuries(injuries);
+      const session = new Session(league, await newSlot(), s);
+      await session.save();
+      onstart(session);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function resume(id: number) {
+    error = "";
+    try {
+      const slot = await loadRun(id);
+      if (!slot) throw new Error("that save is gone");
+      onstart(new Session(League.load(slot.data), slot.id, slot.seed));
+    } catch (e) {
+      error = `Can't load that run: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  async function remove(id: number) {
+    if (!confirm("Delete this run? This can't be undone.")) return;
+    await deleteRun(id);
+    await refresh();
+  }
+
+  const strategy: Record<string, string> = {
+    BestAvailable: "Best available",
+    Positional: "Fills needs",
+    Value: "Premium positions",
+  };
+
+  onMount(() => {
+    void refresh();
+    preview();
+  });
+</script>
+
+<div class="title table">
+  <header>
+    <h1 class="bc">FM <span>SIM</span></h1>
+    <p class="muted">Draft a team. Coach it through a season. Watch every snap.</p>
+  </header>
+
+  {#if error}<p class="error">{error}</p>{/if}
+
+  <div class="cols">
+    <section class="felt-panel">
+      <h2 class="bc">New run</h2>
+      <div class="row">
+        <label>League seed <input type="number" min="0" bind:value={seed} onchange={preview} /></label>
+        <button
+          onclick={() => {
+            seed = Math.floor(Math.random() * 1_000_000);
+            preview();
+          }}>New league</button
+        >
+        <label class="check"><input type="checkbox" bind:checked={injuries} /> Injuries</label>
+      </div>
+      <p class="muted small">Pick your team. Rosters are filled by the draft that follows.</p>
+      <div class="teams">
+        {#each teams as t (t.id)}
+          <button
+            class="pennant"
+            class:chosen={pick === t.id}
+            style:background={t.colors[0]}
+            style:color={ink(t.colors[0])}
+            style:border-color={t.colors[1]}
+            onclick={() => (pick = t.id)}
+          >
+            <b class="bc">{t.abbr}</b>
+            <span>{t.name}</span>
+            <small>{strategy[t.strategy] ?? t.strategy} · base {Math.round(t.strength)}</small>
+          </button>
+        {/each}
+      </div>
+      <button class="primary go" disabled={pick === null || busy} onclick={begin}>
+        {pick === null ? "Pick a team" : `Start with the ${teams[pick]?.name}`}
+      </button>
+    </section>
+
+    <div class="side">
+      <section class="felt-panel">
+        <h2 class="bc">Continue</h2>
+        {#each runs as r (r.id)}
+          <div class="run">
+            <i style:background="linear-gradient(135deg, {r.colors[0]} 50%, {r.colors[1]} 50%)"></i>
+            <div>
+              <b>{r.teamName}</b>
+              <div class="muted small">
+                {r.label}{r.record ? ` · ${r.record[0]}-${r.record[1]}${r.record[2] ? `-${r.record[2]}` : ""}` : ""} · seed {r.seed} ·
+                {new Date(r.updated).toLocaleDateString()}
+              </div>
+            </div>
+            <button class="primary" onclick={() => resume(r.id)}>Continue</button>
+            <button onclick={() => remove(r.id)} aria-label="Delete run">✕</button>
+          </div>
+        {:else}
+          <p class="muted small">No saved runs yet.</p>
+        {/each}
+      </section>
+
+      <section class="felt-panel">
+        <h2 class="bc">Hall of fame</h2>
+        {#each hall as h (h.id)}
+          <div class="hall">
+            <i style:background="linear-gradient(135deg, {h.colors[0]} 50%, {h.colors[1]} 50%)"></i>
+            <div>
+              <b>{h.teamName}</b> <span class="muted">{h.record}</span>
+              <div class="finish" class:champ={h.finish === "Champions"}>{h.finish}{h.finish === "Champions" ? " 🏆" : ` · champion: ${h.champion}`}</div>
+              {#each h.honors as honor (honor)}<div class="muted small">{honor}</div>{/each}
+              <div class="muted small">seed {h.seed} · {new Date(h.date).toLocaleDateString()}</div>
+            </div>
+          </div>
+        {:else}
+          <p class="muted small">Finish a season to enter the hall.</p>
+        {/each}
+      </section>
+      <p class="small"><a href="?viewer=1">Debug viewer</a> (an exhibition game with every overlay)</p>
+    </div>
+  </div>
+</div>
+
+<style>
+  .title {
+    min-height: 100%;
+  }
+  header {
+    text-align: center;
+    margin-bottom: 1rem;
+  }
+  h1 {
+    margin: 0.3rem 0 0;
+    font-size: clamp(2.6rem, 9vw, 4.5rem);
+    letter-spacing: 0.08em;
+    color: #fff;
+    text-shadow: 0 4px 0 #0008;
+  }
+  h1 span {
+    color: var(--gold);
+  }
+  h2 {
+    margin: 0 0 0.6rem;
+    font-size: 1.2rem;
+    color: var(--gold);
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: 1rem;
+    max-width: 78rem;
+    margin: 0 auto;
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    align-items: center;
+  }
+  .row input[type="number"] {
+    width: 7rem;
+  }
+  .check {
+    display: flex;
+    gap: 0.3rem;
+    align-items: center;
+  }
+  .teams {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+    gap: 0.55rem;
+  }
+  .pennant {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.1rem;
+    padding: 0.5rem 0.6rem;
+    border: 3px solid;
+    border-radius: 6px;
+    text-align: left;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+  }
+  .pennant b {
+    font-size: 1.4rem;
+    line-height: 1;
+  }
+  .pennant small {
+    opacity: 0.85;
+    font-size: 0.7rem;
+  }
+  .pennant.chosen {
+    outline: 3px solid var(--gold);
+    outline-offset: 2px;
+    transform: translateY(-2px);
+  }
+  .go {
+    margin-top: 0.9rem;
+    width: 100%;
+    padding: 0.6rem;
+    font-size: 1rem;
+  }
+  .run,
+  .hall {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .hall {
+    align-items: flex-start;
+  }
+  .run > div,
+  .hall > div {
+    flex: 1;
+    min-width: 0;
+  }
+  .run i,
+  .hall i {
+    flex: none;
+    width: 1.4rem;
+    height: 1.4rem;
+    border-radius: 3px;
+  }
+  .finish {
+    font-size: 0.85rem;
+  }
+  .finish.champ {
+    color: var(--gold);
+    font-weight: 700;
+  }
+  .small {
+    font-size: 0.78rem;
+  }
+  .error {
+    color: #ff8a7a;
+    text-align: center;
+  }
+  @media (max-width: 820px) {
+    .cols {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

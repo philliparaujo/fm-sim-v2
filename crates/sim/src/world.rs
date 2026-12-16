@@ -3,7 +3,12 @@
 //! Between plays the world holds a dead-ball pause and a pre-snap look so a
 //! watcher can read the formation. When a coached team has a decision to
 //! make the world waits for [`World::answer`]; when the game ends it shows
-//! the final for `FINAL_TICKS`, then starts the next game (seed + 1).
+//! the final for `FINAL_TICKS`, then starts the next game (seed + 1). A
+//! world made from a league game ([`World::from_game`]) stays on the final.
+//!
+//! A watcher can skip plays ([`World::skip_play`], [`World::sim_until`]):
+//! they run headless, exactly as they would on screen. Each play keeps its
+//! pre-snap state, so it can be watched again ([`Replay`]) from any camera.
 //!
 //! Play `n` of a game uses random stream `derive(seed, n)` for everything
 //! that happens in it, so any play replays on its own from its setup and
@@ -14,7 +19,9 @@ use serde::Serialize;
 use crate::ball::BallState;
 use crate::body::body;
 use crate::events::{Event, PlayResult};
-use crate::game::{Answer, Coach, Decision, Game, GameConfig, clock_label};
+use crate::game::{
+    Answer, Coach, Decision, Game, GameConfig, PlayRecord, clock_label, recommended,
+};
 use crate::personnel::Squad;
 use crate::play::{Phase, Play, PlaySetup};
 use crate::playbook::{DefenseCall, OffenseCall};
@@ -95,6 +102,11 @@ pub struct World {
     pub board: Board,
     config: GameConfig,
     stage: Stage,
+    /// Start the next game after the final.
+    restart: bool,
+    /// `play` as it was at the snap, and the play before it.
+    start: Play,
+    last: Option<Replay>,
 }
 
 impl World {
@@ -103,14 +115,23 @@ impl World {
     }
 
     pub fn with_config(seed: u64, config: GameConfig) -> Self {
-        let mut game = new_game(seed, config.clone());
+        let game = new_game(seed, config.clone());
+        let mut w = Self::from_game(game);
+        w.restart = true;
+        w
+    }
+
+    /// Watches `game` (not yet started) to its final, and stays there.
+    pub fn from_game(mut game: Game) -> Self {
+        let config = game.config.clone();
         let play = game.next_play().expect("a new game opens with a kickoff");
         let board = board(&game, &play);
         Self {
-            seed,
+            seed: game.seed,
             tick: 0,
             games: 0,
             index: 0,
+            start: play.clone(),
             game,
             play,
             board,
@@ -118,6 +139,89 @@ impl World {
             stage: Stage::PreSnap {
                 snap_at: PRE_SNAP_TICKS,
             },
+            restart: false,
+            last: None,
+        }
+    }
+
+    /// The game is over and its final is showing.
+    pub fn is_final(&self) -> bool {
+        matches!(self.stage, Stage::Final { .. })
+    }
+
+    /// The play on the field has been run (it's dead, or the world waits
+    /// on a decision or shows the final).
+    pub fn play_done(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Dead { .. } | Stage::Waiting | Stage::Final { .. }
+        )
+    }
+
+    /// Runs the play on the field to its end headless (if it hasn't been
+    /// run) and sets up the next. Returns the record of the play run, if
+    /// one was; nothing happens while a decision waits or at the final.
+    pub fn skip_play(&mut self) -> Option<&PlayRecord> {
+        match self.stage {
+            Stage::PreSnap { .. } | Stage::Live => {
+                while !self.play.is_over() {
+                    self.play.step();
+                }
+                self.game.finish_play(&self.play);
+                self.next_play();
+                self.game.log.last()
+            }
+            Stage::Dead { .. } => {
+                self.next_play();
+                None
+            }
+            Stage::Waiting | Stage::Final { .. } => None,
+        }
+    }
+
+    /// Skips plays until `stop` holds or the game ends, answering any
+    /// decision with the recommendation. Calls `each` with every play run
+    /// (its replay and record).
+    pub fn sim_until(
+        &mut self,
+        stop: impl Fn(&World) -> bool,
+        mut each: impl FnMut(&Replay, &PlayRecord),
+    ) {
+        while !self.is_final() && !stop(self) {
+            if let Some(d) = self.decision().cloned() {
+                self.answer(recommended(&d));
+                continue;
+            }
+            if let Some((replay, rec)) = self.run_play() {
+                each(&replay, &rec);
+            }
+        }
+    }
+
+    /// Runs the next play headless (past any dead-ball pause): its replay
+    /// and its record. `None` while a decision waits or at the final.
+    pub fn run_play(&mut self) -> Option<(Replay, PlayRecord)> {
+        if matches!(self.stage, Stage::Dead { .. }) {
+            self.next_play();
+        }
+        if !matches!(self.stage, Stage::PreSnap { .. } | Stage::Live) {
+            return None;
+        }
+        let replay = self.replay_current();
+        self.skip_play().cloned().map(|rec| (replay, rec))
+    }
+
+    /// The play on the field from its snap, to watch again.
+    fn replay_current(&self) -> Replay {
+        Replay::new(self.start.clone(), self.board.clone(), self.index)
+    }
+
+    /// The last play run, to watch again.
+    pub fn replay(&self) -> Option<Replay> {
+        if self.play_done() {
+            Some(self.replay_current())
+        } else {
+            self.last.clone()
         }
     }
 
@@ -185,7 +289,7 @@ impl World {
             }
             Stage::Waiting => {}
             Stage::Final { restart_at } => {
-                if self.tick >= restart_at {
+                if self.restart && self.tick >= restart_at {
                     self.games += 1;
                     self.game = new_game(self.seed.wrapping_add(self.games), self.config.clone());
                     self.next_play();
@@ -197,6 +301,8 @@ impl World {
     fn next_play(&mut self) {
         match self.game.next_play() {
             Some(play) => {
+                let done = std::mem::replace(&mut self.start, play.clone());
+                self.last = Some(Replay::new(done, self.board.clone(), self.index));
                 self.index = self.game.play_index;
                 self.board = board(&self.game, &play);
                 self.play = play;
@@ -247,62 +353,19 @@ impl World {
 
     /// Writes the render snapshot (see [`SNAPSHOT_HEADER`], [`SNAPSHOT_STRIDE`]) into `out`.
     pub fn write_snapshot(&self, out: &mut Vec<f32>) {
-        out.clear();
-        let p = &self.play;
-        let b = p.ball.pos;
-        out.extend_from_slice(&[
-            b.x,
-            b.y,
-            b.z,
-            f32::from(p.ball.state as u8),
-            p.players.len() as f32,
-            self.index as f32,
-            f32::from(self.stage_code()),
-            p.events.len() as f32,
-            self.board.los_x,
-            self.board.first_down_x,
-            f32::from(self.board.period),
-            self.clock(),
-            f32::from(self.score()[0]),
-            f32::from(self.score()[1]),
-            self.board.offense_slots as f32,
-            self.board.possession as f32,
-        ]);
-        for i in 0..p.players.len() {
-            let (pos, vel) = (p.players.pos[i], p.players.vel[i]);
-            let mut flags = 0;
-            if p.holder == Some(i) {
-                flags |= FLAG_CARRIER;
-            }
-            if p.engaged[i].is_some() {
-                flags |= FLAG_ENGAGED;
-            }
-            if p.tick < p.stun_until[i] {
-                flags |= FLAG_STUNNED;
-            }
-            if p.tick < p.floored[i] {
-                flags |= FLAG_DOWN;
-            }
-            if p.phase == Phase::Air && p.tracking(i) {
-                flags |= FLAG_TRACKING;
-            }
-            if p.phase == Phase::Backfield && p.eyes == Some(i) {
-                flags |= FLAG_READ;
-            }
-            let b = body(p, i);
-            out.extend_from_slice(&[
-                pos.x,
-                pos.y,
-                vel.x,
-                vel.y,
-                f32::from(flags),
-                p.players.z[i],
-                b.facing,
-                f32::from(b.pose.code()),
-                b.t,
-                b.dir,
-            ]);
-        }
+        let score = self.score();
+        write_snapshot(
+            &self.play,
+            &self.board,
+            [
+                self.index as f32,
+                f32::from(self.stage_code()),
+                self.clock(),
+                f32::from(score[0]),
+                f32::from(score[1]),
+            ],
+            out,
+        );
     }
 
     /// FNV-1a hash over the full physical state, for determinism checks.
@@ -330,69 +393,230 @@ impl World {
 
     /// Static facts about the current play, for the viewer.
     pub fn play_info(&self) -> PlayInfo<'_> {
-        let p = &self.play;
-        let formation = p.setup.offense.formation();
-        let kick = p.setup.kick;
-        let b = &self.board;
-        let slot_team = |i: usize| {
-            if i < 11 {
-                b.offense_slots
-            } else {
-                1 - b.offense_slots
-            }
-        };
-        PlayInfo {
-            index: self.index,
-            game: self.games,
-            situation: b.situation.clone(),
-            score: b.score,
-            period: b.period,
-            clock: clock_label(b.clock),
-            timeouts: b.timeouts,
-            possession: b.possession,
-            offense_slots: b.offense_slots,
-            los_x: b.los_x,
-            first_down_x: b.first_down_x,
-            kick: kick.map(|k| k.label()),
-            formation: if kick.is_some() { "" } else { formation.name },
-            personnel: if kick.is_some() {
-                ""
-            } else {
-                formation.personnel.label()
-            },
-            play: b.play.clone(),
-            package: if kick.is_some() {
-                ""
-            } else {
-                p.setup.defense.package.label()
-            },
-            coverage: if kick.is_some() {
-                ""
-            } else {
-                p.setup.defense.coverage.label()
-            },
-            players: (0..ON_FIELD)
-                .map(|i| PlayerInfo {
-                    label: p.roles[i].label(),
-                    position: p.players.position[i].label(),
-                    offense: i < 11,
-                    team: slot_team(i),
-                    mass: p.players.phys[i].mass,
-                })
-                .collect(),
-            diagram: &p.diagram,
-        }
+        play_info(&self.play, &self.board, self.index, self.games)
     }
 
     /// What has happened on the current play so far.
     pub fn play_log(&self) -> PlayLog<'_> {
-        PlayLog {
-            index: self.index,
-            events: &self.play.events,
-            result: self.play.result.as_ref(),
-            summary: self.play.summary(),
-            live: self.play.phase != Phase::Dead && self.play.phase != Phase::PreSnap,
+        play_log(&self.play, self.index)
+    }
+}
+
+/// The render snapshot of `p` (see [`SNAPSHOT_HEADER`]): `live` is the
+/// play index, stage code, clock and score, which the caller knows.
+fn write_snapshot(p: &Play, board: &Board, live: [f32; 5], out: &mut Vec<f32>) {
+    out.clear();
+    let b = p.ball.pos;
+    let [index, stage, clock, s0, s1] = live;
+    out.extend_from_slice(&[
+        b.x,
+        b.y,
+        b.z,
+        f32::from(p.ball.state as u8),
+        p.players.len() as f32,
+        index,
+        stage,
+        p.events.len() as f32,
+        board.los_x,
+        board.first_down_x,
+        f32::from(board.period),
+        clock,
+        s0,
+        s1,
+        board.offense_slots as f32,
+        board.possession as f32,
+    ]);
+    for i in 0..p.players.len() {
+        let (pos, vel) = (p.players.pos[i], p.players.vel[i]);
+        let mut flags = 0;
+        if p.holder == Some(i) {
+            flags |= FLAG_CARRIER;
         }
+        if p.engaged[i].is_some() {
+            flags |= FLAG_ENGAGED;
+        }
+        if p.tick < p.stun_until[i] {
+            flags |= FLAG_STUNNED;
+        }
+        if p.tick < p.floored[i] {
+            flags |= FLAG_DOWN;
+        }
+        if p.phase == Phase::Air && p.tracking(i) {
+            flags |= FLAG_TRACKING;
+        }
+        if p.phase == Phase::Backfield && p.eyes == Some(i) {
+            flags |= FLAG_READ;
+        }
+        let b = body(p, i);
+        out.extend_from_slice(&[
+            pos.x,
+            pos.y,
+            vel.x,
+            vel.y,
+            f32::from(flags),
+            p.players.z[i],
+            b.facing,
+            f32::from(b.pose.code()),
+            b.t,
+            b.dir,
+        ]);
+    }
+}
+
+fn play_info<'a>(p: &'a Play, b: &Board, index: u64, games: u64) -> PlayInfo<'a> {
+    let formation = p.setup.offense.formation();
+    let kick = p.setup.kick;
+    let slot_team = |i: usize| {
+        if i < 11 {
+            b.offense_slots
+        } else {
+            1 - b.offense_slots
+        }
+    };
+    PlayInfo {
+        index,
+        game: games,
+        situation: b.situation.clone(),
+        score: b.score,
+        period: b.period,
+        clock: clock_label(b.clock),
+        timeouts: b.timeouts,
+        possession: b.possession,
+        offense_slots: b.offense_slots,
+        los_x: b.los_x,
+        first_down_x: b.first_down_x,
+        kick: kick.map(|k| k.label()),
+        formation: if kick.is_some() { "" } else { formation.name },
+        personnel: if kick.is_some() {
+            ""
+        } else {
+            formation.personnel.label()
+        },
+        play: b.play.clone(),
+        package: if kick.is_some() {
+            ""
+        } else {
+            p.setup.defense.package.label()
+        },
+        coverage: if kick.is_some() {
+            ""
+        } else {
+            p.setup.defense.coverage.label()
+        },
+        players: (0..ON_FIELD)
+            .map(|i| PlayerInfo {
+                id: p.setup.profiles[i].id,
+                label: p.roles[i].label(),
+                position: p.players.position[i].label(),
+                offense: i < 11,
+                team: slot_team(i),
+                mass: p.players.phys[i].mass,
+            })
+            .collect(),
+        diagram: &p.diagram,
+    }
+}
+
+fn play_log(p: &Play, index: u64) -> PlayLog<'_> {
+    PlayLog {
+        index,
+        events: &p.events,
+        result: p.result.as_ref(),
+        summary: p.summary(),
+        live: p.phase != Phase::Dead && p.phase != Phase::PreSnap,
+    }
+}
+
+/// A play watched again from its snap: an instant replay, or a clip in a
+/// highlight reel. It runs exactly as it did (same setup, same random
+/// stream), shows the scoreboard as it was at the snap, and holds a
+/// moment at each end.
+#[derive(Clone, Debug)]
+pub struct Replay {
+    pub play: Play,
+    pub board: Board,
+    pub index: u64,
+    tick: u64,
+    stage: Stage,
+}
+
+impl Replay {
+    pub fn new(play: Play, board: Board, index: u64) -> Self {
+        Self {
+            play,
+            board,
+            index,
+            tick: 0,
+            stage: Stage::PreSnap {
+                snap_at: PRE_SNAP_TICKS,
+            },
+        }
+    }
+
+    pub fn step(&mut self) {
+        self.tick += 1;
+        match self.stage {
+            Stage::PreSnap { snap_at } if self.tick >= snap_at => {
+                self.stage = Stage::Live;
+                self.play.step();
+            }
+            Stage::Live => {
+                self.play.step();
+                if self.play.is_over() {
+                    self.stage = Stage::Dead {
+                        next_at: self.tick + DEAD_BALL_TICKS,
+                    };
+                }
+            }
+            Stage::Dead { next_at } => {
+                self.play.step();
+                if self.tick >= next_at {
+                    self.stage = Stage::Final { restart_at: 0 };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The clip has run and held its last frame.
+    pub fn is_done(&self) -> bool {
+        matches!(self.stage, Stage::Final { .. })
+    }
+
+    pub fn write_snapshot(&self, out: &mut Vec<f32>) {
+        let (stage, clock) = match self.stage {
+            Stage::PreSnap { .. } => (0.0, self.board.clock),
+            Stage::Live => {
+                let used = if self.board.timed {
+                    self.play.tick as f32 * DT
+                } else {
+                    0.0
+                };
+                (1.0, (self.board.clock - used).max(0.0))
+            }
+            _ => (2.0, self.board.clock),
+        };
+        let s = self.board.score;
+        write_snapshot(
+            &self.play,
+            &self.board,
+            [
+                self.index as f32,
+                stage,
+                clock,
+                f32::from(s[0]),
+                f32::from(s[1]),
+            ],
+            out,
+        );
+    }
+
+    pub fn play_info(&self) -> PlayInfo<'_> {
+        play_info(&self.play, &self.board, self.index, 0)
+    }
+
+    pub fn play_log(&self) -> PlayLog<'_> {
+        play_log(&self.play, self.index)
     }
 }
 
@@ -485,6 +709,8 @@ pub struct PlayInfo<'a> {
 
 #[derive(Serialize)]
 pub struct PlayerInfo {
+    /// His id in the squad (a league player's id).
+    pub id: u32,
     pub label: &'static str,
     pub position: &'static str,
     pub offense: bool,
@@ -593,10 +819,7 @@ mod tests {
     #[test]
     fn a_coached_world_waits_for_an_answer() {
         let mut w = World::new(4);
-        w.set_coach(Some(Coach {
-            team: 0,
-            calls: true,
-        }));
+        w.set_coach(Some(Coach::every_snap(0)));
         let mut waited = false;
         for _ in 0..30 * 120 {
             w.step();

@@ -1,6 +1,9 @@
-// Plays a whole league run through the WASM API, the way the screens will:
-// the human team drafts (taking the suggestion), sets training, sims week
-// by week, saves and reloads mid-season, and finishes with a champion.
+// Plays a whole league run through the WASM API, the way the screens do:
+// the human team drafts (taking the suggestion), sets training, plays week
+// by week (watching some games in each watch mode, one with coach mode
+// on), saves and reloads mid-season, and finishes with a champion. A
+// watched game without a coach must leave the run exactly as the headless
+// sim does.
 // `node scripts/league-run.mjs [seed]`. Requires `npm run wasm` first.
 
 import { readFile } from "node:fs/promises";
@@ -43,9 +46,47 @@ check(
 );
 check(league.setDepth(0, "WR", JSON.stringify(wr.map((p) => p.id).reverse())));
 
+/** Steps a watched game to its end, answering any decision as recommended. */
+function watchToEnd(b) {
+  let ticks = 0;
+  while (!b.isOver()) {
+    const d = JSON.parse(b.pendingDecision());
+    if (d) {
+      const a =
+        d.type === "Timeout"
+          ? { Timeout: d.recommended }
+          : d.type === "FourthDown"
+            ? { FourthDown: d.recommended }
+            : d.type === "Try"
+              ? { Try: d.recommended }
+              : { Call: 0 };
+      if (!b.answer(JSON.stringify(a))) fail("answer refused");
+    }
+    b.step(30);
+    if ((ticks += 30) > 3_000_000) fail("the watched game never ended");
+  }
+}
+
+const MODES = { 1: "full", 2: "key", 3: "highlights", 4: "key" };
 let weeks = 0;
 while (check(league.state()).stage !== "Done") {
-  check(league.simWeek());
+  const mode = MODES[weeks];
+  if (mode && check(league.upcoming()).some(([h, a]) => h === 0 || a === 0)) {
+    const headless = League.load(league.save());
+    check(headless.simWeek());
+    const b = league.watch(mode, mode === "key" ? JSON.stringify({ third_down: false }) : "");
+    const coached = weeks === 4;
+    if (coached) b.setCoach(true, false, JSON.stringify({ red_zone: true, two_point: true }));
+    if (mode === "full") b.simPeriod();
+    watchToEnd(b);
+    if (check(b.reel()).length === 0) fail(`no highlights (${mode})`);
+    check(league.finishWatched(b));
+    b.free();
+    if (!coached && league.save() !== headless.save()) fail(`watching (${mode}) changed the result`);
+    headless.free();
+  } else {
+    check(league.simWeek());
+  }
   weeks += 1;
   if (weeks === 7) {
     const saved = league.save();

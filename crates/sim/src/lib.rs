@@ -13,6 +13,7 @@
 mod agents;
 pub mod ball;
 pub mod body;
+pub mod broadcast;
 pub mod calling;
 mod collide;
 mod coverage;
@@ -23,6 +24,7 @@ mod ep_table;
 pub mod events;
 pub mod formation;
 pub mod game;
+pub mod highlights;
 pub mod kicking;
 pub mod math;
 pub mod passing;

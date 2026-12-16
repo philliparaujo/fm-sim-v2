@@ -117,7 +117,7 @@ export type PlayInfo = {
   package: string;
   coverage: string;
   /** `mass` in pounds. */
-  players: { label: string; position: string; offense: boolean; team: number; mass: number }[];
+  players: { id: number; label: string; position: string; offense: boolean; team: number; mass: number }[];
   diagram: Diagram;
 };
 

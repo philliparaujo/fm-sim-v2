@@ -1,8 +1,25 @@
+/* Shared look (Q1): tabletop for menus, rosters and the draft (players as
+   cards on felt); film room for play calling and the depth chart (chalk on
+   slate); a TV broadcast package in game (bold condensed type, team-color
+   blocks). Screens use these classes; their own styles do layout. */
+
 :root {
   color-scheme: dark;
   font-family: "Arial Narrow", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
   color: #e9efe9;
   background: #0b0f0c;
+  --gold: #e8c547;
+  --ink: #e9efe9;
+  --muted: #9aa79d;
+  --line: #34443a;
+  --panel: #18211b;
+  --felt: #1d4a32;
+  --felt-dark: #143524;
+  --wood: #5a3a22;
+  --slate: #1f2a27;
+  --chalk: #f1f4ee;
+  --bc: "Oswald", "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
+  --chalk-font: "Segoe Print", "Bradley Hand", "Chalkboard SE", "Comic Sans MS", cursive;
 }
 
 * {
@@ -14,4 +31,127 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
+}
+
+button {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.7rem;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:hover:not(:disabled) {
+  border-color: var(--gold);
+}
+button.active,
+button.primary {
+  background: var(--gold);
+  color: #111;
+  border-color: var(--gold);
+  font-weight: 700;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+input,
+select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.3rem 0.45rem;
+}
+a {
+  color: var(--gold);
+}
+
+/* ---- Tabletop ---- */
+.table {
+  background:
+    radial-gradient(ellipse at 50% 30%, rgba(255, 255, 255, 0.06), transparent 60%),
+    repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.04) 0 2px, transparent 2px 5px),
+    var(--felt);
+  box-shadow: inset 0 0 0 10px var(--wood), inset 0 0 0 12px #2e1d10, inset 0 0 60px rgba(0, 0, 0, 0.5);
+  padding: 1.25rem 1.4rem;
+}
+.felt-panel {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 0.75rem 0.9rem;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 0.8rem;
+}
+
+/* ---- Film room ---- */
+.board {
+  background:
+    radial-gradient(ellipse at 30% 20%, rgba(255, 255, 255, 0.05), transparent 55%),
+    radial-gradient(ellipse at 80% 90%, rgba(255, 255, 255, 0.04), transparent 50%),
+    var(--slate);
+  border: 10px solid #4a3320;
+  box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.6), 0 6px 20px rgba(0, 0, 0, 0.5);
+  color: var(--chalk);
+  padding: 1rem 1.2rem;
+}
+.chalk {
+  font-family: var(--chalk-font);
+  color: var(--chalk);
+  text-shadow: 0 0 1px rgba(255, 255, 255, 0.6), 0 0 6px rgba(255, 255, 255, 0.12);
+}
+.board button {
+  background: transparent;
+  color: var(--chalk);
+  border: 1px dashed rgba(241, 244, 238, 0.5);
+}
+.board button.active,
+.board button.primary {
+  background: rgba(241, 244, 238, 0.92);
+  color: #1f2a27;
+  border-style: solid;
+}
+
+/* ---- Broadcast ---- */
+.bc {
+  font-family: var(--bc);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-stretch: condensed;
+}
+
+.muted {
+  color: var(--muted);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+table.stats {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+}
+table.stats th,
+table.stats td {
+  padding: 0.25rem 0.45rem;
+  text-align: right;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
+}
+table.stats th:first-child,
+table.stats td:first-child {
+  text-align: left;
+}
+table.stats th {
+  color: var(--muted);
+  font-weight: 600;
 }

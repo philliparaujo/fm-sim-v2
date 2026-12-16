@@ -1,0 +1,228 @@
+<script lang="ts">
+  // The draft, on the table: the prospects as cards, the order, your picks.
+  // The CPU picks until you're on the clock; you pick a card (or take the
+  // suggestion), or let the CPU finish the draft for you.
+  import PlayerCard from "../components/PlayerCard.svelte";
+  import PlayerDetail from "../components/PlayerDetail.svelte";
+  import { after, POSITIONS, parse, type DraftView, type Pick, type PlayerView, type Session } from "../lib/league";
+
+  type Props = { session: Session; rev: number; changed: () => Promise<void>; ondone: () => void };
+  let { session, rev, changed, ondone }: Props = $props();
+
+  let filter = $state<string>("All");
+  let shown = $state(48);
+  let detail = $state<number | null>(null);
+  let error = $state("");
+  let busy = $state(false);
+
+  const st = $derived(after(rev, () => session.state));
+  const draft = $derived(after(rev, () => parse<DraftView>(session.league.draft())));
+  const mine = $derived(after(rev, () => parse<PlayerView[]>(session.league.roster(session.human))));
+  const onClock = $derived(st.onClock);
+  const myTurn = $derived(st.stage === "Draft" && onClock === session.human);
+  const pool = $derived(
+    draft.pool.filter((p) => filter === "All" || p.group === filter || p.position === filter).slice(0, shown),
+  );
+  const counts = $derived(
+    POSITIONS.map((pos) => [pos, mine.filter((p) => p.group === pos).length] as const),
+  );
+  const recent = $derived([...draft.picks].reverse().slice(0, 14));
+  const myPicks = $derived(draft.picks.filter((p) => p.team === session.human && p.player));
+  const upNext = $derived(draft.order.slice(draft.picks.length, draft.picks.length + 12));
+
+  async function act(f: () => void) {
+    busy = true;
+    error = "";
+    try {
+      f();
+      await changed();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const simToMe = () => act(() => parse<Pick[]>(session.league.draftUntilHuman()));
+  const take = (id: number) =>
+    act(() => {
+      parse<Pick>(session.league.draftPick(id));
+      parse<Pick[]>(session.league.draftUntilHuman());
+    });
+  const auto = () => act(() => parse<Pick[]>(session.league.autoDraft()));
+  const abbr = (t: number) => session.teams[t]?.abbr ?? "?";
+</script>
+
+<div class="draft table">
+  {#if st.stage !== "Draft"}
+    <div class="done felt-panel">
+      <h2 class="bc">The draft is complete</h2>
+      <p>Your class: {myPicks.map((p) => session.name(p.player)).join(", ") || "none"}.</p>
+      <button class="primary" onclick={ondone}>On to the season</button>
+    </div>
+  {:else}
+    <div class="clock felt-panel" class:mine={myTurn}>
+      <div class="bc big">
+        Round {st.round}, pick {st.pick}:
+        {#if myTurn}<span class="you">You're on the clock</span>{:else}{session.teams[onClock ?? 0]?.name} on the clock{/if}
+      </div>
+      <div class="actions">
+        {#if !myTurn}<button class="primary" disabled={busy} onclick={simToMe}>Sim to my pick</button>{/if}
+        {#if myTurn && draft.suggestion}
+          <button class="primary" disabled={busy} onclick={() => take(draft.suggestion ?? 0)}>
+            Take the suggestion: {draft.pool.find((p) => p.id === draft.suggestion)?.name}
+          </button>
+        {/if}
+        <button disabled={busy} onclick={auto}>Auto-draft the rest</button>
+      </div>
+      <div class="order">
+        <span class="muted">Next:</span>
+        {#each upNext as t, k (k)}
+          <span class="slot" class:me={t === session.human} style:background={session.teams[t]?.colors[0]}>{abbr(t)}</span>
+        {/each}
+      </div>
+      {#if error}<p class="error">{error}</p>{/if}
+    </div>
+
+    <div class="layout">
+      <section>
+        <div class="filters">
+          {#each ["All", ...POSITIONS] as pos (pos)}
+            <button class:active={filter === pos} onclick={() => ((filter = pos), (shown = 48))}>{pos}</button>
+          {/each}
+        </div>
+        <div class="cards">
+          {#each pool as p (p.id)}
+            <PlayerCard player={p} selected={p.id === draft.suggestion} note={p.id === draft.suggestion ? "Suggested" : ""} onclick={() => (detail = p.id)}>
+              {#if myTurn}
+                <button
+                  class="primary take"
+                  disabled={busy}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    void take(p.id);
+                  }}>Draft</button
+                >
+              {/if}
+            </PlayerCard>
+          {/each}
+        </div>
+        {#if draft.pool.filter((p) => filter === "All" || p.group === filter).length > shown}
+          <button class="more" onclick={() => (shown += 48)}>Show more</button>
+        {/if}
+      </section>
+      <aside class="felt-panel">
+        <h3 class="bc">Your roster</h3>
+        <div class="counts">
+          {#each counts as [pos, n] (pos)}<span><b>{n}</b> {pos}</span>{/each}
+        </div>
+        <h3 class="bc">Your picks</h3>
+        {#each myPicks as p (p.overall)}
+          <div class="pick">R{p.round}.{p.overall} {session.name(p.player)}</div>
+        {:else}
+          <div class="muted">None yet</div>
+        {/each}
+        <h3 class="bc">Latest picks</h3>
+        {#each recent as p (p.overall)}
+          <div class="pick"><span class="muted">{p.overall}.</span> {abbr(p.team)}: {p.player ? session.name(p.player) : "passed"}</div>
+        {/each}
+      </aside>
+    </div>
+  {/if}
+</div>
+
+{#if detail !== null}
+  <PlayerDetail league={session.league} id={detail} onclose={() => (detail = null)} />
+{/if}
+
+<style>
+  .draft {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+  .clock.mine {
+    border-color: var(--gold);
+    box-shadow: 0 0 0 2px var(--gold);
+  }
+  .big {
+    font-size: 1.3rem;
+  }
+  .you {
+    color: var(--gold);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin: 0.5rem 0;
+  }
+  .order {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    align-items: center;
+    font-size: 0.8rem;
+  }
+  .slot {
+    padding: 0.05rem 0.35rem;
+    border-radius: 3px;
+    color: #fff;
+    text-shadow: 0 0 2px #000;
+  }
+  .slot.me {
+    outline: 2px solid var(--gold);
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 16rem;
+    gap: 1rem;
+    align-items: start;
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin-bottom: 0.7rem;
+  }
+  .take {
+    margin-top: 0.3rem;
+    width: 100%;
+  }
+  .more {
+    margin-top: 0.8rem;
+  }
+  aside h3 {
+    margin: 0.6rem 0 0.3rem;
+    color: var(--gold);
+    font-size: 0.95rem;
+  }
+  aside h3:first-child {
+    margin-top: 0;
+  }
+  .counts {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    font-size: 0.85rem;
+  }
+  .pick {
+    font-size: 0.82rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .error {
+    color: #ff8a7a;
+  }
+  .done {
+    max-width: 36rem;
+    margin: 2rem auto;
+    text-align: center;
+  }
+  @media (max-width: 760px) {
+    .layout {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

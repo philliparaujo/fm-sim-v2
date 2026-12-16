@@ -7,7 +7,8 @@
 //! its own key (`game_seed`), each week's practice from another
 //! (`PRACTICE`), so a run replays exactly.
 //!
-//! A week ([`Run::sim_week`]):
+//! A week ([`Run::sim_week`], or [`Run::start_week`], the watched game
+//! ([`Run::human_game`]), then [`Run::finish_week`]):
 //! 1. Training for every team: the human team's plan, or the CPU's
 //!    (`training::cpu_plan`). Focus growth, move unlocks, practice
 //!    injuries.
@@ -26,7 +27,7 @@
 
 use serde::{Deserialize, Serialize};
 use sim::calling::CallMode;
-use sim::game::{Game, GameConfig, TeamStats};
+use sim::game::{BoxScore, Game, GameConfig, TeamStats};
 use sim::personnel::Squad;
 use sim::player_stats::PlayerLine;
 use sim::players::Position;
@@ -144,6 +145,21 @@ pub struct Run {
     pub awards: Option<Awards>,
     /// What happened, newest last ("Week 3: J. Smith (RB, ALB) out 2 weeks").
     pub news: Vec<String>,
+    /// A week whose training is done and whose games aren't.
+    #[serde(default)]
+    pub pending: Option<Pending>,
+}
+
+/// A started week ([`Run::start_week`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    /// (home, away).
+    pub games: Vec<(usize, usize)>,
+    pub round: Option<u8>,
+    key_base: u64,
+    pub label: String,
+    /// Players out at kickoff, who count down a game.
+    sitting: Vec<u32>,
 }
 
 impl Run {
@@ -180,6 +196,7 @@ impl Run {
             postseason: SeasonStats::new(),
             awards: None,
             news: Vec::new(),
+            pending: None,
         }
     }
 
@@ -450,10 +467,21 @@ impl Run {
     /// Plays the next week (or playoff round). Returns the indices of its
     /// games in `results`.
     pub fn sim_week(&mut self) -> Result<Vec<usize>, String> {
+        self.start_week()?;
+        self.finish_week(None)
+    }
+
+    /// Step 1 of a week: training. The games wait for
+    /// [`Run::finish_week`], so the human team's can be watched first
+    /// ([`Run::human_game`]). Does nothing if the week has started.
+    pub fn start_week(&mut self) -> Result<(), String> {
         match self.stage {
             Stage::Draft => return Err("finish the draft first".into()),
             Stage::Done => return Err("the season is over".into()),
             _ => {}
+        }
+        if self.pending.is_some() {
+            return Ok(());
         }
         let games = self.upcoming();
         let label = self.week_label();
@@ -463,7 +491,6 @@ impl Run {
             None => self.week as u64 * 16,
         };
         let playing: Vec<usize> = games.iter().flat_map(|&(h, a)| [h, a]).collect();
-        // 1. Training.
         let mut practice = Pcg32::derive(self.seed, PRACTICE ^ key_base);
         for &t in &playing {
             let opponent = self.opponent(t).expect("playing teams have opponents");
@@ -508,20 +535,63 @@ impl Run {
                 }
             }
         }
-        // 2. The games.
-        let sitting: Vec<u32> = self
+        let sitting = self
             .players
             .iter()
             .filter(|p| p.out > 0)
             .map(|p| p.id)
             .collect();
+        self.pending = Some(Pending {
+            games,
+            round,
+            key_base,
+            label,
+            sitting,
+        });
+        Ok(())
+    }
+
+    /// The human team's game this week, set up exactly as the headless
+    /// sim plays it: (its index in the week, home, away, the game). `None`
+    /// before [`Run::start_week`] or when the human team isn't playing.
+    pub fn human_game(&self) -> Option<(usize, usize, usize, Game)> {
+        let pending = self.pending.as_ref()?;
+        let human = self.human?;
+        let (k, &(home, away)) = pending
+            .games
+            .iter()
+            .enumerate()
+            .find(|(_, (h, a))| *h == human || *a == human)?;
+        let (squads, config) = self.matchup(home, away, pending.round.is_some());
+        let seed = self.game_seed(pending.key_base + k as u64);
+        Some((k, home, away, Game::new(seed, squads, config)))
+    }
+
+    /// Steps 2 and 3 of a week: the games (the human team's from
+    /// `watched`, if it was watched), injuries and stats. Starts the week
+    /// first if it hasn't been. Returns the indices of its games in
+    /// `results`.
+    pub fn finish_week(&mut self, watched: Option<BoxScore>) -> Result<Vec<usize>, String> {
+        self.start_week()?;
+        let Pending {
+            games,
+            round,
+            key_base,
+            label,
+            sitting,
+        } = self.pending.take().expect("started above");
+        let human = self.human_game_index(&games);
+        let mut watched = watched;
         let mut indices = Vec::new();
         for (k, &(home, away)) in games.iter().enumerate() {
-            let result = self.play(home, away, round, key_base + k as u64);
+            let key = key_base + k as u64;
+            let result = match watched.take_if(|_| Some(k) == human) {
+                Some(b) => self.result(home, away, round, self.game_seed(key), b),
+                None => self.play(home, away, round, key),
+            };
             indices.push(self.results.len());
             self.results.push(result);
         }
-        // 3. Injuries and stats.
         for id in sitting {
             if let Some(p) = self.player_mut(id) {
                 p.out = p.out.saturating_sub(1);
@@ -562,6 +632,11 @@ impl Run {
         Ok(indices)
     }
 
+    fn human_game_index(&self, games: &[(usize, usize)]) -> Option<usize> {
+        let h = self.human?;
+        games.iter().position(|&(a, b)| a == h || b == h)
+    }
+
     /// Plays weeks until the season is over.
     pub fn sim_to_end(&mut self) -> Result<(), String> {
         if self.stage == Stage::Draft {
@@ -595,8 +670,18 @@ impl Run {
     fn play(&self, home: usize, away: usize, round: Option<u8>, key: u64) -> GameResult {
         let (squads, config) = self.matchup(home, away, round.is_some());
         let seed = self.game_seed(key);
-        let mut game = Game::new(seed, squads, config);
-        let b = game.play_out();
+        let b = Game::new(seed, squads, config).play_out();
+        self.result(home, away, round, seed, b)
+    }
+
+    fn result(
+        &self,
+        home: usize,
+        away: usize,
+        round: Option<u8>,
+        seed: u64,
+        b: BoxScore,
+    ) -> GameResult {
         GameResult {
             week: self.week,
             round,
@@ -886,6 +971,22 @@ mod tests {
         let table = run.standings();
         assert_eq!(table.iter().map(Standing::games).sum::<u32>(), 2 * 84);
         assert!(table[0].pct() >= table[11].pct());
+    }
+
+    #[test]
+    fn a_watched_week_matches_the_headless_one() {
+        let mut a = Run::new(12, Some(3));
+        a.auto_draft();
+        let mut b = a.clone();
+        a.sim_week().unwrap();
+        b.start_week().unwrap();
+        // A save in the middle of the week picks up where it was.
+        let mut b = Run::load(&b.save()).unwrap();
+        let (_, home, away, mut game) = b.human_game().expect("the human team plays");
+        assert!(home == 3 || away == 3);
+        let watched = game.play_out();
+        b.finish_week(Some(watched)).unwrap();
+        assert_eq!(a, b);
     }
 
     #[test]

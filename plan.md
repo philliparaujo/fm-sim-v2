@@ -725,4 +725,30 @@ Ratings expansion (after Phase 6).
 - **Left out, on purpose:** field geometry, rules, clock and physics constants; coaching (`calling`); the shapes of the contests (rock-paper-scissors table, logistic slopes); and per-play randomness. Coaching traits could become coach ratings later.
 - **Metrics** (`seasons 12`): 31.8 points per team, comp 68.2%, Y/A 8.8, sacks 4.1%, YPC 3.7, 1.06 injuries per team-game. That's level with before, as expected, since the new ratings average out to the old constants.
 
+Phase 7 done (UI and presentation).
+- **The run in the browser** (`web/src/App.svelte`, `screens/`): title (new run with seed, team and injuries; continue; hall of fame), draft, roster, depth chart, training, the week hub, the game, the week's results, and the league (standings, schedule with every box score, leaders, playoffs, awards). The Phase 5 viewer is still at `?viewer=1`.
+- **Q1 styles** (`app.css`):
+  - Tabletop: felt and wood for menus, the draft and rosters. Players are cards on team colors with number, name, position, OVR and key grades (R2, no portraits). A card opens every rating by group, with grade, value, percentile and what it does.
+  - Film room: chalk on slate for the depth chart, training and the coach's decisions in game.
+  - Broadcast package in game: a score bug with team-color blocks and timeouts, down and distance, the play call before the snap, a lower third with each play's result (role labels turned into names), and a full-width banner for touchdowns, turnovers, field goals, safeties and blocks.
+- **Watch modes (Q2)** (`sim::broadcast`):
+  - Watch the game, key moments, sim with highlights, or plain sim. Every mode plays the same full-length game; with no coach the result is byte-identical to the headless sim (tested natively and through WASM).
+  - Key moments: plays run headless one at a time, and the ones the key-moment rules pick are shown from the snap. They're labelled by situation ("3rd down", "Red zone"), not by result, so nothing is given away.
+  - Any play the highlight rules pick goes into the reel in every mode, so the reel is ready at the final.
+- **Highlight rules are data (R3)** (`sim::highlights::Rules`): scores (and tries), turnovers, 3rd and 4th downs, the red zone, the last 2:00 of a half, big plays (20+ passing, 15+ rushing) and sacks, each a switch, with the thresholds as fields. The week hub sets the key-moment switches. The reel drops tries and the down-and-distance rules.
+- **Replays (§7):** every play keeps its pre-snap state (`world::Replay`) and runs again exactly. Instant replay, key moments and reel clips all use it, from any of the three cameras.
+- **Controls:** pause; 0.5×–8×; three cameras; replay; sim to the next quarter or the final; box score, play-by-play and reel drawers; jersey numbers or roles on the tokens. Keyboard: space, R, 1–3. Phone: tap the field to pause, swipe to change camera; layouts reflow down to 390 px wide.
+- **Coach mode (P3):** for your team in full-game and key-moment modes. Either call every snap, or call plays only in chosen situations (`game::Situations`: 3rd down, 4th down, red zone, two-minute, 2-point tries); timeouts late in a half, 4th downs and tries are always asked. There's no timer, and it can be switched off mid-game.
+- **The week in two steps** (`Run::start_week`, `Run::human_game`, `Run::finish_week`): training runs first. The human team's game is built exactly as the headless sim would build it, and the watched box score replaces the headless one. A started week is saved with the run (`pending`).
+- **Audio (Q4, R1)** (`lib/audio.ts`): all synthesized with Web Audio. Snap, catch, hits (louder for big hits), kicks, the whistle, a crowd bed that swells and groans, a scoring sting, and a menu music loop. Volume, mute and music are saved. Menu music is off until turned on.
+- **Saves (1C) and the hall of fame (P5)** (`lib/store.ts`): IndexedDB, one slot per run, rewritten after every change. A finished run enters the hall once, with its record, finish and your players' awards.
+- **Sim and WASM additions:**
+  - `PlayRecord` carries the score before, the snap's clock, the play kind, outcome, yards and turnover flag.
+  - `World::from_game`, `skip_play`, `run_play`, `sim_until`, `replay`; snapshots and play info for replays.
+  - `PlayInfo` players carry their ids.
+  - WASM `Broadcast` class; `League.watch`, `startWeek`, `finishWeek`, `finishWatched`, `upcoming`, `names`; `ratingInfo`, `installInfo`.
+  - `league-run.mjs` now watches games in each mode (one coached) and checks the uncoached ones against the headless sim.
+- **Time (P2):** key moments average about 71 plays of 158, or 7.7 minutes a game at 1×. A 16-game season is about 2 hours at 1× and 1 hour at 2×. Watching every snap is 18 minutes a game at 1×; sim with highlights shows a reel of about 16 clips, 2 minutes a game. So the 2-hour season holds for key moments at 1.5× or faster, or a mix of modes. Trimming the default key-moment list (3rd downs are the biggest share) would make it hold at 1×.
+- **Not checked:** I haven't listened to the audio or played on a real phone. The screens were checked in headless Chrome at desktop and 390 px widths, with the sound muted.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

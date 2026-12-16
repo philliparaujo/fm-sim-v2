@@ -5,6 +5,8 @@
 //! - [`Sim`]: the watched game (the debug viewer).
 //! - [`League`]: a run from the draft to the champion (`league::Run`):
 //!   JSON views out, plain arguments or JSON in, and a versioned save.
+//! - [`Broadcast`]: the human team's game of the week, in a watch mode
+//!   (`sim::broadcast`), handed back to the league when it's over.
 
 use league::Run;
 use league::depth;
@@ -15,7 +17,9 @@ use league::stats::{self, Category};
 use league::training::TrainingPlan;
 use serde_json::{Value, json};
 use sim::World;
-use sim::game::{Answer, Coach, Game, GameConfig};
+use sim::broadcast::{self, Watch};
+use sim::game::{Answer, Coach, Game, GameConfig, Situations};
+use sim::highlights::Rules;
 use sim::personnel::Squad;
 use sim::players::Position;
 use sim::rng::Pcg32;
@@ -96,8 +100,8 @@ impl Sim {
     #[wasm_bindgen(js_name = setCoach)]
     pub fn set_coach(&mut self, team: i32, calls: bool) {
         let coach = (0..2).contains(&team).then_some(Coach {
-            team: team as usize,
             calls,
+            ..Coach::decisions(team as usize)
         });
         self.world.set_coach(coach);
     }
@@ -173,6 +177,43 @@ pub fn gravity() -> f32 {
 #[wasm_bindgen(js_name = standardSeasonGames)]
 pub fn standard_season_games() -> u32 {
     league::LeagueConfig::standard().regular_season_games() as u32
+}
+
+/// JSON: every rating, in display order: its training name (`attr`, as
+/// `setTraining` takes it), abbreviation, name, group, whether it's a
+/// style (a tendency rather than more-is-better), and what it does.
+#[wasm_bindgen(js_name = ratingInfo)]
+pub fn rating_info() -> String {
+    let all: Vec<Value> = Attr::ALL
+        .iter()
+        .map(|&a| {
+            json!({
+                "attr": a,
+                "abbr": a.abbr(),
+                "name": a.label(),
+                "group": a.group().label(),
+                "style": a.kind() == ratings::Kind::Style,
+                "about": a.about(),
+            })
+        })
+        .collect();
+    to_json(&all)
+}
+
+/// JSON: the training installs: [{install, label, attrs (abbreviations)}].
+#[wasm_bindgen(js_name = installInfo)]
+pub fn install_info() -> String {
+    let all: Vec<Value> = league::training::Install::ALL
+        .iter()
+        .map(|&i| {
+            json!({
+                "install": i,
+                "label": i.label(),
+                "attrs": i.attrs().iter().map(|a| a.abbr()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    to_json(&all)
 }
 
 /// A league run: draft, depth charts, training, weekly sims, standings,
@@ -364,7 +405,8 @@ impl League {
         to_json(&self.run.auto_draft())
     }
 
-    /// JSON: each position's order, the fullback and the returner.
+    /// JSON: each position's order and starter count, the fullback and
+    /// the returner.
     #[wasm_bindgen(js_name = depthChart)]
     pub fn depth_chart(&self, team: usize) -> String {
         let Some(t) = self.run.teams.get(team) else {
@@ -380,11 +422,17 @@ impl League {
                 )
             })
             .collect();
+        let starters: serde_json::Map<String, Value> = Position::ALL
+            .iter()
+            .map(|&p| (p.label().to_string(), json!(depth::starting(p))))
+            .collect();
         to_json(&json!({
             "order": order,
+            "starters": starters,
             "manual": t.depth.manual.keys().map(|p| p.label()).collect::<Vec<_>>(),
             "fullback": t.depth.fullback,
             "returner": depth::returner(&t.depth, &roster),
+            "namedReturner": t.depth.returner,
         }))
     }
 
@@ -460,6 +508,101 @@ impl League {
         }
     }
 
+    /// Runs the week's training; the games wait for `finishWeek` (or
+    /// `finishWatched`). Returns `null` or an error.
+    #[wasm_bindgen(js_name = startWeek)]
+    pub fn start_week(&mut self) -> String {
+        to_json(&self.run.start_week().err().map(|e| json!({ "error": e })))
+    }
+
+    /// JSON: this week's games, [[home, away]] (the playoff round's once
+    /// the regular season is over).
+    pub fn upcoming(&self) -> String {
+        to_json(&self.run.upcoming())
+    }
+
+    /// JSON: the started week (label, games, round), or `null`.
+    #[wasm_bindgen(js_name = pendingWeek)]
+    pub fn pending_week(&self) -> String {
+        to_json(&self.run.pending)
+    }
+
+    /// The human team's game this week, to watch: `mode` is "full",
+    /// "key" (key moments) or "highlights"; `rules` is JSON for the key
+    /// moments (`sim::highlights::Rules`, fields optional; empty for R3's
+    /// list). Starts the week if it hasn't been. Throws if the human team
+    /// isn't playing.
+    pub fn watch(&mut self, mode: &str, rules: &str) -> Result<Broadcast, JsError> {
+        let mode = match mode {
+            "full" => Watch::Full,
+            "key" => Watch::KeyMoments,
+            "highlights" => Watch::Highlights,
+            m => return Err(JsError::new(&format!("no watch mode {m}"))),
+        };
+        let rules = if rules.trim().is_empty() {
+            Rules::key_moments()
+        } else {
+            serde_json::from_str(rules).map_err(|e| JsError::new(&e.to_string()))?
+        };
+        self.run.start_week().map_err(|e| JsError::new(&e))?;
+        let (_, home, away, game) = self
+            .run
+            .human_game()
+            .ok_or_else(|| JsError::new("your team isn't playing this week"))?;
+        let side = if Some(home) == self.run.human { 0 } else { 1 };
+        Ok(Broadcast {
+            inner: broadcast::Broadcast::new(game, mode, rules),
+            home,
+            away,
+            side,
+            buf: Vec::new(),
+        })
+    }
+
+    /// Plays the started week's games headless. JSON: their box scores.
+    #[wasm_bindgen(js_name = finishWeek)]
+    pub fn finish_week(&mut self) -> String {
+        self.week_results(None)
+    }
+
+    /// Plays the started week, with the human team's game as watched.
+    /// JSON: the week's box scores.
+    #[wasm_bindgen(js_name = finishWatched)]
+    pub fn finish_watched(&mut self, watched: &Broadcast) -> String {
+        if !watched.inner.world.game.over {
+            return error("that game isn't over");
+        }
+        self.week_results(Some(watched.inner.box_score()))
+    }
+
+    fn week_results(&mut self, watched: Option<sim::game::BoxScore>) -> String {
+        match self.run.finish_week(watched) {
+            Ok(games) => {
+                let r: Vec<_> = games.iter().map(|&i| &self.run.results[i]).collect();
+                to_json(&r)
+            }
+            Err(e) => error(e),
+        }
+    }
+
+    /// JSON: {id: [name, number, position, team]} for every rostered
+    /// player, to label box scores.
+    pub fn names(&self) -> String {
+        let m: serde_json::Map<String, Value> = self
+            .run
+            .players
+            .iter()
+            .filter(|p| p.team.is_some())
+            .map(|p| {
+                (
+                    p.id.to_string(),
+                    json!([p.name, p.number, p.position_label(), p.team]),
+                )
+            })
+            .collect();
+        to_json(&m)
+    }
+
     /// Plays out the rest of the run (drafting for everyone if needed).
     #[wasm_bindgen(js_name = simToEnd)]
     pub fn sim_to_end(&mut self) -> String {
@@ -512,5 +655,151 @@ impl League {
     /// JSON: the season's awards, once it's over (else `null`).
     pub fn awards(&self) -> String {
         to_json(&self.run.awards)
+    }
+}
+
+/// The human team's game of the week in a watch mode (from
+/// `League::watch`). Snapshots and play info as `Sim` gives them; while a
+/// clip (a replay or a highlight) is on, they come from the clip.
+#[wasm_bindgen]
+pub struct Broadcast {
+    inner: broadcast::Broadcast,
+    home: usize,
+    away: usize,
+    /// The human team's side: 0 home, 1 away.
+    side: usize,
+    buf: Vec<f32>,
+}
+
+#[wasm_bindgen]
+impl Broadcast {
+    pub fn step(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.inner.step();
+        }
+    }
+
+    pub fn snapshot(&mut self) -> Vec<f32> {
+        self.inner.write_snapshot(&mut self.buf);
+        self.buf.clone()
+    }
+
+    #[wasm_bindgen(js_name = playInfo)]
+    pub fn play_info(&self) -> String {
+        to_json(&self.inner.play_info())
+    }
+
+    #[wasm_bindgen(js_name = playLog)]
+    pub fn play_log(&self) -> String {
+        to_json(&self.inner.play_log())
+    }
+
+    #[wasm_bindgen(js_name = pendingDecision)]
+    pub fn pending_decision(&self) -> String {
+        to_json(&self.inner.decision_info())
+    }
+
+    pub fn answer(&mut self, json: &str) -> bool {
+        match serde_json::from_str::<Answer>(json) {
+            Ok(a) => {
+                self.inner.answer(a);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Coach mode for the human team (P3): off, decisions plus every
+    /// snap's call (`calls`), or decisions plus the calls in the chosen
+    /// `situations` (JSON `sim::game::Situations`, fields optional).
+    #[wasm_bindgen(js_name = setCoach)]
+    pub fn set_coach(&mut self, on: bool, calls: bool, situations: &str) {
+        let situations: Situations = serde_json::from_str(situations).unwrap_or_default();
+        let coach = on.then_some(Coach {
+            team: self.side,
+            calls,
+            situations,
+        });
+        self.inner.set_coach(coach);
+    }
+
+    /// Skips to the start of the next period.
+    #[wasm_bindgen(js_name = simPeriod)]
+    pub fn sim_period(&mut self) {
+        self.inner.sim_period();
+    }
+
+    #[wasm_bindgen(js_name = simToEnd)]
+    pub fn sim_to_end(&mut self) {
+        self.inner.sim_to_end();
+    }
+
+    /// Shows the last play again; false if there's none yet.
+    pub fn replay(&mut self) -> bool {
+        self.inner.replay()
+    }
+
+    /// Shows highlight `i` of `reel()`.
+    #[wasm_bindgen(js_name = playClip)]
+    pub fn play_clip(&mut self, i: usize) -> bool {
+        self.inner.play_clip(i)
+    }
+
+    #[wasm_bindgen(js_name = stopClip)]
+    pub fn stop_clip(&mut self) {
+        self.inner.stop_clip();
+    }
+
+    /// The clip on screen ("Replay", "Touchdown"), or "" for the live game.
+    #[wasm_bindgen(js_name = clipLabel)]
+    pub fn clip_label(&self) -> String {
+        self.inner.clip_label().unwrap_or_default().to_string()
+    }
+
+    /// The game is over and nothing is left to show.
+    #[wasm_bindgen(js_name = isOver)]
+    pub fn is_over(&self) -> bool {
+        self.inner.is_over()
+    }
+
+    /// The final whistle has gone (clips may still be showing).
+    #[wasm_bindgen(js_name = isFinal)]
+    pub fn is_final(&self) -> bool {
+        self.inner.world.game.over
+    }
+
+    /// League team ids: [home, away]; and the human team's side (0 home).
+    pub fn teams(&self) -> Vec<u32> {
+        vec![self.home as u32, self.away as u32, self.side as u32]
+    }
+
+    /// JSON: the highlights so far: [{record, reason, roles}], `roles`
+    /// pairing each on-field role label with its player's id (to put
+    /// names in the summary).
+    pub fn reel(&self) -> String {
+        let r: Vec<Value> = self
+            .inner
+            .reel
+            .iter()
+            .map(|c| {
+                let p = &c.replay.play;
+                let roles: Vec<Value> = (0..p.roles.len())
+                    .map(|i| json!([p.roles[i].label(), p.setup.profiles[i].id]))
+                    .collect();
+                json!({ "record": c.record, "reason": c.reason, "roles": roles })
+            })
+            .collect();
+        to_json(&r)
+    }
+
+    /// JSON: the play-by-play so far.
+    pub fn log(&self) -> String {
+        to_json(&self.inner.log())
+    }
+
+    /// JSON: the box score so far.
+    #[wasm_bindgen(js_name = boxScore)]
+    pub fn box_score(&self) -> String {
+        to_json(&self.inner.box_score())
     }
 }

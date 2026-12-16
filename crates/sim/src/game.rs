@@ -67,7 +67,7 @@ use crate::wear::{self, Injury, TeamWear, Wear};
 
 pub const QUARTER: f32 = 900.0;
 const OT_REGULAR: f32 = 600.0;
-const TWO_MINUTES: f32 = 120.0;
+pub const TWO_MINUTES: f32 = 120.0;
 /// Out of bounds stops the clock inside this many seconds of the end of
 /// the second and fourth quarters (two and five minutes).
 const OOB_STOPS_Q2: f32 = 120.0;
@@ -189,12 +189,52 @@ pub enum TryChoice {
 
 /// A coached team: its decisions wait for answers. With `calls` it also
 /// picks every snap's call from Smart's three suggestions (P3's "pause
-/// every snap"); without, the AI calls its plays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// every snap"); otherwise it picks them only in the `situations` chosen
+/// (P3's "pause in chosen situations") and the AI calls the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Coach {
     pub team: usize,
     pub calls: bool,
+    #[serde(default)]
+    pub situations: Situations,
 }
+
+impl Coach {
+    /// Decisions only (timeouts, 4th down, tries); the AI calls plays.
+    pub fn decisions(team: usize) -> Self {
+        Self {
+            team,
+            calls: false,
+            situations: Situations::default(),
+        }
+    }
+
+    /// Every snap's call too.
+    pub fn every_snap(team: usize) -> Self {
+        Self {
+            calls: true,
+            ..Self::decisions(team)
+        }
+    }
+}
+
+/// Where a coach calls the plays when not calling every snap. They hold
+/// for either side of the ball: "3rd down" is the offense's 3rd down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Situations {
+    pub third_down: bool,
+    /// Going for it on 4th down (the go/kick choice is asked anyway).
+    pub fourth_down: bool,
+    /// Snaps at or inside the opponent's 20 (`RED_ZONE`).
+    pub red_zone: bool,
+    /// The last two minutes of a half or an overtime period.
+    pub two_minute: bool,
+    pub two_point: bool,
+}
+
+/// The red zone starts here (yards from the offense's own goal line).
+pub const RED_ZONE: f32 = 80.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GameConfig {
@@ -403,6 +443,15 @@ pub struct PlayRecord {
     pub downs: Option<Downs>,
     /// A scrimmage play that gained a 1st down or scored.
     pub converted: bool,
+    /// The score and the period clock at the snap.
+    pub before: [u16; 2],
+    pub seconds: f32,
+    pub kind: PlayKind,
+    pub outcome: Outcome,
+    /// Yards gained from the line of scrimmage.
+    pub yards: f32,
+    /// An interception or a lost fumble.
+    pub turnover: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -634,7 +683,17 @@ impl Game {
     }
 
     fn coach_calls(&self, team: usize) -> bool {
-        self.config.coach.is_some_and(|c| c.team == team && c.calls)
+        self.config.coach.is_some_and(|c| {
+            let s = c.situations;
+            c.team == team
+                && (c.calls
+                    || (s.two_point && self.next == Next::Try)
+                    || (self.next == Next::Scrimmage
+                        && ((s.third_down && self.downs.down == 3)
+                            || (s.fourth_down && self.downs.down == 4)
+                            || (s.red_zone && self.downs.yard >= RED_ZONE)
+                            || (s.two_minute && self.late()))))
+        })
     }
 
     fn calls_rng(&self) -> Pcg32 {
@@ -1183,6 +1242,7 @@ impl Game {
         let situation = std::mem::take(&mut self.current);
         let clock_label = clock_label(self.clock);
         let period = self.period;
+        let (before, seconds) = (self.score, self.clock);
         let live = r.ticks as f32 * DT;
         let timed = !matches!(
             planned,
@@ -1241,6 +1301,12 @@ impl Game {
                     || (self.offense == team
                         && self.next == Next::Scrimmage
                         && self.downs.down == 1)),
+            before,
+            seconds,
+            kind: r.kind,
+            outcome: r.outcome,
+            yards: r.yards,
+            turnover: matches!(r.outcome, Outcome::Interception | Outcome::FumbleLost),
         });
         self.play_index += 1;
     }
@@ -1753,10 +1819,7 @@ mod tests {
     #[test]
     fn a_coached_team_is_asked_and_the_game_goes_on() {
         let mut g = game(3);
-        g.config.coach = Some(Coach {
-            team: 0,
-            calls: true,
-        });
+        g.config.coach = Some(Coach::every_snap(0));
         let mut asked = 0;
         while !g.over {
             match g.next_play() {
