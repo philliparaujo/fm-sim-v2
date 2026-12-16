@@ -3,6 +3,7 @@
   // (any game's box score), the stat leaders, the playoff bracket and the
   // awards.
   import BoxScore from "../components/BoxScore.svelte";
+  import Ovr from "../components/Ovr.svelte";
   import { after, ink, parse, record, type Awards, type GameResult, type Schedule, type Session, type Standing } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
@@ -57,13 +58,16 @@
         <section class="felt-panel">
           <h2 class="bc">Division {d + 1}</h2>
           <table class="stats">
-            <thead><tr><th>Team</th><th>W-L-T</th><th>Div</th><th>PF</th><th>PA</th><th>Diff</th></tr></thead>
+            <thead><tr><th>Team</th><th>W-L-T</th><th>OVR</th><th>OFF</th><th>DEF</th><th>Div</th><th>PF</th><th>PA</th><th>Diff</th></tr></thead>
             <tbody>
               {#each standings.filter((s) => s.division === d) as s (s.team)}
                 {@const team = session.teams[s.team]}
                 <tr class:me={s.team === session.human}>
                   <td><span class="chip" style:background={team.colors[0]}></span>{team.name}{st.seeds.includes(s.team) ? ` (${st.seeds.indexOf(s.team) + 1})` : ""}</td>
                   <td>{record([s.wins, s.losses, s.ties])}</td>
+                  <td><Ovr ovr={team.ovr.overall} size="0.8rem" /></td>
+                  <td>{team.ovr.offense}</td>
+                  <td>{team.ovr.defense}</td>
                   <td>{record([s.division_wins, s.division_losses, s.division_ties])}</td>
                   <td>{s.points_for}</td>
                   <td>{s.points_against}</td>
@@ -84,11 +88,12 @@
           <h3 class="bc">Week {w + 1}</h3>
           {#each games as g (g.home)}
             {@const s = g.result === null ? null : scores[g.result]}
+            {@const [hc, ac] = session.colors(g.home, g.away)}
             <button class="game" disabled={g.result === null} onclick={() => (open = g.result)}>
-              <span class="t" style:background={session.teams[g.away].colors[0]} style:color={ink(session.teams[g.away].colors[0])}>{session.teams[g.away].abbr}</span>
+              <span class="t" style:background={ac} style:color={ink(ac)}>{session.teams[g.away].abbr}</span>
               {s ? s[4][1] : ""}
               <span class="muted">at</span>
-              <span class="t" style:background={session.teams[g.home].colors[0]} style:color={ink(session.teams[g.home].colors[0])}>{session.teams[g.home].abbr}</span>
+              <span class="t" style:background={hc} style:color={ink(hc)}>{session.teams[g.home].abbr}</span>
               {s ? s[4][0] : ""}
             </button>
           {/each}
@@ -101,8 +106,11 @@
         <section class="felt-panel">
           <h3 class="bc">{label}</h3>
           {#each list as [id, v], k (id)}
+            {@const o = session.ovr(id)}
             <div class="leader" class:me={session.names[String(id)]?.[3] === session.human}>
-              <span class="muted">{k + 1}.</span> {session.tag(id)} <b>{fmt(label, v)}</b>
+              <span class="muted">{k + 1}.</span> {session.tag(id)}
+              {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.7rem" />{/if}
+              <b>{fmt(label, v)}</b>
             </div>
           {:else}
             <div class="muted">No one yet.</div>
@@ -117,12 +125,13 @@
         <ol>{#each st.seeds as s (s)}<li>{session.teams[s].name} ({record(session.teams[s].record)})</li>{/each}</ol>
         <h2 class="bc">Games</h2>
         {#each playoffGames as [s, i] (i)}
+          {@const [hc, ac] = session.colors(s[2], s[3])}
           <button class="game" onclick={() => (open = i)}>
             <span class="muted">{s[1] === 0 ? "Semifinal" : "Final"}</span>
-            <span class="t" style:background={session.teams[s[3]].colors[0]} style:color={ink(session.teams[s[3]].colors[0])}>{session.teams[s[3]].abbr}</span>
+            <span class="t" style:background={ac} style:color={ink(ac)}>{session.teams[s[3]].abbr}</span>
             {s[4][1]}
             <span class="muted">at</span>
-            <span class="t" style:background={session.teams[s[2]].colors[0]} style:color={ink(session.teams[s[2]].colors[0])}>{session.teams[s[2]].abbr}</span>
+            <span class="t" style:background={hc} style:color={ink(hc)}>{session.teams[s[2]].abbr}</span>
             {s[4][0]}
           </button>
         {:else}

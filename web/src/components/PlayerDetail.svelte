@@ -2,6 +2,7 @@
   // A player's full card: every rating by group, with grade, value, the
   // percentile among his position, and what it does; his season line.
   import { gradeColor, heightLabel, ink, parse, ratings, type League, type PlayerView } from "../lib/league";
+  import Ovr from "./Ovr.svelte";
 
   type Props = { league: League; id: number; colors?: [string, string]; teamName?: string; onclose: () => void };
   let { league, id, colors = ["#3b4a40", "#d8d2bd"], teamName = "", onclose }: Props = $props();
@@ -58,7 +59,7 @@
     onkeydown={(e) => e.key === "Escape" && onclose()}
   >
     <header style:background={colors[0]} style:color={ink(colors[0])}>
-      <span class="number bc">{p.number || ""}</span>
+      {#if p.number}<span class="number">#{p.number}</span>{/if}
       <div>
         <div class="name bc">{p.name}</div>
         <div class="meta">
@@ -68,8 +69,8 @@
         </div>
       </div>
       <div class="ovr bc">
-        <b>{p.ovr}</b>
-        <small>OVR{p.percentiles ? ` · ${Math.round(p.percentiles.ovr)}th pct` : ""}</small>
+        <Ovr ovr={p.ovr} pct={p.pct} size="2rem" />
+        <small>OVR · better than {p.pct}% of {p.group}s</small>
       </div>
       <button class="close" onclick={onclose} aria-label="Close">✕</button>
     </header>
@@ -139,8 +140,8 @@
     padding: 0.7rem 1rem;
   }
   .number {
-    font-size: 2.6rem;
-    font-weight: 800;
+    font-size: 1.1rem;
+    opacity: 0.85;
   }
   .name {
     font-size: 1.5rem;
@@ -156,11 +157,8 @@
     flex-direction: column;
     align-items: center;
   }
-  .ovr b {
-    font-size: 2rem;
-    line-height: 1;
-  }
   .ovr small {
+    margin-top: 0.15rem;
     font-size: 0.65rem;
   }
   .close {

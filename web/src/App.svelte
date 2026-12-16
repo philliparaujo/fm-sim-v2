@@ -100,8 +100,8 @@
 
 <div class="app">
   {#if session && screen !== "title" && screen !== "watch"}
-    {@const team = session.team}
     {#key rev}
+      {@const team = session.team}
       <nav style:--c1={team.colors[0]} style:--c2={team.colors[1]}>
         <button class="brand bc" onclick={exit} title="Back to the title screen">FM SIM</button>
         <span class="team bc"><i></i>{team.abbr} <span class="muted">{record(team.record)}</span></span>
@@ -131,7 +131,7 @@
     {:else if screen === "draft"}
       <Draft {session} {rev} {changed} ondone={() => go("hub")} />
     {:else if screen === "hub"}
-      <Hub {session} {rev} {changed} onwatch={watch} onweek={weekDone} onroster={() => go("roster")} onexit={exit} />
+      <Hub {session} {rev} {changed} onwatch={watch} onweek={weekDone} onroster={() => go("roster")} ontraining={() => go("training")} onexit={exit} />
     {:else if screen === "roster"}
       <Roster {session} {rev} />
     {:else if screen === "depth"}

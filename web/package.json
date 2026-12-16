@@ -15,6 +15,7 @@
     "league-run": "node scripts/league-run.mjs"
   },
   "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.1",
     "three": "^0.187.0"
   },
   "devDependencies": {

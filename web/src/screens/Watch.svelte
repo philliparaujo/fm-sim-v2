@@ -82,6 +82,7 @@
     ink,
     matchColors,
     parse,
+    tierColor,
     type GameResult,
     type PlayerLine,
     type PlayRecord,
@@ -209,6 +210,7 @@
       scene.setPlay(labeled(info));
       feed = [];
       if (panel === "plays") log = parse<PlayRecord[]>(b.log());
+      if (panel === "box" && !clip) box = parse<Box>(b.boxScore());
     }
     const events = curr[H.events];
     if (events !== seenEvents && info) {
@@ -225,17 +227,25 @@
       if (onScreen) hear(playLog.events.slice(heard));
       heard = playLog.events.length;
       if (onScreen && playLog.result && playLog.summary) showResult(playLog);
+      // The play is in the books as soon as it ends: an open box score shows it.
+      if (panel === "box" && playLog.result && !clip) box = parse<Box>(b.boxScore());
     }
     isFinal = b.isFinal();
     if (autoFinal && b.isOver()) finishGame();
   }
 
-  /** Jersey numbers (or roles) on the tokens. */
+  /** Jersey numbers (or roles) on the tokens, colored by the player's OVR tier at his position. */
   function labeled(p: PlayInfo): PlayInfo {
-    if (!numbers) return p;
     return {
       ...p,
-      players: p.players.map((x) => ({ ...x, label: String(session.names[String(x.id)]?.[1] ?? x.label) })),
+      players: p.players.map((x) => {
+        const n = session.names[String(x.id)];
+        return {
+          ...x,
+          label: numbers && n ? String(n[1]) : x.label,
+          color: (n && tierColor(n[5])) ?? undefined,
+        };
+      }),
     };
   }
 
@@ -321,11 +331,12 @@
           sound.kick();
           break;
         case "OutOfBounds":
-          sound.whistle();
+          if (speed <= 1) sound.whistle();
           break;
       }
     }
-    if (events.some((e) => e.type === "Tackle" || e.type === "Sack" || e.type === "Incomplete" || e.type === "Downed")) {
+    // The routine end-of-play whistle only at normal speed: faster, it's every second.
+    if (speed <= 1 && events.some((e) => e.type === "Tackle" || e.type === "Sack" || e.type === "Incomplete" || e.type === "Downed")) {
       sound.whistle();
     }
   }
@@ -478,8 +489,9 @@
     if (stage) observer.observe(stage);
     window.addEventListener("keydown", key);
 
-    loadSim()
-      .then((m) => {
+    // The field's labels are drawn in the display font, so it loads first.
+    Promise.all([loadSim(), document.fonts.load('700 40px "Barlow Condensed"').catch(() => [])])
+      .then(([m]) => {
         if (disposed) return;
         start(m);
         raf = requestAnimationFrame(frame);
@@ -700,6 +712,7 @@
     <div class="group">
       <button
         class:active={numbers}
+        title="Number colors (OVR at his position): gold top 5%, purple top 10%, blue top 25%, grey bottom 25%"
         onclick={() => {
           numbers = !numbers;
           seenPlay = -1;

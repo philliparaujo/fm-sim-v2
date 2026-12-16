@@ -645,7 +645,7 @@ Phase 5 follow-up (after the first playtest).
 
 Phase 6 done (league).
 - **Ratings** (§4): 26 attributes on straight lines onto the sim's settings (`league::ratings`).
-  - OVR is a weighted closeness to ideal per position, scaled so the average starter is 60 and one σ of starters is 10.
+  - OVR is a weighted closeness to ideal per position, scaled so the average starter is 60 (65 since the Phase 7 playtest) and one σ of starters is 10.
   - Letter grades come from the same closeness.
   - Players have a quality `q` (0 is an average starter); the attributes his OVR uses follow it.
 - **League generation** (`league::team`):
@@ -750,5 +750,36 @@ Phase 7 done (UI and presentation).
   - `league-run.mjs` now watches games in each mode (one coached) and checks the uncoached ones against the headless sim.
 - **Time (P2):** key moments average about 71 plays of 158, or 7.7 minutes a game at 1×. A 16-game season is about 2 hours at 1× and 1 hour at 2×. Watching every snap is 18 minutes a game at 1×; sim with highlights shows a reel of about 16 clips, 2 minutes a game. So the 2-hour season holds for key moments at 1.5× or faster, or a mix of modes. Trimming the default key-moment list (3rd downs are the biggest share) would make it hold at 1×.
 - **Not checked:** I haven't listened to the audio or played on a real phone. The screens were checked in headless Chrome at desktop and 390 px widths, with the sound muted.
+
+Phase 7 playtest fixes.
+- **The draft matters more** (`league::team`, `ratings::OVR_CENTER`):
+  - Base rosters sit a little under an average starter (`BASE_LEVEL` −0.35σ), and the prospect curve moved up (`PROSPECT_BASE` −1.0, `PROSPECT_SCALE` 1.0; the cap is unchanged).
+  - In an all-CPU draft, every pick in the first five or six rounds becomes a starter somewhere, against about three rounds before.
+  - The average starter after the draft is still q ≈ 0, so play is unchanged (`seasons 8`: 31.4 points per team against 31.9; completions, Y/A, YPC and sacks level).
+  - Team strength now predicts more: r(strength, win%) 0.24 against 0.15, and the champion's strength rank averages 4.0 of 12 against 6.8.
+  - OVR's center moved from 60 to 65, so the first round shows in the high 80s. The draft's OVR constants moved with it (`EMPTY` 45, `DEPTH_FLOOR` 50, strength's empty slot 35).
+- **Draft:** "Next pick" makes one CPU pick at a time (`Run::draft_next`), and each pick is announced with the player's position and OVR. Your pick no longer sims ahead to your next one.
+- **OVR everywhere:**
+  - An OVR is a badge colored by the player's tier at his position among rostered players: gold top 5%, purple top 10%, blue top 25%, grey bottom 25%. Jersey numbers are small and plain ("#12"), so the two aren't confused.
+  - Badges appear on cards, the roster, the box score, leaders, standings, the schedule and draft picks.
+  - On the field, jersey numbers are drawn in the same tier colors.
+  - Team OVRs (`team::ratings`): overall, offense, defense, and each position group's starters, with their league rank on the roster screen.
+- **Roster:** a formation view (starters where they line up, backups as small chips under them, special teams) or a compact list with key ratings and season lines.
+- **Training:**
+  - Focus choices are the ratings in that position's OVR, most important first (`training::focus_options`).
+  - Your team starts with the CPU's focus for its roster after the draft, and the plan carries over week to week (the screens say so).
+  - The week page runs practice first and shows what it did (`PracticeReport`: rating gains, OVR changes, moves, practice injuries) before the game.
+- **Week page:**
+  - Both teams' OVRs and your team's leaders.
+  - The schedule ahead.
+  - Players of the week: league-wide offense, defense and rookie, and each team's player of the game (`Run::players_of_week`).
+  - "Sim to the playoffs" (`Run::sim_to_playoffs`).
+- **In game:**
+  - The box score refreshes while it's open.
+  - Box scores use the colors teams wear on the field.
+  - Receiving reads Tgt, Rec, Yds.
+  - The routine end-of-play whistle plays only at 1× or slower.
+- **Type:** display type is Barlow Condensed (bundled, OFL) instead of falling back to Impact.
+- **Fixed:** the nav bar's record didn't update after a sim. Jersey numbers were already unique within a team (checked over 39 drafts); the same number on both teams is normal.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

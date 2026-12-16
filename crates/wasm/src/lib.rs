@@ -200,6 +200,22 @@ pub fn rating_info() -> String {
     to_json(&all)
 }
 
+/// JSON: the ratings worth a focus point at each position, {QB: [attr]},
+/// most weighted first (`attr` as `setTraining` takes it).
+#[wasm_bindgen(js_name = focusInfo)]
+pub fn focus_info() -> String {
+    let m: serde_json::Map<String, Value> = Position::ALL
+        .iter()
+        .map(|&p| {
+            (
+                p.label().to_string(),
+                json!(league::training::focus_options(p)),
+            )
+        })
+        .collect();
+    to_json(&m)
+}
+
 /// JSON: the training installs: [{install, label, attrs (abbreviations)}].
 #[wasm_bindgen(js_name = installInfo)]
 pub fn install_info() -> String {
@@ -238,8 +254,23 @@ fn team_arg(team: i32) -> Option<usize> {
     usize::try_from(team).ok()
 }
 
-/// A player as the screens show him: ratings with grades.
-fn player_view(p: &Player) -> Value {
+/// Rostered players' OVRs at each position, for OVR percentiles.
+fn rostered_ovrs(run: &Run) -> Vec<Vec<f32>> {
+    let mut by: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
+    for p in run.players.iter().filter(|p| p.team.is_some()) {
+        by[p.position as usize].push(f32::from(p.ovr()));
+    }
+    by
+}
+
+/// His OVR's percentile among rostered players at his position.
+fn ovr_pct(p: &Player, by: &[Vec<f32>]) -> u8 {
+    stats::percentile(f32::from(p.ovr()), by[p.position as usize].iter().copied())
+}
+
+/// A player as the screens show him: ratings with grades, and his OVR's
+/// percentile among rostered players at his position (`pct`).
+fn player_view(p: &Player, by: &[Vec<f32>]) -> Value {
     let grades: Vec<Value> = Attr::ALL
         .iter()
         .map(|&a| {
@@ -262,6 +293,7 @@ fn player_view(p: &Player) -> Value {
         "height": p.height,
         "weight": p.weight,
         "ovr": p.ovr(),
+        "pct": ovr_pct(p, by),
         "team": p.team,
         "rookie": p.rookie,
         "drafted": p.drafted,
@@ -320,7 +352,8 @@ impl League {
         }))
     }
 
-    /// JSON: every team's identity, record and strength.
+    /// JSON: every team's identity, record, strength and OVRs (overall,
+    /// offense, defense, position groups).
     pub fn teams(&self) -> String {
         let r = &self.run;
         let table = r.standings();
@@ -338,6 +371,7 @@ impl League {
                     "strategy": t.strategy,
                     "tendencies": t.tendencies,
                     "strength": league::team::strength(r.roster(t.id).into_iter()),
+                    "ovr": league::team::ratings(r.roster(t.id).into_iter()),
                     "record": s.map(|s| [s.wins, s.losses, s.ties]),
                 })
             })
@@ -352,7 +386,13 @@ impl League {
         }
         let mut players = self.run.roster(team);
         players.sort_by_key(|p| (p.position, std::cmp::Reverse(p.ovr()), p.id));
-        to_json(&players.into_iter().map(player_view).collect::<Vec<_>>())
+        let by = rostered_ovrs(&self.run);
+        to_json(
+            &players
+                .into_iter()
+                .map(|p| player_view(p, &by))
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// JSON: one player, with his season lines and rating percentiles
@@ -362,7 +402,7 @@ impl League {
             return error("no such player");
         };
         let (attrs, ovr) = stats::rating_percentiles(p, &self.run.players);
-        let mut view = player_view(p);
+        let mut view = player_view(p, &rostered_ovrs(&self.run));
         view["percentiles"] = json!({
             "ovr": ovr,
             "ratings": attrs.iter().map(|(a, pct)| json!({ "attr": a.abbr(), "pct": pct })).collect::<Vec<_>>(),
@@ -374,14 +414,22 @@ impl League {
 
     /// JSON: the draft pool, best first, and the picks so far.
     pub fn draft(&self) -> String {
+        let by = rostered_ovrs(&self.run);
         let mut pool = self.run.pool();
         pool.sort_by_key(|p| (std::cmp::Reverse(p.ovr()), p.id));
         to_json(&json!({
-            "pool": pool.into_iter().map(player_view).collect::<Vec<_>>(),
+            "pool": pool.into_iter().map(|p| player_view(p, &by)).collect::<Vec<_>>(),
             "picks": self.run.draft.picks,
             "order": self.run.draft.order,
             "suggestion": self.run.suggest(),
         }))
+    }
+
+    /// One CPU pick (none if the human team is on the clock). JSON: the
+    /// pick, or `null`.
+    #[wasm_bindgen(js_name = draftNext)]
+    pub fn draft_next(&mut self) -> String {
+        to_json(&self.run.draft_next())
     }
 
     /// CPU picks until the human team is on the clock. JSON: the picks.
@@ -585,9 +633,11 @@ impl League {
         }
     }
 
-    /// JSON: {id: [name, number, position, team]} for every rostered
-    /// player, to label box scores.
+    /// JSON: {id: [name, number, position, team, OVR, OVR percentile]}
+    /// for every rostered player, to label box scores and the field. The
+    /// percentile is among rostered players at his position.
     pub fn names(&self) -> String {
+        let by = rostered_ovrs(&self.run);
         let m: serde_json::Map<String, Value> = self
             .run
             .players
@@ -596,11 +646,51 @@ impl League {
             .map(|p| {
                 (
                     p.id.to_string(),
-                    json!([p.name, p.number, p.position_label(), p.team]),
+                    json!([
+                        p.name,
+                        p.number,
+                        p.position_label(),
+                        p.team,
+                        p.ovr(),
+                        ovr_pct(p, &by)
+                    ]),
                 )
             })
             .collect();
         to_json(&m)
+    }
+
+    /// JSON: the season lines of a team's players (regular season).
+    #[wasm_bindgen(js_name = teamSeason)]
+    pub fn team_season(&self, team: usize) -> String {
+        let Some(t) = self.run.teams.get(team) else {
+            return error("no such team");
+        };
+        let lines: Vec<&sim::player_stats::PlayerLine> = t
+            .roster
+            .iter()
+            .filter_map(|id| self.run.season.get(id))
+            .collect();
+        to_json(&lines)
+    }
+
+    /// JSON: the last week's players of the week (league-wide and each
+    /// team's), or `null` before the first game.
+    #[wasm_bindgen(js_name = playersOfWeek)]
+    pub fn players_of_week(&self) -> String {
+        to_json(&self.run.players_of_week())
+    }
+
+    /// Plays weeks until the regular season is over.
+    #[wasm_bindgen(js_name = simToPlayoffs)]
+    pub fn sim_to_playoffs(&mut self) -> String {
+        to_json(
+            &self
+                .run
+                .sim_to_playoffs()
+                .err()
+                .map(|e| json!({ "error": e })),
+        )
     }
 
     /// Plays out the rest of the run (drafting for everyone if needed).

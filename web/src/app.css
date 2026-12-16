@@ -1,7 +1,11 @@
 /* Shared look (Q1): tabletop for menus, rosters and the draft (players as
    cards on felt); film room for play calling and the depth chart (chalk on
    slate); a TV broadcast package in game (bold condensed type, team-color
-   blocks). Screens use these classes; their own styles do layout. */
+   blocks). Screens use these classes; their own styles do layout.
+   Display type is Barlow Condensed (bundled, OFL): condensed like a
+   broadcast package without Impact's weight. OVRs and jersey numbers are
+   told apart by style: an OVR is a tier-colored badge (`.ovr-badge`,
+   colored by `tierColor`), a number is small and plain with a "#". */
 
 :root {
   color-scheme: dark;
@@ -18,7 +22,7 @@
   --wood: #5a3a22;
   --slate: #1f2a27;
   --chalk: #f1f4ee;
-  --bc: "Oswald", "Bebas Neue", "Impact", "Arial Narrow", sans-serif;
+  --bc: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
   --chalk-font: "Segoe Print", "Bradley Hand", "Chalkboard SE", "Comic Sans MS", cursive;
 }
 
@@ -91,6 +95,12 @@ a {
   grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
   gap: 0.8rem;
 }
+@media (max-width: 560px) {
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+}
 
 /* ---- Film room ---- */
 .board {
@@ -123,9 +133,24 @@ a {
 /* ---- Broadcast ---- */
 .bc {
   font-family: var(--bc);
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  font-stretch: condensed;
+}
+
+/* An OVR: a badge in its tier's color (--tier). */
+.ovr-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.9em;
+  padding: 0.05em 0.3em;
+  font-family: var(--bc);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  color: #111;
+  background: var(--tier, #d9d2bd);
+  border-radius: 4px;
 }
 
 .muted {

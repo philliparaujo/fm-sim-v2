@@ -117,7 +117,16 @@ export type PlayInfo = {
   package: string;
   coverage: string;
   /** `mass` in pounds. */
-  players: { id: number; label: string; position: string; offense: boolean; team: number; mass: number }[];
+  players: {
+    id: number;
+    label: string;
+    position: string;
+    offense: boolean;
+    team: number;
+    mass: number;
+    /** The label's color (a star's tier); white if not given. */
+    color?: string;
+  }[];
   diagram: Diagram;
 };
 

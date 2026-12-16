@@ -210,7 +210,7 @@ export class FieldScene {
 
   /** A new play: relabel tokens, move the lines, redraw the play's diagram. */
   setPlay(info: PlayInfo) {
-    info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.mass, p.team));
+    info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.mass, p.team, p.color));
     this.losLine.position.x = info.los_x;
     this.firstDownLine.position.x = info.first_down_x;
     this.firstDownLine.visible = info.first_down_x < this.meta.field.length - this.meta.field.endzone;
@@ -469,11 +469,11 @@ class Token {
     this.setPlayer("?", 220, team);
   }
 
-  /** Who he is this play: his role label, weight (pounds) and team. */
-  setPlayer(label: string, mass: number, team: number) {
+  /** Who he is this play: his label (and its color), weight (pounds) and team. */
+  setPlayer(label: string, mass: number, team: number, color = "#ffffff") {
     this.team = team;
     this.body.material = TEAM[team];
-    this.label.material = labelMaterial(label);
+    this.label.material = labelMaterial(label, color);
     // About 18 inches across for a 200 lb player, 22 for a lineman.
     const radius = Math.min(0.32, Math.max(0.24, 0.25 + (mass - 200) * 0.0006));
     this.body.scale.set(radius, PUCK_HEIGHT, radius);
@@ -690,15 +690,17 @@ function calloutWord(e: PlayEvent): string | null {
 
 const labelCache = new Map<string, THREE.SpriteMaterial>();
 
-function labelMaterial(text: string): THREE.SpriteMaterial {
-  let material = labelCache.get(text);
+/** A label sprite's material: `text` in `color` (white by default), outlined. */
+function labelMaterial(text: string, color = "#ffffff"): THREE.SpriteMaterial {
+  const key = `${text}|${color}`;
+  let material = labelCache.get(key);
   if (!material) {
     const canvas = document.createElement("canvas");
     canvas.width = 128;
     canvas.height = 64;
     const ctx = canvas.getContext("2d");
     if (ctx) {
-      const font = (px: number) => `700 ${px}px "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+      const font = (px: number) => `700 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
       ctx.font = font(40);
       const width = ctx.measureText(text).width;
       if (width > 116) ctx.font = font(Math.floor((40 * 116) / width));
@@ -707,13 +709,13 @@ function labelMaterial(text: string): THREE.SpriteMaterial {
       ctx.lineWidth = 8;
       ctx.strokeStyle = "rgba(0,0,0,0.75)";
       ctx.strokeText(text, 64, 34);
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = color;
       ctx.fillText(text, 64, 34);
     }
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     material = new THREE.SpriteMaterial({ map: texture, depthTest: false });
-    labelCache.set(text, material);
+    labelCache.set(key, material);
   }
   return material;
 }

@@ -33,8 +33,8 @@
 //! OVR ([`ovr`]): a weighted average of a set per position (`weights`), of
 //! each attribute's closeness to its ideal (1, except ELU 0.9 and HIT 0.8:
 //! a runner who always tries moves, or a hitter who always goes for the big
-//! one, is worse), put on a scale where the average starter is 60 and one σ
-//! of starters is `OVR_PER_SIGMA`.
+//! one, is worse), put on a scale where the average starter is
+//! `OVR_CENTER` and one σ of starters is `OVR_PER_SIGMA`.
 //!
 //! Grades ([`grade`]): letters from that same closeness (`GRADES`).
 //!
@@ -350,6 +350,8 @@ const FIRST_AROUND: Attr = Attr::Qkr;
 const QUALITY_CORR: f32 = 0.75;
 const QUALITY_SPREAD: f32 = 1.3;
 const OVR_PER_SIGMA: f32 = 10.0;
+/// The average starter's OVR: a 2σ star shows in the high 80s.
+pub const OVR_CENTER: f32 = 65.0;
 /// Relative attributes: the setting is the position's base × (`RELATIVE.0`
 /// − `RELATIVE.1` × rating) for times (lower is better), so 0.5 gives the
 /// base, 1 gives 0.4 of it and 0 gives 1.6 of it.
@@ -609,10 +611,11 @@ fn raw_ovr(position: Position, r: &Ratings) -> f32 {
         / total
 }
 
-/// Overall rating: 60 is an average starter, `OVR_PER_SIGMA` per σ.
+/// Overall rating: `OVR_CENTER` is an average starter, `OVR_PER_SIGMA`
+/// per σ.
 pub fn ovr(position: Position, r: &Ratings) -> u8 {
     let (mean, sd) = reference()[position as usize];
-    let v = 60.0 + OVR_PER_SIGMA * (raw_ovr(position, r) - mean) / sd;
+    let v = OVR_CENTER + OVR_PER_SIGMA * (raw_ovr(position, r) - mean) / sd;
     v.round().clamp(1.0, 99.0) as u8
 }
 
@@ -1061,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn ovr_centers_starters_at_sixty_and_rises_with_quality() {
+    fn ovr_centers_starters_and_rises_with_quality() {
         let mut rng = Pcg32::new(9, 9);
         for position in Position::ALL {
             let n = 300;
@@ -1075,11 +1078,15 @@ mod tests {
                 })
                 .sum::<f32>()
                 / n as f32;
-            assert!((avg - 60.0).abs() < 2.5, "{}: {avg}", position.label());
+            assert!(
+                (avg - OVR_CENTER).abs() < 2.5,
+                "{}: {avg}",
+                position.label()
+            );
             let star = ovr(position, &generate(position, None, 2.5, &mut rng));
             let scrub = ovr(position, &generate(position, None, -2.0, &mut rng));
             assert!(
-                star > 72 && scrub < 50,
+                star as f32 > OVR_CENTER + 12.0 && (scrub as f32) < OVR_CENTER - 10.0,
                 "{}: {star} {scrub}",
                 position.label()
             );

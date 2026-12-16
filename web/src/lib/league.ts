@@ -2,7 +2,7 @@
 // `League` hands out, and a `Session` that owns the run, caches the views
 // that only change between weeks, and saves after every change.
 
-import { Broadcast, League, installInfo, ratingInfo } from "../wasm/fm_sim";
+import { Broadcast, League, focusInfo, installInfo, ratingInfo } from "../wasm/fm_sim";
 import { saveRun, type RunSlot } from "./store";
 
 export { Broadcast, League };
@@ -34,6 +34,9 @@ export type Tendencies = {
   two_high: number;
 };
 
+/** A team's OVRs: overall, offense, defense, and each group's starters. */
+export type TeamRatings = { overall: number; offense: number; defense: number; groups: [string, number][] };
+
 export type Team = {
   id: number;
   name: string;
@@ -43,6 +46,7 @@ export type Team = {
   strategy: string;
   tendencies: Tendencies;
   strength: number;
+  ovr: TeamRatings;
   record: [number, number, number] | null;
 };
 
@@ -59,6 +63,8 @@ export type PlayerView = {
   height: number;
   weight: number;
   ovr: number;
+  /** OVR percentile among rostered players at his position. */
+  pct: number;
   team: number | null;
   rookie: boolean;
   drafted: { round: number; pick: number; team: number } | null;
@@ -139,7 +145,17 @@ export type Awards = {
   all_league: [string, number][];
 };
 
-export type PendingWeek = { games: [number, number][]; round: number | null; label: string } | null;
+export type Growth = { id: number; ovr: [number, number]; attrs: [string, number][] };
+export type PracticeReport = { growth: Growth[]; moves: [number, string][]; hurt: number[] };
+export type PendingWeek = {
+  games: [number, number][];
+  round: number | null;
+  label: string;
+  report: PracticeReport | null;
+} | null;
+
+/** The last week's best: league-wide [award, id, line], and each team's [team, id, line]. */
+export type WeekHonors = { label: string; league: [string, number, PlayerLine][]; teams: [number, number, PlayerLine][] };
 
 /** One line of the play-by-play (`sim::game::PlayRecord`). */
 export type PlayRecord = {
@@ -161,8 +177,8 @@ export type PlayRecord = {
 export type RatingInfo = { attr: string; abbr: string; name: string; group: string; style: boolean; about: string };
 export type InstallInfo = { install: Install; label: string; attrs: string[] };
 
-/** [name, number, position, team] by player id. */
-export type Names = Record<string, [string, number, string, number]>;
+/** [name, number, position, team, OVR, OVR percentile] by player id. */
+export type Names = Record<string, [string, number, string, number, number, number]>;
 
 export const POSITIONS = ["QB", "RB", "WR", "TE", "OL", "DL", "LB", "CB", "S", "K", "P"] as const;
 /** The serde names `setTraining` takes for each position. */
@@ -202,6 +218,13 @@ let ratingCache: RatingInfo[] | null = null;
 export function ratings(): RatingInfo[] {
   ratingCache ??= parse<RatingInfo[]>(ratingInfo());
   return ratingCache;
+}
+
+let focusCache: Record<string, string[]> | null = null;
+/** The ratings worth a focus point at each position (as `setTraining` names them), best first. */
+export function focusOptions(): Record<string, string[]> {
+  focusCache ??= parse<Record<string, string[]>>(focusInfo());
+  return focusCache;
 }
 
 let installCache: InstallInfo[] | null = null;
@@ -245,6 +268,17 @@ export class Session {
 
   name(id: number): string {
     return this.names[String(id)]?.[0] ?? `#${id}`;
+  }
+
+  /** His OVR and its percentile at his position, if he's on a roster. */
+  ovr(id: number): { ovr: number; pct: number } | null {
+    const n = this.names[String(id)];
+    return n ? { ovr: n[4], pct: n[5] } : null;
+  }
+
+  /** The colors home and away wear on the field. */
+  colors(home: number, away: number): [string, string] {
+    return matchColors(this.teams[home], this.teams[away]);
   }
 
   /** "J. Smith (WR, ALB)". */
@@ -307,6 +341,57 @@ export function ink(hex: string): string {
 export function gradeColor(grade: string): string {
   const g = grade[0];
   return { A: "#2fbf71", B: "#8bc34a", C: "#e8c547", D: "#f08a3c", F: "#e04a3c" }[g] ?? "#9aa79d";
+}
+
+/**
+ * A tier color for an OVR percentile (at his position): gold for the top
+ * 5%, purple to 90%, blue to 75%, grey for the bottom quarter, and none
+ * between.
+ */
+export function tierColor(pct: number): string | null {
+  if (pct >= 95) return "#ffcf3f";
+  if (pct >= 90) return "#c79bff";
+  if (pct >= 75) return "#72c8ff";
+  if (pct <= 25) return "#9aa49d";
+  return null;
+}
+
+export const TIERS: [string, number][] = [
+  ["Top 5%", 95],
+  ["Top 10%", 90],
+  ["Top 25%", 75],
+  ["Bottom 25%", 0],
+];
+
+/** A short stat line for a game or a season ("21/30, 254 yds, 2 TD"). */
+export function statLine(l: PlayerLine): string {
+  const v = (k: string) => l[k] ?? 0;
+  const r = (x: number) => Math.round(x);
+  const parts: string[] = [];
+  if (v("pass_attempts")) {
+    parts.push(`${v("completions")}/${v("pass_attempts")}, ${r(v("pass_yards"))} yds`);
+    if (v("pass_tds")) parts.push(`${v("pass_tds")} TD`);
+    if (v("interceptions_thrown")) parts.push(`${v("interceptions_thrown")} INT`);
+  }
+  if (v("rushes") && (v("rushes") >= 5 || !v("pass_attempts"))) {
+    parts.push(`${v("rushes")} car, ${r(v("rush_yards"))} yds`);
+    if (v("rush_tds")) parts.push(`${v("rush_tds")} rush TD`);
+  }
+  if (v("receptions")) {
+    parts.push(`${v("receptions")} rec, ${r(v("receiving_yards"))} yds`);
+    if (v("receiving_tds")) parts.push(`${v("receiving_tds")} rec TD`);
+  }
+  // Defense for defenders (an offensive player's tackle after a turnover isn't his line).
+  if (!parts.length && (v("tackles") || v("sacks") || v("interceptions"))) {
+    const d = [`${v("tackles")} tkl`];
+    if (v("sacks")) d.push(`${v("sacks")} sk`);
+    if (v("interceptions")) d.push(`${v("interceptions")} INT`);
+    if (v("forced_fumbles")) d.push(`${v("forced_fumbles")} FF`);
+    if (v("passes_defended")) d.push(`${v("passes_defended")} PD`);
+    parts.push(d.join(", "));
+  }
+  if (v("fg_attempts")) parts.push(`FG ${v("fg_made")}/${v("fg_attempts")}`);
+  return parts.join(" · ");
 }
 
 /** Colors for two teams that differ enough on the field. */

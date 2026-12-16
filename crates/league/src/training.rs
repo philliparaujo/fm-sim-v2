@@ -18,7 +18,13 @@
 //!   (`ratings::Move`) learns it.
 //! - CPU teams plan their own week ([`cpu_plan`]): points on their weakest
 //!   starting groups' key attributes, normal intensity, and the install
-//!   the scouting report favors most.
+//!   the scouting report favors most. A plan stays until it's changed, so
+//!   the human team practices every week whether or not it visits the
+//!   plan.
+//! - The human team's week is written up ([`PracticeReport`]): who grew
+//!   and by how much, moves learned, practice injuries.
+//! - Focus choices ([`focus_options`]): a position's OVR attributes, most
+//!   weighted first (training anything else doesn't show in his OVR).
 
 use serde::{Deserialize, Serialize};
 use sim::calling::Tendencies;
@@ -209,6 +215,56 @@ pub fn train(players: &mut [&mut Player], plan: &TrainingPlan) -> Vec<(u32, Move
         unlocked.extend(p.unlock().into_iter().map(|m| (p.id, m)));
     }
     unlocked
+}
+
+/// One player's week of practice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Growth {
+    pub id: u32,
+    /// OVR before and after.
+    pub ovr: (u8, u8),
+    /// Each attribute that grew, and by how much (0–1 scale).
+    pub attrs: Vec<(Attr, f32)>,
+}
+
+/// What a week of practice did for a team.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PracticeReport {
+    pub growth: Vec<Growth>,
+    pub moves: Vec<(u32, Move)>,
+    /// Hurt in practice: out of this week's game.
+    pub hurt: Vec<u32>,
+}
+
+/// The growth between `before` (id, ratings, OVR) and the players now.
+pub fn growth(before: &[(u32, Ratings, u8)], after: &[&Player]) -> Vec<Growth> {
+    let mut out = Vec::new();
+    for p in after {
+        let Some((_, r, ovr)) = before.iter().find(|(id, _, _)| *id == p.id) else {
+            continue;
+        };
+        let attrs: Vec<(Attr, f32)> = Attr::ALL
+            .iter()
+            .map(|&a| (a, p.rating(a) - r[a as usize]))
+            .filter(|&(_, g)| g > 1e-6)
+            .collect();
+        if !attrs.is_empty() {
+            out.push(Growth {
+                id: p.id,
+                ovr: (*ovr, p.ovr()),
+                attrs,
+            });
+        }
+    }
+    out
+}
+
+/// The attributes worth a focus point at `position`: those its OVR uses,
+/// most weighted first.
+pub fn focus_options(position: Position) -> Vec<Attr> {
+    let mut w = ratings::weights(position).to_vec();
+    w.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    w.into_iter().map(|(a, _)| a).collect()
 }
 
 /// Players hurt in practice this week (each misses the game).

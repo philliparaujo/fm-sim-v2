@@ -39,11 +39,12 @@
         {#each others as g (g.home)}
           {@const h = session.teams[g.home]}
           {@const a = session.teams[g.away]}
+          {@const [hc, ac] = session.colors(g.home, g.away)}
           <div class="game">
-            <span class="t" style:background={a.colors[0]} style:color={ink(a.colors[0])}>{a.abbr}</span>
+            <span class="t" style:background={ac} style:color={ink(ac)}>{a.abbr}</span>
             <b class:win={g.score[1] > g.score[0]}>{g.score[1]}</b>
             <span class="at">at</span>
-            <span class="t" style:background={h.colors[0]} style:color={ink(h.colors[0])}>{h.abbr}</span>
+            <span class="t" style:background={hc} style:color={ink(hc)}>{h.abbr}</span>
             <b class:win={g.score[0] > g.score[1]}>{g.score[0]}</b>
             {#if g.periods > 4}<span class="muted">OT</span>{/if}
           </div>

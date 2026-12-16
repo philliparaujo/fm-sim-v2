@@ -2,18 +2,21 @@
 //!
 //! Base rosters: `BASE` players a team (35), every team the same total
 //! strength but with random strong and weak position groups. Each group
-//! gets a quality offset (`GROUP_SPREAD` σ, summing to zero across the
-//! team); starters are drawn around it (`STARTER_SD`), backups
+//! gets a quality offset (`GROUP_SPREAD` σ, summing to `BASE_LEVEL` across
+//! the team: a little under an average starter, so the draft's best
+//! players start); starters are drawn around it (`STARTER_SD`), backups
 //! `BACKUP_DROP` lower. Then each team's qualities are shifted until its
 //! strength ([`strength`]) matches the league's (`LEVEL_PASSES`).
 //!
 //! Strength: a weighted mean of starters' OVR (`STARTERS`, the depth a
 //! position plays with and how much each slot matters: the QB most).
+//! [`ratings`] gives the same mean for the offense, the defense and each
+//! position group (the team OVRs the screens show).
 //!
 //! Prospects: `PROSPECTS` per position (140), quality `PROSPECT_BASE` +
-//! `PROSPECT_SCALE` × Exp(1), at most `PROSPECT_TOP`: most are backups,
-//! the tail is starters and a few stars, so the top of the draft drops off
-//! sharply.
+//! `PROSPECT_SCALE` × Exp(1), at most `PROSPECT_TOP`: the first round is
+//! stars (high 80s), the first four rounds are mostly starters for
+//! someone, and the late rounds are backups.
 
 use serde::{Deserialize, Serialize};
 use sim::calling::Tendencies;
@@ -87,13 +90,16 @@ pub fn starters(position: Position) -> &'static [f32] {
 }
 
 const GROUP_SPREAD: f32 = 0.6;
+const BASE_LEVEL: f32 = -0.35;
 const STARTER_SD: f32 = 0.5;
 const BACKUP_DROP: f32 = 1.1;
 const LEVEL_PASSES: usize = 4;
+/// An empty starting slot's OVR, for strength.
+const EMPTY_SLOT: u8 = 35;
 /// OVR per unit of quality, for leveling.
 const OVR_PER_Q: f32 = 9.0;
-const PROSPECT_BASE: f32 = -1.4;
-const PROSPECT_SCALE: f32 = 1.1;
+const PROSPECT_BASE: f32 = -1.0;
+const PROSPECT_SCALE: f32 = 1.0;
 /// No prospect is better than this (a generational talent breaks the sim's
 /// trench and coverage contests).
 const PROSPECT_TOP: f32 = 2.0;
@@ -208,16 +214,50 @@ pub fn strength<'a>(players: impl Iterator<Item = &'a Player>) -> f32 {
 }
 
 fn strength_of(by: &mut [Vec<u8>]) -> f32 {
+    weighted(by, &Position::ALL)
+}
+
+/// The weighted mean OVR of `positions`' starting slots.
+fn weighted(by: &mut [Vec<u8>], positions: &[Position]) -> f32 {
     let (mut sum, mut total) = (0.0, 0.0);
-    for position in Position::ALL {
+    for &position in positions {
         let g = &mut by[position as usize];
         g.sort_unstable_by(|a, b| b.cmp(a));
         for (k, w) in starters(position).iter().enumerate() {
-            sum += w * f32::from(g.get(k).copied().unwrap_or(30));
+            sum += w * f32::from(g.get(k).copied().unwrap_or(EMPTY_SLOT));
             total += w;
         }
     }
     sum / total
+}
+
+/// A team's OVRs: overall (its strength), offense, defense, and each
+/// position group's starters.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TeamRatings {
+    pub overall: u8,
+    pub offense: u8,
+    pub defense: u8,
+    /// (position label, OVR), in `Position::ALL` order.
+    pub groups: Vec<(&'static str, u8)>,
+}
+
+pub fn ratings<'a>(players: impl Iterator<Item = &'a Player>) -> TeamRatings {
+    use Position::*;
+    let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+    for p in players {
+        by[p.position as usize].push(p.ovr());
+    }
+    let round = |x: f32| x.round().clamp(0.0, 99.0) as u8;
+    TeamRatings {
+        overall: round(weighted(&mut by, &Position::ALL)),
+        offense: round(weighted(&mut by, &[Qb, Rb, Wr, Te, Ol])),
+        defense: round(weighted(&mut by, &[Dl, Lb, Cb, S])),
+        groups: Position::ALL
+            .iter()
+            .map(|&p| (p.label(), round(weighted(&mut by, &[p]))))
+            .collect(),
+    }
 }
 
 /// Base rosters for every team, as new players with ids from `next_id`.
@@ -227,7 +267,7 @@ pub fn base_rosters(teams: &mut [Team], next_id: &mut u32, rng: &mut Pcg32) -> V
         let mut offsets: Vec<f32> = BASE.iter().map(|_| rng.normal() * GROUP_SPREAD).collect();
         let mean = offsets.iter().sum::<f32>() / offsets.len() as f32;
         for o in &mut offsets {
-            *o -= mean;
+            *o += BASE_LEVEL - mean;
         }
         let mut team = Vec::new();
         for (g, &(position, count)) in BASE.iter().enumerate() {
@@ -339,6 +379,6 @@ mod tests {
         let top = pool[0].ovr();
         let tenth = pool[9].ovr();
         let median = pool[70].ovr();
-        assert!(top >= 70 && tenth > median + 8, "{top} {tenth} {median}");
+        assert!(top >= 82 && tenth > median + 8, "{top} {tenth} {median}");
     }
 }

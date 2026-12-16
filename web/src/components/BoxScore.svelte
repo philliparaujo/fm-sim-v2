@@ -1,7 +1,9 @@
 <script lang="ts">
   // A game's box score: the line score, the team stats side by side, and
-  // each side's passing, rushing, receiving, defense and kicking.
+  // each side's passing, rushing, receiving, defense and kicking, with
+  // each player's OVR. Teams show in the colors they wore on the field.
   import { type PlayerLine, type Session, type TeamStats } from "../lib/league";
+  import Ovr from "./Ovr.svelte";
 
   type Props = {
     session: Session;
@@ -14,6 +16,7 @@
   let { session, teams, score, stats, players }: Props = $props();
 
   const t = $derived(teams.map((id) => session.teams[id]));
+  const worn = $derived(session.colors(teams[0], teams[1]));
   const periods = $derived(Math.max(4, ...stats.map((s) => s.by_period.length)));
   const pl = (p: number) => (p <= 4 ? `${p}` : p === 5 ? "OT" : `${p - 4}OT`);
   const n = (v: number) => Math.round(v);
@@ -66,7 +69,8 @@
       keep: (l) => l.targets > 0,
       sort: (l) => l.receiving_yards,
       cols: [
-        ["Rec/Tgt", (l) => `${l.receptions}/${l.targets}`],
+        ["Tgt", (l) => `${l.targets}`],
+        ["Rec", (l) => `${l.receptions}`],
         ["Yds", (l) => `${n(l.receiving_yards)}`],
         ["TD", (l) => `${l.receiving_tds}`],
         ["Long", (l) => `${n(l.receiving_long)}`],
@@ -129,7 +133,7 @@
     <tbody>
       {#each [0, 1] as side (side)}
         <tr>
-          <td><span class="chip" style:background={t[side].colors[0]}></span>{t[side].abbr}</td>
+          <td><span class="chip" style:background={worn[side]}></span>{t[side].abbr}</td>
           {#each Array.from({ length: periods }, (_, i) => i) as p (p)}<td>{stats[side].by_period[p] ?? 0}</td>{/each}
           <td><b>{score[side]}</b></td>
         </tr>
@@ -157,14 +161,17 @@
     <table class="stats players">
       <thead>
         <tr>
-          <th><span class="chip" style:background={t[side].colors[0]}></span>{t[side].abbr} {s.title}</th>
+          <th><span class="chip" style:background={worn[side]}></span>{t[side].abbr} {s.title}</th>
+          <th>OVR</th>
           {#each s.cols as [h], k (k)}<th>{h}</th>{/each}
         </tr>
       </thead>
       <tbody>
         {#each rows as l (l.id)}
+          {@const o = session.ovr(l.id)}
           <tr>
             <td>{session.name(l.id)} <span class="muted">{session.names[String(l.id)]?.[2] ?? ""}</span></td>
+            <td>{#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}</td>
             {#each s.cols as [, f], k (k)}<td>{f(l)}</td>{/each}
           </tr>
         {:else}

@@ -1,7 +1,9 @@
 <script lang="ts">
-  // A player as a card on the table (R2: no portrait): number, name,
-  // position and OVR on his team's colors, and his key ratings as grades.
+  // A player as a card on the table (R2: no portrait): position, number,
+  // name and OVR (a tier-colored badge) on his team's colors, and his key
+  // ratings as grades.
   import { gradeColor, ink, type PlayerView } from "../lib/league";
+  import Ovr from "./Ovr.svelte";
 
   type Props = {
     player: PlayerView;
@@ -35,9 +37,9 @@
   onkeydown={(e) => (e.key === "Enter" || e.key === " ") && onclick?.()}
 >
   <div class="top">
-    <span class="number">{player.number || ""}</span>
     <span class="pos">{player.position}</span>
-    <span class="ovr"><b>{player.ovr}</b><small>OVR</small></span>
+    {#if player.number}<span class="number">#{player.number}</span>{/if}
+    <span class="ovr"><small>OVR</small><Ovr ovr={player.ovr} pct={player.pct} size="1.3rem" /></span>
   </div>
   <div class="name">{player.name}</div>
   <div class="grades">
@@ -49,7 +51,7 @@
     {/each}
   </div>
   <div class="foot">
-    {#if player.rookie}<span class="tag">Rookie</span>{/if}
+    {#if player.rookie && player.team !== null}<span class="tag">Rookie</span>{/if}
     {#each player.moves as m (m)}<span class="tag move">{m}</span>{/each}
     {#if player.out > 0}<span class="tag hurt">Out {player.out} wk</span>{/if}
     {#if note}<span class="note">{note}</span>{/if}
@@ -99,10 +101,9 @@
     font-family: var(--bc);
   }
   .number {
-    font-size: 1.5rem;
-    font-weight: 800;
-    line-height: 1;
-    min-width: 1.8rem;
+    font-family: system-ui, sans-serif;
+    font-size: 0.75rem;
+    opacity: 0.85;
   }
   .pos {
     padding: 0.05rem 0.35rem;
@@ -115,15 +116,11 @@
   .ovr {
     margin-left: auto;
     display: flex;
-    flex-direction: column;
     align-items: center;
-    line-height: 0.9;
-  }
-  .ovr b {
-    font-size: 1.35rem;
+    gap: 0.25rem;
   }
   .ovr small {
-    font-size: 0.55rem;
+    font-size: 0.6rem;
     opacity: 0.85;
   }
   .name {

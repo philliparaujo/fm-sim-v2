@@ -1,7 +1,9 @@
 <script lang="ts">
   // The draft, on the table: the prospects as cards, the order, your picks.
-  // The CPU picks until you're on the clock; you pick a card (or take the
-  // suggestion), or let the CPU finish the draft for you.
+  // The CPU picks one at a time ("Next pick", with the pick announced) or
+  // all the way to you; you pick a card (or take the suggestion), or let
+  // the CPU finish the draft for you.
+  import Ovr from "../components/Ovr.svelte";
   import PlayerCard from "../components/PlayerCard.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import { after, POSITIONS, parse, type DraftView, type Pick, type PlayerView, type Session } from "../lib/league";
@@ -43,14 +45,27 @@
     }
   }
 
-  const simToMe = () => act(() => parse<Pick[]>(session.league.draftUntilHuman()));
+  /** The pick just made, announced at the top. */
+  let announced = $state<Pick | null>(null);
+
+  const next = () =>
+    act(() => {
+      announced = parse<Pick | null>(session.league.draftNext());
+    });
+  const simToMe = () =>
+    act(() => {
+      const made = parse<Pick[]>(session.league.draftUntilHuman());
+      announced = made[made.length - 1] ?? null;
+    });
   const take = (id: number) =>
     act(() => {
-      parse<Pick>(session.league.draftPick(id));
-      parse<Pick[]>(session.league.draftUntilHuman());
+      announced = parse<Pick>(session.league.draftPick(id));
     });
   const auto = () => act(() => parse<Pick[]>(session.league.autoDraft()));
   const abbr = (t: number) => session.teams[t]?.abbr ?? "?";
+  /** A drafted player's OVR and percentile (he's on a roster now). */
+  const ovrOf = (id: number) => session.ovr(id);
+  const posOf = (id: number) => session.names[String(id)]?.[2] ?? "";
 </script>
 
 <div class="draft table">
@@ -66,8 +81,20 @@
         Round {st.round}, pick {st.pick}:
         {#if myTurn}<span class="you">You're on the clock</span>{:else}{session.teams[onClock ?? 0]?.name} on the clock{/if}
       </div>
+      {#if announced && announced.player}
+        {@const o = ovrOf(announced.player)}
+        <div class="announce">
+          <span class="muted">Pick {announced.overall}:</span>
+          <span class="slot" style:background={session.teams[announced.team]?.colors[0]}>{abbr(announced.team)}</span>
+          <span>take <b>{session.name(announced.player)}</b>, {posOf(announced.player)}</span>
+          {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.9rem" />{/if}
+        </div>
+      {/if}
       <div class="actions">
-        {#if !myTurn}<button class="primary" disabled={busy} onclick={simToMe}>Sim to my pick</button>{/if}
+        {#if !myTurn}
+          <button class="primary" disabled={busy} onclick={next}>Next pick</button>
+          <button disabled={busy} onclick={simToMe}>Sim to my pick</button>
+        {/if}
         {#if myTurn && draft.suggestion}
           <button class="primary" disabled={busy} onclick={() => take(draft.suggestion ?? 0)}>
             Take the suggestion: {draft.pool.find((p) => p.id === draft.suggestion)?.name}
@@ -118,13 +145,18 @@
         </div>
         <h3 class="bc">Your picks</h3>
         {#each myPicks as p (p.overall)}
-          <div class="pick">R{p.round}.{p.overall} {session.name(p.player)}</div>
+          {@const o = ovrOf(p.player)}
+          <div class="pick">R{p.round}.{p.overall} {posOf(p.player)} {session.name(p.player)} {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}</div>
         {:else}
           <div class="muted">None yet</div>
         {/each}
         <h3 class="bc">Latest picks</h3>
         {#each recent as p (p.overall)}
-          <div class="pick"><span class="muted">{p.overall}.</span> {abbr(p.team)}: {p.player ? session.name(p.player) : "passed"}</div>
+          {@const o = p.player ? ovrOf(p.player) : null}
+          <div class="pick">
+            <span class="muted">{p.overall}.</span> {abbr(p.team)}: {p.player ? `${posOf(p.player)} ${session.name(p.player)}` : "passed"}
+            {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}
+          </div>
         {/each}
       </aside>
     </div>
@@ -141,6 +173,14 @@
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
+  }
+  .announce {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.4rem;
+    font-size: 1.05rem;
   }
   .clock.mine {
     border-color: var(--gold);

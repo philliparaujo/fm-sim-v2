@@ -5,8 +5,8 @@
 //! CPU value of a prospect for a team ([`value`]):
 //! - **Upgrade**: OVR over the weakest starter at his position (a team
 //!   short of starters counts the empty slot as `EMPTY` OVR).
-//! - **Depth**: a little for a backup where the team has fewer than
-//!   `DEPTH_WANT` behind the starters.
+//! - **Depth**: a little for a backup (his OVR over `DEPTH_FLOOR`) where
+//!   the team has fewer than `depth_want` behind the starters.
 //! - **Urgency**: `URGENCY` / (1 + other upgrades left at the position),
 //!   so the last good player at a position goes early.
 //! - **Strategy** ([`Strategy`]) weighs those against plain OVR; Value
@@ -21,7 +21,8 @@ use crate::player::Player;
 use crate::team::{self, Strategy};
 
 pub const ROUNDS: usize = 9;
-const EMPTY: f32 = 40.0;
+const EMPTY: f32 = 45.0;
+const DEPTH_FLOOR: f32 = 50.0;
 const URGENCY: f32 = 4.0;
 const NOISE: f32 = 1.5;
 
@@ -130,7 +131,7 @@ pub fn value(
     let ovr = f32::from(prospect.ovr());
     let upgrade = (ovr - weakest).max(0.0);
     let depth = if ovrs.len() < start + depth_want(position) {
-        (ovr - 45.0).max(0.0)
+        (ovr - DEPTH_FLOOR).max(0.0)
     } else {
         0.0
     };

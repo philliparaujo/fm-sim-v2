@@ -1,9 +1,11 @@
 <script lang="ts">
   // The week's practice, in the film room: three focus points (a rating
-  // for a position group; repeats stack), the intensity, and an install
-  // against the next opponent, with the scouting report that prices it.
+  // for a position group, from the ratings its OVR uses; repeats stack),
+  // the intensity, and an install against the next opponent, with the
+  // scouting report that prices it. The plan stays until it's changed.
   import {
     after,
+    focusOptions,
     POSITIONS,
     POSITION_KEYS,
     installs,
@@ -28,8 +30,15 @@
   const byAttr = new Map(all.map((r) => [r.attr, r]));
   const positionOf = Object.fromEntries(Object.entries(POSITION_KEYS).map(([label, key]) => [key, label]));
   let error = $state("");
+  const options = focusOptions();
+  const TRAINABLE = POSITIONS.filter((p) => (options[p] ?? []).length > 0);
   let newPos = $state<string>("QB");
-  let newAttr = $state<string>(all[0].attr);
+  let newAttr = $state<string>(options.QB?.[0] ?? all[0].attr);
+  const choices = $derived(options[newPos] ?? []);
+  function pickPosition(pos: string) {
+    newPos = pos;
+    newAttr = options[pos]?.[0] ?? newAttr;
+  }
 
   async function save(next: TrainingPlan) {
     error = "";
@@ -69,11 +78,18 @@
   <div class="board">
     <h1 class="chalk">This week's practice</h1>
     {#if error}<p class="error">{error}</p>{/if}
-    {#if started}<p class="chalk note">{started.label}'s practice is done: changes here apply from next week.</p>{/if}
+    {#if started}
+      <p class="chalk note">{started.label}'s practice is done: changes here apply from next week.</p>
+    {:else}
+      <p class="chalk note">This plan runs every week until you change it: practice happens before each game, on the Week tab.</p>
+    {/if}
     <div class="grid">
       <section>
         <h2 class="chalk">Focus ({plan.focus.length}/{FOCUS_POINTS})</h2>
-        <p class="chalk note">Each point grows one rating for a position group. Stack points for more (with diminishing returns).</p>
+        <p class="chalk note">
+          Each point grows one rating for every player in a position group. The choices are the ratings that make up
+          that position's OVR, most important first. Stack points for more (with diminishing returns).
+        </p>
         <ul>
           {#each plan.focus as f, k (k)}
             <li class="chalk">
@@ -84,11 +100,11 @@
         </ul>
         {#if plan.focus.length < FOCUS_POINTS}
           <div class="add">
-            <select bind:value={newPos} aria-label="Position">
-              {#each POSITIONS as p (p)}<option value={p}>{p}</option>{/each}
+            <select value={newPos} onchange={(e) => pickPosition(e.currentTarget.value)} aria-label="Position">
+              {#each TRAINABLE as p (p)}<option value={p}>{p}</option>{/each}
             </select>
             <select bind:value={newAttr} aria-label="Rating">
-              {#each all as r (r.attr)}<option value={r.attr}>{r.group}: {r.name}</option>{/each}
+              {#each choices as a (a)}<option value={a}>{byAttr.get(a)?.name ?? a}</option>{/each}
             </select>
             <button class="primary" onclick={addFocus}>Add</button>
           </div>

@@ -15,6 +15,8 @@
 //!     kicking numbers.
 //! - Percentiles: where a player's rating sits among every generated
 //!   player at his position (the league and the draft pool).
+//! - Players of the week ([`week_score`]): `offense_score` for offensive
+//!   players, `defense_score` for defenders, kickers by points.
 
 use std::collections::BTreeMap;
 
@@ -72,6 +74,20 @@ pub fn defense_score(l: &PlayerLine) -> f32 {
         + 3.0 * l.forced_fumbles as f32
         + 2.0 * l.fumble_recoveries as f32
         + 6.0 * l.defensive_tds as f32
+}
+
+/// How good a game was, for players of the week: production at his
+/// side of the ball (kickers: their points).
+pub fn week_score(position: Position, l: &PlayerLine) -> f32 {
+    if is_offense(position) {
+        offense_score(l)
+    } else if is_defense(position) {
+        defense_score(l)
+    } else if position == Position::K {
+        3.0 * l.fg_made as f32 + l.xp_made as f32 - 2.0 * (l.fg_attempts - l.fg_made) as f32
+    } else {
+        0.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
