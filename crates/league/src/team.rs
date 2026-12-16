@@ -320,13 +320,57 @@ pub fn base_rosters(teams: &mut [Team], next_id: &mut u32, rng: &mut Pcg32) -> V
     players
 }
 
+/// A model of one league's rostered players at `position` once the draft
+/// is done, as (line style, quality): `teams` base rosters' worth, then the
+/// prospects a draft takes (the best `ROUNDS` × teams of the pool, spread
+/// evenly over positions). OVR's scale is set on it ([`ratings::ovr`]).
+pub(crate) fn rostered_qualities(
+    position: Position,
+    teams: usize,
+    rng: &mut Pcg32,
+) -> Vec<(Option<Style>, f32)> {
+    let mut out = Vec::new();
+    let count = BASE.iter().find(|(p, _)| *p == position).map_or(0, |b| b.1);
+    let starting = starters(position).len();
+    // The offsets are centered over the team's groups, which takes a little
+    // of their spread.
+    let groups = BASE.len() as f32;
+    let spread = GROUP_SPREAD * ((groups - 1.0) / groups).sqrt();
+    for _ in 0..teams {
+        let offset = BASE_LEVEL + rng.normal() * spread;
+        for k in 0..count {
+            let backup = if k >= starting { BACKUP_DROP } else { 0.0 };
+            out.push((
+                style(position, k),
+                offset - backup + rng.normal() * STARTER_SD,
+            ));
+        }
+    }
+    let pool: usize = PROSPECTS.iter().map(|p| p.1).sum();
+    let prospects = PROSPECTS
+        .iter()
+        .find(|(p, _)| *p == position)
+        .map_or(0, |p| p.1);
+    let mut drawn: Vec<f32> = (0..prospects).map(|_| prospect_quality(rng)).collect();
+    drawn.sort_by(|a, b| b.total_cmp(a));
+    let taken = (prospects * crate::draft::ROUNDS * teams).div_ceil(pool);
+    for (k, q) in drawn.into_iter().take(taken).enumerate() {
+        out.push((style(position, k), q));
+    }
+    out
+}
+
+fn prospect_quality(rng: &mut Pcg32) -> f32 {
+    let exp = -(1.0 - rng.next_f32()).max(1e-6).ln();
+    (PROSPECT_BASE + PROSPECT_SCALE * exp).min(PROSPECT_TOP)
+}
+
 /// The draft pool, as new players with ids from `next_id`.
 pub fn prospects(next_id: &mut u32, rng: &mut Pcg32) -> Vec<Player> {
     let mut out = Vec::new();
     for (position, count) in PROSPECTS {
         for k in 0..count {
-            let exp = -(1.0 - rng.next_f32()).max(1e-6).ln();
-            let q = (PROSPECT_BASE + PROSPECT_SCALE * exp).min(PROSPECT_TOP);
+            let q = prospect_quality(rng);
             let mut p = Player::generate(*next_id, position, style(position, k), q, rng);
             p.rookie = true;
             *next_id += 1;

@@ -10,7 +10,7 @@
   const p = $derived(parse<PlayerView>(league.player(id)));
   const about = new Map(ratings().map((r) => [r.abbr, r.about]));
   const pct = $derived(new Map((p.percentiles?.ratings ?? []).map((r) => [r.attr, r.pct])));
-  let keyOnly = $state(false);
+  let keyOnly = $state(true);
   const groups = $derived.by(() => {
     const m = new Map<string, PlayerView["ratings"]>();
     for (const r of p.ratings) {
@@ -78,17 +78,17 @@
       {#if p.out > 0}<p class="hurt">Injured: out {p.out} more week{p.out > 1 ? "s" : ""}.</p>{/if}
       {#if p.moves.length}<p>Moves: {p.moves.join(", ")}</p>{/if}
       {#if line.length}
-        <table class="stats">
-          <thead><tr><th>Season</th>{#each line as [, label] (label)}<th>{label}</th>{/each}</tr></thead>
+        <table class="stats line">
+          <thead><tr><th></th>{#each line as [, label] (label)}<th>{label}</th>{/each}</tr></thead>
           <tbody>
             <tr>
-              <td></td>
+              <td class="muted">Season</td>
               {#each line as [k] (k)}<td>{Math.round(p.season?.[k] ?? 0)}</td>{/each}
             </tr>
           </tbody>
         </table>
       {/if}
-      <label class="toggle"><input type="checkbox" bind:checked={keyOnly} /> Only his position's key ratings</label>
+      <label class="toggle"><input type="checkbox" bind:checked={keyOnly} /> Key ratings for his position only</label>
       <div class="groups">
         {#each groups as [group, list] (group)}
           <section>
@@ -113,6 +113,14 @@
 </div>
 
 <style>
+  table.line {
+    width: auto;
+  }
+  table.line th,
+  table.line td {
+    padding: 0.15rem 0.6rem;
+    text-align: right;
+  }
   .scrim {
     position: fixed;
     inset: 0;

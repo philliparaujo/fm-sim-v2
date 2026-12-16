@@ -26,7 +26,7 @@
 //! then the final.
 
 use serde::{Deserialize, Serialize};
-use sim::calling::CallMode;
+use sim::calling::{CallMode, Tendencies};
 use sim::game::{BoxScore, Game, GameConfig, TeamStats};
 use sim::personnel::Squad;
 use sim::player_stats::PlayerLine;
@@ -174,6 +174,9 @@ pub struct WeekHonors {
     /// Each team's player of the game: (team, player id, his line).
     pub teams: Vec<(usize, u32, PlayerLine)>,
 }
+
+/// The play-calling sliders' range (the same CPU teams are drawn in).
+pub const PLAYBOOK_RANGE: (f32, f32) = (0.05, 0.95);
 
 impl Run {
     /// A new league: teams, base rosters, the draft pool and order, and
@@ -446,6 +449,30 @@ impl Run {
             return Err(format!("at most {} focus points", training::FOCUS_POINTS));
         }
         self.teams.get_mut(team).ok_or("no such team")?.training = plan;
+        Ok(())
+    }
+
+    /// A team's play-calling sliders and 4th-down/2-point aggressiveness
+    /// (each clamped to `PLAYBOOK_RANGE`).
+    pub fn set_playbook(
+        &mut self,
+        team: usize,
+        tendencies: Tendencies,
+        aggression: f32,
+    ) -> Result<(), String> {
+        let t = self.teams.get_mut(team).ok_or("no such team")?;
+        let (lo, hi) = PLAYBOOK_RANGE;
+        let c = |x: f32| x.clamp(lo, hi);
+        t.tendencies = Tendencies {
+            pass: c(tendencies.pass),
+            deep: c(tendencies.deep),
+            outside: c(tendencies.outside),
+            heavy: c(tendencies.heavy),
+            blitz: c(tendencies.blitz),
+            man: c(tendencies.man),
+            two_high: c(tendencies.two_high),
+        };
+        t.aggression = aggression.clamp(0.0, 1.0);
         Ok(())
     }
 

@@ -109,7 +109,8 @@
   let camera = $state<CameraMode>((localStorage.getItem("fm-sim-camera") as CameraMode | null) ?? "broadcast");
   let speed = $state(1);
   let paused = $state(false);
-  let numbers = $state(true);
+  /** Jersey numbers on the tokens instead of roles (roles by default). */
+  let numbers = $state(localStorage.getItem("fm-sim-labels") === "numbers");
   let info = $state<PlayInfo | null>(null);
   let feed = $state<string[]>([]);
   let board = $state({ period: 1, clock: 900, score: [0, 0], possession: 0, stage: 0 });
@@ -243,10 +244,17 @@
         return {
           ...x,
           label: numbers && n ? String(n[1]) : x.label,
-          color: (n && tierColor(n[5])) ?? undefined,
+          color: (n && tierColor(n[4])) ?? undefined,
+          name: n ? shortName(n[0]) : undefined,
         };
       }),
     };
+  }
+
+  /** "Jalen Hayes" → "J. Hayes". */
+  function shortName(full: string): string {
+    const parts = full.split(" ");
+    return parts.length > 1 ? `${parts[0][0]}. ${parts.slice(1).join(" ")}` : full;
   }
 
   /** A summary with names for the roles ("WR2" → "J. Smith"), from
@@ -712,9 +720,10 @@
     <div class="group">
       <button
         class:active={numbers}
-        title="Number colors (OVR at his position): gold top 5%, purple top 10%, blue top 25%, grey bottom 25%"
+        title="Label colors by OVR: gold top 5%, purple top 10%, blue top 25%, red bottom 25%"
         onclick={() => {
           numbers = !numbers;
+          localStorage.setItem("fm-sim-labels", numbers ? "numbers" : "roles");
           seenPlay = -1;
           sync();
         }}>{numbers ? "Numbers" : "Roles"}</button

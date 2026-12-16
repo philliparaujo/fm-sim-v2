@@ -7,7 +7,7 @@
   import MiniCard from "../components/MiniCard.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
-  import { after, parse, POSITIONS, record, statLine, tierColor, TIERS, type DepthView, type PlayerLine, type PlayerView, type Session, type Team } from "../lib/league";
+  import { after, gradeColor, parse, POSITIONS, rankColor, record, statLine, tierLegend, topTraits, type DepthView, type PlayerLine, type PlayerView, type Session, type Team } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
@@ -133,7 +133,7 @@
       {@const r = rank(get)}
       <div class="big">
         <span class="bc">{label}</span>
-        <Ovr ovr={get(t)} pct={r.pct} size="1.6rem" />
+        <Ovr ovr={get(t)} tier={rankColor(r.pct)} size="1.6rem" />
         <small class="muted">{ord(r.rank)} of {session.teams.length}</small>
       </div>
     {/each}
@@ -142,14 +142,14 @@
         {@const r = rank(groupOvr(pos))}
         <div class="group" title="{pos} starters: {ord(r.rank)} in the league">
           <span class="bc">{pos}</span>
-          <Ovr {ovr} pct={r.pct} size="0.95rem" />
+          <Ovr {ovr} tier={rankColor(r.pct)} size="0.95rem" />
           <small class="muted">{ord(r.rank)}</small>
         </div>
       {/each}
     </div>
     <div class="legend muted">
-      OVR colors, by where a player ranks at his position (team OVRs: by league rank):
-      {#each TIERS as [label, pct] (label)}<span class="ovr-badge" style:--tier={tierColor(pct)}>{label}</span>{/each}
+      OVR colors: the same OVR is the same rank at every position (team OVRs: by league rank):
+      {#each tierLegend() as [label, color] (label)}<span class="ovr-badge" style:--tier={color}>{label}</span>{/each}
     </div>
   </div>
 
@@ -185,7 +185,7 @@
   {:else}
     <div class="felt-panel list">
       <table class="stats">
-        <thead><tr><th>Player</th><th>#</th><th>OVR</th><th class="keys">Key ratings</th><th class="season">Season</th></tr></thead>
+        <thead><tr><th>Player</th><th>#</th><th>OVR</th><th class="keys">Top traits</th><th class="season">Season</th></tr></thead>
         {#each groups as [pos, list] (pos)}
           <tbody>
             <tr class="group-row"><td colspan="5" class="bc">{pos} <span class="muted">{list.length}</span></td></tr>
@@ -201,10 +201,10 @@
                 <td class="muted">{p.number}</td>
                 <td><Ovr ovr={p.ovr} pct={p.pct} size="0.85rem" /></td>
                 <td class="keys">
-                  {#each p.key.slice(0, 4) as k (k)}
-                    {@const r = p.ratings.find((x) => x.attr === k)}
-                    {#if r}<span class="key"><small>{k}</small> {r.rating}</span>{/if}
+                  {#each topTraits(p) as r (r.attr)}
+                    <span class="key" title={r.name}><b style:color={gradeColor(r.grade)}>{r.grade}</b> <small>{r.attr}</small> {r.rating}</span>
                   {/each}
+                  {#each p.moves as m (m)}<span class="tag">{m}</span>{/each}
                 </td>
                 <td class="season muted">{line ? `${line.games ?? 0} g · ${statLine(line)}` : ""}</td>
               </tr>

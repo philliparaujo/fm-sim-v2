@@ -1,8 +1,9 @@
 <script lang="ts">
   // A small player card for the formation view: position and number on
-  // his team's color, his name, and his OVR badge. `small` is a backup's
-  // one-line chip under the starter.
-  import { ink, type PlayerView } from "../lib/league";
+  // his team's color, his name, his OVR badge and his three best traits
+  // (key ratings by grade). `small` is a backup's one-line chip under the
+  // starter.
+  import { gradeColor, ink, topTraits, type PlayerView } from "../lib/league";
   import Ovr from "./Ovr.svelte";
 
   type Props = {
@@ -38,6 +39,9 @@
     <span class="body">
       <span class="name">{short}</span>
       <Ovr ovr={player.ovr} pct={player.pct} size="1.05rem" />
+    </span>
+    <span class="traits">
+      {#each topTraits(player) as r (r.attr)}<span title={r.name}><b style:color={gradeColor(r.grade)}>{r.grade}</b>{r.attr}</span>{/each}
     </span>
     {#if player.out > 0}<span class="hurt">OUT {player.out}</span>{:else if player.rookie}<span class="rookie">R</span>{/if}
   {/if}
@@ -94,6 +98,20 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .traits {
+    display: flex;
+    gap: 0.35rem;
+    padding: 0 0.35rem 0.2rem;
+    font-size: 0.62rem;
+    font-weight: 600;
+    color: #555;
+  }
+  .traits b {
+    margin-right: 0.08rem;
+    font-family: var(--bc);
+    font-size: 0.72rem;
+    filter: brightness(0.8);
   }
   .hurt,
   .rookie {

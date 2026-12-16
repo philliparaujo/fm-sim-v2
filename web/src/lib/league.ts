@@ -2,7 +2,7 @@
 // `League` hands out, and a `Session` that owns the run, caches the views
 // that only change between weeks, and saves after every change.
 
-import { Broadcast, League, focusInfo, installInfo, ratingInfo } from "../wasm/fm_sim";
+import { Broadcast, League, focusInfo, installInfo, ratingInfo, tierInfo } from "../wasm/fm_sim";
 import { saveRun, type RunSlot } from "./store";
 
 export { Broadcast, League };
@@ -45,6 +45,8 @@ export type Team = {
   division: number;
   strategy: string;
   tendencies: Tendencies;
+  /** 4th-down and 2-point aggressiveness, 0–1. */
+  aggression: number;
   strength: number;
   ovr: TeamRatings;
   record: [number, number, number] | null;
@@ -337,31 +339,66 @@ export function ink(hex: string): string {
   return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#111" : "#fff";
 }
 
+const GRADE_ORDER = ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "F"];
+
+/** His best `n` ratings among the ones his position's OVR uses, by grade. */
+export function topTraits(p: PlayerView, n = 3): Rating[] {
+  const rank = (g: string) => GRADE_ORDER.indexOf(g);
+  return p.ratings
+    .filter((r) => p.key.includes(r.attr))
+    .sort((a, b) => rank(a.grade) - rank(b.grade) || b.rating - a.rating)
+    .slice(0, n);
+}
+
 /** Grade letter to a color, A green through F red. */
 export function gradeColor(grade: string): string {
   const g = grade[0];
   return { A: "#2fbf71", B: "#8bc34a", C: "#e8c547", D: "#f08a3c", F: "#e04a3c" }[g] ?? "#9aa79d";
 }
 
-/**
- * A tier color for an OVR percentile (at his position): gold for the top
- * 5%, purple to 90%, blue to 75%, grey for the bottom quarter, and none
- * between.
- */
-export function tierColor(pct: number): string | null {
-  if (pct >= 95) return "#ffcf3f";
-  if (pct >= 90) return "#c79bff";
-  if (pct >= 75) return "#72c8ff";
-  if (pct <= 25) return "#9aa49d";
-  return null;
+/** The tier colors, best first, then the bottom quarter's. */
+const TIER_COLORS = ["#ffcf3f", "#c79bff", "#72c8ff"];
+const BOTTOM_COLOR = "#ef7b62";
+/** The mid-pack badge (no tier). */
+export const PLAIN_TIER = "#d9d2bd";
+
+type TierInfo = { tiers: [string, number][]; bottom: [string, number] };
+let tierCache: TierInfo | null = null;
+function tierInfoCached(): TierInfo {
+  tierCache ??= parse<TierInfo>(tierInfo());
+  return tierCache;
 }
 
-export const TIERS: [string, number][] = [
-  ["Top 5%", 95],
-  ["Top 10%", 90],
-  ["Top 25%", 75],
-  ["Bottom 25%", 0],
-];
+/**
+ * An OVR's tier color: OVR means the same rank at every position (the
+ * league's `ratings::TIERS`), so a higher OVR never gets a lower tier. Gold
+ * for the top 5%, purple the top 10%, blue the top 25%, red the bottom 25%,
+ * none between.
+ */
+export function tierColor(ovr: number): string | null {
+  const { tiers, bottom } = tierInfoCached();
+  const k = tiers.findIndex(([, min]) => ovr >= min);
+  if (k >= 0) return TIER_COLORS[k] ?? null;
+  return ovr <= bottom[1] ? BOTTOM_COLOR : null;
+}
+
+/** The tiers for a legend: [label, color]. */
+export function tierLegend(): [string, string][] {
+  const { tiers, bottom } = tierInfoCached();
+  return [
+    ...tiers.map(([name, min], k): [string, string] => [`${name} (${min}+)`, TIER_COLORS[k]]),
+    [`${bottom[0]} (${bottom[1]} or less)`, BOTTOM_COLOR],
+  ];
+}
+
+/** A color for a league rank given as a percentile (team OVRs): the same colors by rank. */
+export function rankColor(pct: number): string | null {
+  if (pct >= 95) return TIER_COLORS[0];
+  if (pct >= 90) return TIER_COLORS[1];
+  if (pct >= 75) return TIER_COLORS[2];
+  if (pct <= 25) return BOTTOM_COLOR;
+  return null;
+}
 
 /** A short stat line for a game or a season ("21/30, 254 yds, 2 TD"). */
 export function statLine(l: PlayerLine): string {

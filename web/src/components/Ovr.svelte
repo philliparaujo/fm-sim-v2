@@ -1,11 +1,16 @@
 <script lang="ts">
-  // An OVR as a badge, colored by its tier (its percentile at his position:
-  // `tierColor`); a plain badge when the percentile isn't known or is
-  // mid-pack.
-  import { tierColor } from "../lib/league";
+  // An OVR as a badge, colored by its tier (`tierColor`: OVR means the same
+  // rank at every position). `tier` overrides the color (team OVRs go by
+  // league rank); `pct`, his live percentile, goes in the tooltip.
+  import { PLAIN_TIER, tierColor } from "../lib/league";
 
-  let { ovr, pct = null, size = "1em" }: { ovr: number; pct?: number | null; size?: string } = $props();
-  const tier = $derived(pct === null ? null : tierColor(pct));
+  let {
+    ovr,
+    pct = null,
+    tier = undefined,
+    size = "1em",
+  }: { ovr: number; pct?: number | null; tier?: string | null; size?: string } = $props();
+  const color = $derived(tier === undefined ? tierColor(ovr) : tier);
 </script>
 
-<span class="ovr-badge" style:--tier={tier ?? "#d9d2bd"} style:font-size={size} title={pct === null ? "OVR" : `OVR ${ovr} · better than ${pct}% at his position`}>{ovr}</span>
+<span class="ovr-badge" style:--tier={color ?? PLAIN_TIER} style:font-size={size} title={pct === null ? `OVR ${ovr}` : `OVR ${ovr} · better than ${pct}% at his position`}>{ovr}</span>

@@ -3,6 +3,8 @@
   // for a position group, from the ratings its OVR uses; repeats stack),
   // the intensity, and an install against the next opponent, with the
   // scouting report that prices it. The plan stays until it's changed.
+  // The playbook: the team's play-calling sliders (the same ones CPU teams
+  // are drawn with), used whenever the game calls plays for it.
   import {
     after,
     focusOptions,
@@ -15,6 +17,7 @@
     type Intensity,
     type Scouting,
     type Session,
+    type Tendencies,
     type TrainingPlan,
   } from "../lib/league";
 
@@ -70,6 +73,39 @@
     ["man", "Man coverage"],
     ["two_high", "Two-high safeties"],
   ];
+  /** Playbook sliders: [key, name, low end, high end, what it does]. */
+  type Slider = [keyof Tendencies | "aggression", string, string, string, string];
+  const OFFENSE_SLIDERS: Slider[] = [
+    ["pass", "Run / pass", "Run", "Pass", "The share of pass calls on ordinary downs."],
+    ["deep", "Pass depth", "Short", "Deep", "How much the pass calls lean to deep concepts."],
+    ["outside", "Run direction", "Inside", "Outside", "The share of runs aimed outside the tackles."],
+    ["heavy", "Personnel", "Spread", "Heavy", "How often two backs or two tight ends come on."],
+  ];
+  const DEFENSE_SLIDERS: Slider[] = [
+    ["blitz", "Pressure", "Rush four", "Blitz", "How often the defense brings pressure (Cover 0 and 1, the mug front)."],
+    ["man", "Coverage", "Zone", "Man", "Man coverage rather than zone."],
+    ["two_high", "Shell", "One high", "Two high", "Two deep safeties rather than one."],
+    ["aggression", "4th downs and 2-pointers", "Cautious", "Aggressive", "Going for it on 4th down and for two after touchdowns."],
+  ];
+  const mine = $derived(after(rev, () => session.teams[team]));
+  const value = (k: Slider[0]) => (k === "aggression" ? mine.aggression : mine.tendencies[k]);
+  const average = (k: Slider[0]) =>
+    session.teams.filter((t) => t.id !== team).reduce((sum, t) => sum + (k === "aggression" ? t.aggression : t.tendencies[k]), 0) /
+    Math.max(1, session.teams.length - 1);
+  async function setSlider(k: Slider[0], x: number) {
+    error = "";
+    const tendencies = { ...mine.tendencies };
+    let aggression = mine.aggression;
+    if (k === "aggression") aggression = x;
+    else tendencies[k] = x;
+    try {
+      parse<null>(session.league.setPlaybook(team, JSON.stringify({ tendencies, aggression })));
+      await changed();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   const started = $derived(after(rev, () => parse<{ label: string } | null>(session.league.pendingWeek())));
   const factor = (i: Install) => scouting?.installs.find(([x]) => x === i)?.[1];
 </script>
@@ -154,6 +190,34 @@
           <p class="chalk note">No opponent this week.</p>
         {/if}
       </section>
+
+      <section>
+        <h2 class="chalk">Playbook</h2>
+        <p class="chalk note">How your team calls plays whenever the game calls them for you (and the play it suggests in coach mode). The tick is the league average.</p>
+        {#each [["Offense", OFFENSE_SLIDERS], ["Defense and game", DEFENSE_SLIDERS]] as [title, list] (title)}
+          <h3 class="chalk">{title}</h3>
+          {#each list as Slider[] as [k, name, lo, hi, about] (k)}
+            {@const x = value(k)}
+            <label class="slider chalk" title={about}>
+              <span class="name">{name} <span class="num">{Math.round(x * 100)}%</span></span>
+              <span class="ends"><small>{lo}</small><small>{hi}</small></span>
+              <span class="track">
+                <input
+                  type="range"
+                  min={k === "aggression" ? 0 : 5}
+                  max={k === "aggression" ? 100 : 95}
+                  step="5"
+                  value={Math.round(x * 100)}
+                  onchange={(e) => setSlider(k, Number(e.currentTarget.value) / 100)}
+                  aria-label={name}
+                />
+                <i class="avg" style:left="{average(k) * 100}%"></i>
+              </span>
+              <small class="about">{about}</small>
+            </label>
+          {/each}
+        {/each}
+      </section>
     </div>
   </div>
 </div>
@@ -177,8 +241,41 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(min(21rem, 100%), 1fr));
     gap: 2rem;
+  }
+  .slider {
+    display: grid;
+    gap: 0.1rem;
+    margin: 0.35rem 0 0.6rem;
+    font-size: 0.9rem;
+  }
+  .slider .name {
+    display: flex;
+    justify-content: space-between;
+  }
+  .slider .ends {
+    display: flex;
+    justify-content: space-between;
+    opacity: 0.7;
+  }
+  .slider .track {
+    position: relative;
+  }
+  .slider input {
+    width: 100%;
+  }
+  .slider .avg {
+    position: absolute;
+    top: -0.1rem;
+    width: 2px;
+    height: 0.5rem;
+    background: var(--gold);
+    pointer-events: none;
+  }
+  .slider .about {
+    opacity: 0.6;
+    font-size: 0.75rem;
   }
   ul {
     list-style: none;
@@ -250,10 +347,5 @@
   }
   .error {
     color: #ff8a7a;
-  }
-  @media (max-width: 760px) {
-    .grid {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

@@ -53,6 +53,9 @@
   const standings = $derived(after(rev, () => parse<Standing[]>(session.league.standings())));
   const division = $derived(standings.filter((s) => s.division === me.division));
   const awards = $derived(after(rev, () => st.stage === "Done" ? parse<Awards | null>(session.league.awards()) : null));
+  const seasonLines = $derived(
+    after(rev, () => (st.stage === "Done" ? new Map(parse<PlayerLine[]>(session.league.seasonLines(false)).map((l) => [l.id, l])) : new Map<number, PlayerLine>())),
+  );
 
   $effect(() => saveWatchPrefs(prefs));
 
@@ -226,35 +229,81 @@
   {#if error}<p class="error">{error}</p>{/if}
   {#if st.stage === "Done"}
     {@const champ = st.champion !== null ? session.teams[st.champion] : null}
-    <section class="felt-panel end">
-      <h1 class="bc">Season over</h1>
-      {#if champ}
-        <div class="banner bc" style:background={champ.colors[0]} style:color={ink(champ.colors[0])}>
-          🏆 {champ.name} — champions
+    {@const place = standings.findIndex((s) => s.team === session.human) + 1}
+    {@const mine = standings.find((s) => s.team === session.human)}
+    <div class="cols">
+      <section class="felt-panel end">
+        <h1 class="bc">Season over</h1>
+        {#if champ}
+          <div class="banner bc" style:background={champ.colors[0]} style:color={ink(champ.colors[0])}>
+            🏆 {champ.name} — champions
+          </div>
+        {/if}
+        <div class="summary">
+          <div><span class="muted">Your {me.name}</span><b class="bc big">{record(me.record)}</b><span>{finish()}</span></div>
+          <div><span class="muted">League rank</span><b class="bc big">{place}</b><span class="muted">of {standings.length}{st.seeds.includes(session.human) ? ` · seed ${st.seeds.indexOf(session.human) + 1}` : ""}</span></div>
+          {#if mine}
+            <div><span class="muted">Points</span><b class="bc big">{mine.points_for}–{mine.points_against}</b><span class="muted">{mine.points_for - mine.points_against >= 0 ? "+" : ""}{mine.points_for - mine.points_against} differential</span></div>
+          {/if}
+          <div><span class="muted">Team OVR</span><Ovr ovr={me.ovr.overall} size="1.6rem" /><span class="muted">OFF {me.ovr.offense} · DEF {me.ovr.defense}</span></div>
         </div>
-      {/if}
-      <p>Your {me.name}: {record(me.record)} · <b>{finish()}</b></p>
-      {#if awards}
-        <h2 class="bc">Awards</h2>
-        <table class="stats">
-          <tbody>
+        {#if awards}
+          <h2 class="bc">Awards</h2>
+          <div class="award-grid">
             {#each AWARDS as [k, label] (k)}
               {@const id = awards[k]}
-              <tr><td>{label}</td><td>{id !== null ? session.tag(id) : "—"}</td></tr>
+              {@const n = id !== null ? session.names[String(id)] : null}
+              {@const l = id !== null ? seasonLines.get(id) : undefined}
+              <button class="award-card" class:me={n?.[3] === session.human} disabled={id === null} onclick={() => id !== null && (detail = id)}>
+                <span class="bc label">{label}</span>
+                {#if n}
+                  <span class="who">
+                    <span class="chip" style:background={session.teams[n[3]].colors[0]}></span>
+                    <b>{n[0]}</b> <span class="muted">{n[2]}, {session.teams[n[3]].abbr}</span>
+                    <Ovr ovr={n[4]} pct={n[5]} size="0.75rem" />
+                  </span>
+                  {#if l}<span class="muted line">{statLine(l)}</span>{/if}
+                {:else}
+                  <span class="muted">—</span>
+                {/if}
+              </button>
             {/each}
-          </tbody>
-        </table>
-        {@const mine = honors(awards)}
-        {#if mine.length}
+          </div>
+          {@const honored = honors(awards)}
           <h2 class="bc">Your honors</h2>
-          <ul>{#each mine as h (h)}<li>{h}</li>{/each}</ul>
+          {#if honored.length}
+            <ul class="honors">{#each honored as h (h)}<li>{h}</li>{/each}</ul>
+          {:else}
+            <p class="muted">None of your players made an award list this year.</p>
+          {/if}
+          <p class="muted">Your run is in the hall of fame on the title screen.</p>
         {/if}
-        <p class="muted">Your run is in the hall of fame.</p>
-      {/if}
-      <div class="row">
-        <button class="primary" onclick={onexit}>Back to the title screen</button>
+        <div class="row">
+          <button class="primary" onclick={onexit}>Back to the title screen</button>
+          <button onclick={onroster}>Roster</button>
+        </div>
+      </section>
+      <div class="side">
+        {@render yourLeaders()}
+        <section class="felt-panel">
+          <h2 class="bc">Final standings</h2>
+          <table class="stats">
+            <thead><tr><th>Team</th><th>W-L</th><th>OVR</th><th>PF</th><th>PA</th></tr></thead>
+            <tbody>
+              {#each standings as s, k (s.team)}
+                <tr class:me={s.team === session.human}>
+                  <td><span class="muted">{k + 1}.</span> {session.teams[s.team].name}{st.champion === s.team ? " 🏆" : ""}</td>
+                  <td>{record([s.wins, s.losses, s.ties])}</td>
+                  <td><Ovr ovr={session.teams[s.team].ovr.overall} size="0.7rem" /></td>
+                  <td>{s.points_for}</td>
+                  <td>{s.points_against}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </section>
       </div>
-    </section>
+    </div>
   {:else}
     <div class="cols">
       <section class="felt-panel match">
@@ -376,28 +425,7 @@
       </section>
 
       <div class="side">
-        <section class="felt-panel">
-          <h2 class="bc">Your leaders</h2>
-          <table class="stats leaders">
-            <tbody>
-              {#each leaders as [label, l] (label)}
-                <tr>
-                  <td class="muted">{label}</td>
-                  {#if l}
-                    {@const o = session.ovr(l.id)}
-                    <td>
-                      <button class="link" onclick={() => (detail = l.id)}>{session.name(l.id)}</button>
-                      {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}
-                      <div class="muted line">{statLine(l)}</div>
-                    </td>
-                  {:else}
-                    <td class="muted">—</td>
-                  {/if}
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </section>
+        {@render yourLeaders()}
 
         {#if ahead.length}
           <section class="felt-panel">
@@ -472,6 +500,31 @@
   {/if}
 </div>
 
+{#snippet yourLeaders()}
+  <section class="felt-panel">
+    <h2 class="bc">Your leaders</h2>
+    <table class="stats leaders">
+      <tbody>
+        {#each leaders as [label, l] (label)}
+          <tr>
+            <td class="muted">{label}</td>
+            {#if l}
+              {@const o = session.ovr(l.id)}
+              <td>
+                <button class="link" onclick={() => (detail = l.id)}>{session.name(l.id)}</button>
+                {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}
+                <div class="muted line">{statLine(l)}</div>
+              </td>
+            {:else}
+              <td class="muted">—</td>
+            {/if}
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </section>
+{/snippet}
+
 {#if detail !== null}
   {@const team = session.teams[session.names[String(detail)]?.[3] ?? session.human]}
   <PlayerDetail league={session.league} id={detail} colors={team.colors} teamName={team.name} onclose={() => (detail = null)} />
@@ -485,7 +538,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
     gap: 1rem;
-    max-width: 80rem;
+    max-width: 100rem;
     margin: 0 auto;
   }
   .side {
@@ -583,9 +636,56 @@
     padding: 0.25rem 0;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   }
-  .end {
-    max-width: 44rem;
-    margin: 0 auto;
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+    gap: 0.6rem;
+    margin: 0.4rem 0;
+  }
+  .summary > div {
+    display: grid;
+    justify-items: start;
+    gap: 0.1rem;
+    padding: 0.5rem 0.7rem;
+    background: rgba(0, 0, 0, 0.22);
+    border-radius: 6px;
+  }
+  .summary .big {
+    font-size: 1.6rem;
+    line-height: 1.1;
+  }
+  .award-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+    gap: 0.5rem;
+  }
+  .award-card {
+    display: grid;
+    gap: 0.2rem;
+    padding: 0.5rem 0.6rem;
+    text-align: left;
+    background: rgba(0, 0, 0, 0.22);
+    min-width: 0;
+  }
+  .award-card .label {
+    color: var(--gold);
+    font-size: 0.85rem;
+  }
+  .award-card .who {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+  .award-card.me b {
+    color: var(--gold);
+  }
+  .award-card .line {
+    font-size: 0.78rem;
+  }
+  .honors {
+    margin: 0.2rem 0;
+    padding-left: 1.2rem;
   }
   .banner {
     padding: 0.8rem 1rem;

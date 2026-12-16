@@ -1276,10 +1276,11 @@ fn report_bands(results: &[(Summary, f64)]) {
         t.punt_net / t.punts.max(1) as f32,
     );
     println!(
-        "returns  KR {:.1} avg ({:.0}% touchbacks)  PR {:.1} avg  return TDs {}  def TDs {}  safeties {}  onside {}/{}",
+        "returns  KR {:.1} avg ({:.0}% touchbacks)  PR {:.1} avg ({:.0}% of punts)  return TDs {}  def TDs {}  safeties {}  onside {}/{}",
         t.kick_return_yards / t.kick_returns.max(1) as f32,
         pct(t.touchbacks, t.kickoffs),
         t.punt_return_yards / t.punt_returns.max(1) as f32,
+        pct(t.punt_returns, t.punts),
         t.return_tds,
         t.defensive_tds,
         t.safeties,
@@ -1493,6 +1494,7 @@ fn plays(n: u64, seed: u64) -> ExitCode {
     let mut ticks = 0u64;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut event_counts: std::collections::BTreeMap<String, u32> = Default::default();
+    let (mut pass_plays, mut backs_blocking) = (0u32, 0u32);
 
     let start = Instant::now();
     for i in 0..n {
@@ -1513,6 +1515,8 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         by_coverage[coverage].add(&r);
         if let OffensePlay::Pass { concept } = play.setup.offense.play {
             by_concept[concept].add(&r);
+            pass_plays += 1;
+            backs_blocking += u32::from(play.back_blocking());
         }
         outcomes[r.outcome as usize] += 1;
         for e in &play.events {
@@ -1536,6 +1540,10 @@ fn plays(n: u64, seed: u64) -> ExitCode {
         130_000.0 / plays_per_sec
     );
     println!("result hash {hash:016x}\n");
+    println!(
+        "a back blocking on {:.0}% of pass plays",
+        100.0 * backs_blocking as f32 / pass_plays.max(1) as f32
+    );
     println!("pass {:>6} plays  {}", all.dropbacks, all.passing());
     println!("run  {:>6} plays  {}", all.carries, all.rushing());
     println!(

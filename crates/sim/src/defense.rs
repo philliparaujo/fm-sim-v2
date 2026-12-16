@@ -3,6 +3,15 @@
 //! the nickel and dime to the slots, the front sets to the strength, and man
 //! matchups are paired by where players stand, not by their labels.
 //!
+//! Fronts: the 4-3 family sets ends outside the line and tackles on the
+//! guards. The 3-3-5 puts its tackle on the center (a nose) and its ends on
+//! the tackles' outside shoulders (`ODD_END`), the linebackers stacked
+//! behind; the 5-2 walks the strong linebacker up outside the strong end
+//! and pinches the tackles over the guards; the mug puts both nickel
+//! linebackers in the A gaps (`MUG`), tackles out on the guards' outside
+//! shoulders. A zone call with more defenders than zones sends the extra
+//! one (the middle linebacker first).
+//!
 //! Each defender gets one [`Assignment`]: rush, a man, or a zone. A zone is a
 //! landmark plus the radius he patrols. The coverage shell decides who plays
 //! deep; underneath zones go to the remaining defenders left to right. How
@@ -17,6 +26,17 @@ use crate::personnel::{DefPackage, Role};
 use crate::playbook::{Coverage, DefenseCall};
 use crate::rng::Pcg32;
 use crate::units::{FIELD_WIDTH, TOTAL_LENGTH};
+
+/// The 3-3-5's ends: yards either side of the ball (the tackles' outside
+/// shoulders).
+const ODD_END: f32 = 3.3;
+/// The mug: linebackers' (depth, yards either side of the ball: the A
+/// gaps) and the tackles' yards either side (the guards' outside
+/// shoulders).
+const MUG: (f32, f32, f32) = (1.4, 0.7, 1.9);
+/// The 5-2: tackles' yards either side (over the guards), and how far
+/// outside the strong end the walked-up linebacker sets.
+const FIVE_TWO: (f32, f32) = (1.4, 2.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ZoneKind {
@@ -111,32 +131,51 @@ pub fn align(
         .collect();
     let mut slots = slot_targets.iter();
 
+    let package = call.package;
     let mut spots = [Vec2::ZERO; 11];
     for (k, &role) in roles.iter().enumerate() {
         let jitter = rng.range(-0.3, 0.3);
-        spots[k] = match role {
-            Role::DeL => at(1.0, read.line_ends[0] - 1.3),
-            Role::DeR => at(1.0, read.line_ends[1] + 1.3),
-            Role::DtL => at(1.0, ball_y - if s > 0.0 { 0.6 } else { 2.0 }),
-            Role::DtR => at(1.0, ball_y + if s > 0.0 { 2.0 } else { 0.6 }),
-            Role::Slb => at(4.5, ball_y + s * 4.0 + jitter),
-            Role::Mlb => {
-                let shade = if call.package == DefPackage::Nickel {
+        spots[k] = match (package, role) {
+            (DefPackage::Odd, Role::DeL) => at(1.0, ball_y - ODD_END),
+            (DefPackage::Odd, Role::DeR) => at(1.0, ball_y + ODD_END),
+            (DefPackage::Odd, Role::DtL) => at(1.0, ball_y),
+            (DefPackage::Odd, Role::Slb) => at(5.0, ball_y + s * 4.0 + jitter),
+            (DefPackage::Odd, Role::Mlb) => at(5.0, ball_y + jitter),
+            (DefPackage::Odd, Role::Wlb) => at(5.0, ball_y - s * 4.0 + jitter),
+            (DefPackage::Mug, Role::DtL) => at(1.0, ball_y - MUG.2),
+            (DefPackage::Mug, Role::DtR) => at(1.0, ball_y + MUG.2),
+            (DefPackage::Mug, Role::Mlb) => at(MUG.0, ball_y + s * MUG.1),
+            (DefPackage::Mug, Role::Wlb) => at(MUG.0, ball_y - s * MUG.1),
+            (DefPackage::FiveTwo, Role::DtL) => at(1.0, ball_y - FIVE_TWO.0),
+            (DefPackage::FiveTwo, Role::DtR) => at(1.0, ball_y + FIVE_TWO.0),
+            (DefPackage::FiveTwo, Role::Slb) => {
+                let end = read.line_ends[usize::from(s > 0.0)] + s * 1.3;
+                at(1.0, end + s * FIVE_TWO.1)
+            }
+            (DefPackage::FiveTwo, Role::Mlb) => at(4.5, ball_y + s * 1.5 + jitter),
+            (DefPackage::FiveTwo, Role::Wlb) => at(4.5, ball_y - s * 1.5 + jitter),
+            (_, Role::DeL) => at(1.0, read.line_ends[0] - 1.3),
+            (_, Role::DeR) => at(1.0, read.line_ends[1] + 1.3),
+            (_, Role::DtL) => at(1.0, ball_y - if s > 0.0 { 0.6 } else { 2.0 }),
+            (_, Role::DtR) => at(1.0, ball_y + if s > 0.0 { 2.0 } else { 0.6 }),
+            (_, Role::Slb) => at(4.5, ball_y + s * 4.0 + jitter),
+            (_, Role::Mlb) => {
+                let shade = if package == DefPackage::Nickel {
                     1.8
                 } else {
                     0.5
                 };
                 at(4.5, ball_y + s * shade + jitter)
             }
-            Role::Wlb => {
-                let shade = if call.package == DefPackage::Nickel {
+            (_, Role::Wlb) => {
+                let shade = if package == DefPackage::Nickel {
                     2.2
                 } else {
                     3.5
                 };
                 at(4.5, ball_y - s * shade + jitter)
             }
-            Role::Cb1 | Role::Cb2 => {
+            (_, Role::Cb1 | Role::Cb2) => {
                 let side = usize::from(role == Role::Cb2);
                 let rec = read.sides[side].first().map_or_else(
                     || Vec2::new(los_x, if side == 0 { 12.0 } else { FIELD_WIDTH - 12.0 }),
@@ -144,7 +183,7 @@ pub fn align(
                 );
                 corner_spot(rec, ball_y, los_x, coverage, press, side == strong)
             }
-            Role::Nb | Role::Db => match slots.next() {
+            (_, Role::Nb | Role::Db) => match slots.next() {
                 Some(&r) => {
                     let rec = off_spots[r];
                     let inside = side_sign(ball_y - rec.y);
@@ -152,7 +191,7 @@ pub fn align(
                 }
                 None => at(5.0, ball_y + s * 6.0),
             },
-            Role::Fs | Role::Ss => safety_spot(role, coverage, s, los_x, ball_y),
+            (_, Role::Fs | Role::Ss) => safety_spot(role, coverage, s, los_x, ball_y),
             _ => unreachable!("offensive role in a defensive package"),
         };
     }
@@ -399,6 +438,13 @@ fn zone_jobs(
     let mut rest: Vec<usize> = (0..11)
         .filter(|&k| !roles[k].is_d_line() && !deep.iter().any(|&(d, _)| d == k))
         .collect();
+    // More defenders than zones: the extra one comes (the middle
+    // linebacker first).
+    for blitzer in [Role::Mlb, Role::Slb, Role::Wlb] {
+        if rest.len() > under.len() {
+            rest.retain(|&k| roles[k] != blitzer);
+        }
+    }
     rest.sort_by(|&a, &b| spots[a].y.total_cmp(&spots[b].y));
     for (&k, &(kind, y)) in rest.iter().zip(under) {
         jobs[k] = zone(kind, y);

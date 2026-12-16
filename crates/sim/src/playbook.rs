@@ -913,15 +913,22 @@ impl DefenseCall {
     pub fn uniform(personnel: OffPersonnel, rng: &mut Pcg32) -> Self {
         let roll = rng.next_f32();
         let package = match personnel {
-            OffPersonnel::P10 if roll < 0.7 => DefPackage::Dime,
-            OffPersonnel::P10 => DefPackage::Nickel,
-            OffPersonnel::P11 if roll < 0.15 => DefPackage::Base,
-            OffPersonnel::P11 if roll < 0.9 => DefPackage::Nickel,
-            OffPersonnel::P11 => DefPackage::Dime,
-            OffPersonnel::P12 if roll < 0.55 => DefPackage::Base,
-            OffPersonnel::P12 => DefPackage::Nickel,
-            OffPersonnel::P21 | OffPersonnel::P22 if roll < 0.85 => DefPackage::Base,
-            OffPersonnel::P21 | OffPersonnel::P22 => DefPackage::Nickel,
+            OffPersonnel::P10 if roll < 0.6 => DefPackage::Dime,
+            OffPersonnel::P10 if roll < 0.85 => DefPackage::Nickel,
+            OffPersonnel::P10 if roll < 0.93 => DefPackage::Odd,
+            OffPersonnel::P10 => DefPackage::Mug,
+            OffPersonnel::P11 if roll < 0.13 => DefPackage::Base,
+            OffPersonnel::P11 if roll < 0.75 => DefPackage::Nickel,
+            OffPersonnel::P11 if roll < 0.85 => DefPackage::Dime,
+            OffPersonnel::P11 if roll < 0.92 => DefPackage::Odd,
+            OffPersonnel::P11 => DefPackage::Mug,
+            OffPersonnel::P12 if roll < 0.45 => DefPackage::Base,
+            OffPersonnel::P12 if roll < 0.85 => DefPackage::Nickel,
+            OffPersonnel::P12 if roll < 0.9 => DefPackage::Odd,
+            OffPersonnel::P12 => DefPackage::FiveTwo,
+            OffPersonnel::P21 | OffPersonnel::P22 if roll < 0.7 => DefPackage::Base,
+            OffPersonnel::P21 | OffPersonnel::P22 if roll < 0.8 => DefPackage::Nickel,
+            OffPersonnel::P21 | OffPersonnel::P22 => DefPackage::FiveTwo,
         };
         // Cover 0 is a pressure call, so it comes up less often.
         const WEIGHTS: [f32; 7] = [0.5, 1.5, 1.0, 0.6, 1.5, 1.0, 0.7];

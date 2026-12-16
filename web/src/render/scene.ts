@@ -81,6 +81,10 @@ export class FieldScene {
   private calloutPlayer = 0;
   private calloutAge = Infinity;
   private callouts = true;
+  /** The ball carrier's name, under him on screen. */
+  private readonly nameplate = new THREE.Sprite();
+  private names: (string | undefined)[] = [];
+  private readonly screenUp = new THREE.Vector3();
   private readonly lookAt = new THREE.Vector3();
   private man: [number, number][] = [];
   private mode: CameraMode = "all22";
@@ -129,6 +133,10 @@ export class FieldScene {
     this.callout.scale.set(6, 3, 1);
     this.callout.visible = false;
     this.scene.add(this.callout);
+    this.nameplate.scale.set(...NAMEPLATE_SIZE, 1);
+    this.nameplate.renderOrder = 11;
+    this.nameplate.visible = false;
+    this.scene.add(this.nameplate);
     this.manLines = new THREE.LineSegments(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ color: ZONE_COLOR, transparent: true, opacity: 0.7 }),
@@ -211,6 +219,7 @@ export class FieldScene {
   /** A new play: relabel tokens, move the lines, redraw the play's diagram. */
   setPlay(info: PlayInfo) {
     info.players.forEach((p, i) => this.tokens[i]?.setPlayer(p.label, p.mass, p.team, p.color));
+    this.names = info.players.map((p) => p.name);
     this.losLine.position.x = info.los_x;
     this.firstDownLine.position.x = info.first_down_x;
     this.firstDownLine.visible = info.first_down_x < this.meta.field.length - this.meta.field.endzone;
@@ -305,8 +314,10 @@ export class FieldScene {
     const lerp = (i: number) => prev[i] + (curr[i] - prev[i]) * alpha;
 
     const count = Math.min(curr[H.players], this.tokens.length);
+    let carrier = -1;
     for (let p = 0; p < count; p++) {
       const o = header + p * stride;
+      if (curr[o + P.flags] & flags.carrier) carrier = p;
       const code = curr[o + P.pose];
       const samePose = prev[o + P.pose] === code;
       this.tokens[p].place(
@@ -345,6 +356,17 @@ export class FieldScene {
     this.shadow.position.set(bx, 0.03, by);
     this.shadow.scale.setScalar(1 + bz * 0.12);
     this.shadow.material.opacity = 0.35 / (1 + bz * 0.25);
+
+    const name = carrier >= 0 ? this.names[carrier] : undefined;
+    this.nameplate.visible = name !== undefined;
+    if (name !== undefined) {
+      this.nameplate.material = nameMaterial(name);
+      // Under him on screen, whichever camera: down the screen's vertical.
+      const camera = { all22: this.all22, broadcast: this.broadcast, game: this.game }[this.mode];
+      this.screenUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+      const at = this.tokens[carrier].group.position;
+      this.nameplate.position.set(at.x, 0, at.z).addScaledVector(this.screenUp, -NAMEPLATE_DROP);
+    }
 
     this.calloutAge += frameSeconds;
     const token = this.tokens[this.calloutPlayer];
@@ -686,6 +708,41 @@ function calloutWord(e: PlayEvent): string | null {
   }
   if (result === "down" && e.tech === "big hit") return "BIG HIT";
   return null;
+}
+
+/** How far (yards, down the screen) the ball carrier's name sits under him, and its size. */
+const NAMEPLATE_DROP = 1.6;
+const NAMEPLATE_SIZE: [number, number] = [5, 1.25];
+const nameCache = new Map<string, THREE.SpriteMaterial>();
+
+/** A nameplate: `text` white on a dark pill. */
+function nameMaterial(text: string): THREE.SpriteMaterial {
+  let material = nameCache.get(text);
+  if (!material) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      const font = (px: number) => `600 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+      ctx.font = font(40);
+      const width = Math.min(ctx.measureText(text).width, 228);
+      if (ctx.measureText(text).width > 228) ctx.font = font(Math.floor((40 * 228) / ctx.measureText(text).width));
+      ctx.fillStyle = "rgba(10, 14, 11, 0.72)";
+      ctx.beginPath();
+      ctx.roundRect(128 - width / 2 - 12, 8, width + 24, 48, 10);
+      ctx.fill();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(text, 128, 34);
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    material = new THREE.SpriteMaterial({ map: texture, depthTest: false });
+    nameCache.set(text, material);
+  }
+  return material;
 }
 
 const labelCache = new Map<string, THREE.SpriteMaterial>();

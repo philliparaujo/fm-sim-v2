@@ -108,7 +108,7 @@ const LET_GO_X: f32 = GOAL_DEFENSE + 10.0;
 /// Kickoffs coming down this deep in the end zone are let go (touchback).
 const KICKOFF_LET_GO: f32 = GOAL_DEFENSE - 1.0;
 /// The average player's; each has his own (`Skills::fair_catch`).
-pub(crate) const FAIR_CATCH: f32 = 2.0;
+pub(crate) const FAIR_CATCH: f32 = 1.7;
 const MUFF_PUNT: f32 = 0.015;
 const MUFF_KICKOFF: f32 = 0.006;
 /// A returner catches a ball this close (yards) and this low.

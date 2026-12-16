@@ -216,6 +216,13 @@ pub fn focus_info() -> String {
     to_json(&m)
 }
 
+/// JSON: the OVR color tiers: {tiers: [[name, lowest OVR]], best first,
+/// bottom: [name, highest OVR]}.
+#[wasm_bindgen(js_name = tierInfo)]
+pub fn tier_info() -> String {
+    to_json(&json!({ "tiers": ratings::TIERS, "bottom": ratings::BOTTOM_TIER }))
+}
+
 /// JSON: the training installs: [{install, label, attrs (abbreviations)}].
 #[wasm_bindgen(js_name = installInfo)]
 pub fn install_info() -> String {
@@ -370,6 +377,7 @@ impl League {
                     "division": r.division_of(t.id),
                     "strategy": t.strategy,
                     "tendencies": t.tendencies,
+                    "aggression": t.aggression,
                     "strength": league::team::strength(r.roster(t.id).into_iter()),
                     "ovr": league::team::ratings(r.roster(t.id).into_iter()),
                     "record": s.map(|s| [s.wins, s.losses, s.ties]),
@@ -522,6 +530,20 @@ impl League {
 
     /// Sets the week's training from JSON like
     /// `{"focus":[{"position":"Wr","attr":"Rte"}],"intensity":"Hard","install":"PassRush"}`.
+    /// Sets a team's playbook from JSON {tendencies, aggression}.
+    #[wasm_bindgen(js_name = setPlaybook)]
+    pub fn set_playbook(&mut self, team: usize, json: &str) -> String {
+        #[derive(serde::Deserialize)]
+        struct Playbook {
+            tendencies: sim::calling::Tendencies,
+            aggression: f32,
+        }
+        let r = serde_json::from_str::<Playbook>(json)
+            .map_err(|e| e.to_string())
+            .and_then(|p| self.run.set_playbook(team, p.tendencies, p.aggression));
+        to_json(&r.err().map(|e| json!({ "error": e })))
+    }
+
     #[wasm_bindgen(js_name = setTraining)]
     pub fn set_training(&mut self, team: usize, plan: &str) -> String {
         let result = serde_json::from_str::<TrainingPlan>(plan)
@@ -672,6 +694,51 @@ impl League {
             .filter_map(|id| self.run.season.get(id))
             .collect();
         to_json(&lines)
+    }
+
+    /// JSON: every player's season line, the regular season's or (with
+    /// `postseason`) the playoffs'.
+    #[wasm_bindgen(js_name = seasonLines)]
+    pub fn season_lines(&self, postseason: bool) -> String {
+        let s = if postseason {
+            &self.run.postseason
+        } else {
+            &self.run.season
+        };
+        to_json(&s.values().collect::<Vec<_>>())
+    }
+
+    /// JSON: each team's regular-season totals: [{games, for, against}],
+    /// `for` its own team stats summed and `against` its opponents'.
+    #[wasm_bindgen(js_name = teamTotals)]
+    pub fn team_totals(&self) -> String {
+        type Sums = serde_json::Map<String, Value>;
+        fn add(into: &mut Sums, stats: &sim::game::TeamStats) {
+            let Ok(Value::Object(m)) = serde_json::to_value(stats) else {
+                return;
+            };
+            for (k, v) in m {
+                if let Some(x) = v.as_f64() {
+                    let sum = into.get(&k).and_then(Value::as_f64).unwrap_or(0.0) + x;
+                    into.insert(k, json!(sum));
+                }
+            }
+        }
+        let n = self.run.teams.len();
+        let mut out: Vec<(u32, Sums, Sums)> = vec![(0, Sums::new(), Sums::new()); n];
+        for g in self.run.results.iter().filter(|g| g.round.is_none()) {
+            for (side, team) in [(0, g.home), (1, g.away)] {
+                let t = &mut out[team];
+                t.0 += 1;
+                add(&mut t.1, &g.stats[side]);
+                add(&mut t.2, &g.stats[1 - side]);
+            }
+        }
+        let v: Vec<Value> = out
+            .into_iter()
+            .map(|(games, f, a)| json!({ "games": games, "for": f, "against": a }))
+            .collect();
+        to_json(&v)
     }
 
     /// JSON: the last week's players of the week (league-wide and each

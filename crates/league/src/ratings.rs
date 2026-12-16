@@ -33,8 +33,15 @@
 //! OVR ([`ovr`]): a weighted average of a set per position (`weights`), of
 //! each attribute's closeness to its ideal (1, except ELU 0.9 and HIT 0.8:
 //! a runner who always tries moves, or a hitter who always goes for the big
-//! one, is worse), put on a scale where the average starter is
-//! `OVR_CENTER` and one σ of starters is `OVR_PER_SIGMA`.
+//! one, is worse), put on one scale for every position by percentile: the
+//! weighted score's rank among a league's rostered players at his position
+//! after the draft (a fixed sample of `team::rostered_qualities`, a model
+//! of the base rosters and the draft), as a normal score, times
+//! `OVR_PER_SIGMA`, plus `OVR_CENTER` (the median rostered player; the
+//! average starter is about 66). So an OVR means the same rank at every
+//! position, and [`TIERS`] (the colors the screens give OVRs) are plain
+//! OVR cutoffs: the top 5%, 10% and 25% and the bottom 25% of a new
+//! league's players at a position.
 //!
 //! Grades ([`grade`]): letters from that same closeness (`GRADES`).
 //!
@@ -350,8 +357,19 @@ const FIRST_AROUND: Attr = Attr::Qkr;
 const QUALITY_CORR: f32 = 0.75;
 const QUALITY_SPREAD: f32 = 1.3;
 const OVR_PER_SIGMA: f32 = 10.0;
-/// The average starter's OVR: a 2σ star shows in the high 80s.
-pub const OVR_CENTER: f32 = 65.0;
+/// The median rostered player's OVR.
+pub const OVR_CENTER: f32 = 60.0;
+/// OVR tiers: (name, lowest OVR) for the top 5%, 10% and 25% (z 1.64,
+/// 1.28, 0.67 on the scale above, rounded up), and the bottom 25% (at most
+/// this OVR).
+pub const TIERS: [(&str, u8); 3] = [("Top 5%", 77), ("Top 10%", 73), ("Top 25%", 67)];
+pub const BOTTOM_TIER: (&str, u8) = ("Bottom 25%", 53);
+/// The OVR scale's sample: at least this many players per position, and
+/// its knots (normal scores from −`KNOTS_Z` to `KNOTS_Z`, `KNOT_STEP`
+/// apart; past the ends, it goes on at the slope of the outer σ).
+const SCALE_SAMPLE: usize = 4000;
+const KNOTS_Z: f32 = 2.5;
+const KNOT_STEP: f32 = 0.25;
 /// Relative attributes: the setting is the position's base × (`RELATIVE.0`
 /// − `RELATIVE.1` × rating) for times (lower is better), so 0.5 gives the
 /// base, 1 gives 0.4 of it and 0 gives 1.6 of it.
@@ -611,45 +629,76 @@ fn raw_ovr(position: Position, r: &Ratings) -> f32 {
         / total
 }
 
-/// Overall rating: `OVR_CENTER` is an average starter, `OVR_PER_SIGMA`
-/// per σ.
+/// Overall rating: the weighted score's percentile among a league's
+/// rostered players at his position, as `OVR_CENTER` + `OVR_PER_SIGMA` ×
+/// its normal score.
 pub fn ovr(position: Position, r: &Ratings) -> u8 {
-    let (mean, sd) = reference()[position as usize];
-    let v = OVR_CENTER + OVR_PER_SIGMA * (raw_ovr(position, r) - mean) / sd;
-    v.round().clamp(1.0, 99.0) as u8
+    let z = scale(&reference()[position as usize], raw_ovr(position, r));
+    (OVR_CENTER + OVR_PER_SIGMA * z).round().clamp(1.0, 99.0) as u8
 }
 
-/// Raw OVR mean and σ among starters (q ~ N(0, 1)) at each position, from
-/// a fixed sample.
-fn reference() -> &'static [(f32, f32); 11] {
-    static REF: OnceLock<[(f32, f32); 11]> = OnceLock::new();
+/// A raw score's normal score on a position's knots (raw score at each
+/// knot's z).
+fn scale(knots: &[f32], raw: f32) -> f32 {
+    let z = |k: usize| -KNOTS_Z + KNOT_STEP * k as f32;
+    let last = knots.len() - 1;
+    let sigma = (1.0 / KNOT_STEP) as usize;
+    if raw <= knots[0] {
+        return z(0) + (raw - knots[0]) * (z(sigma) - z(0)) / (knots[sigma] - knots[0]);
+    }
+    if raw >= knots[last] {
+        let from = last - sigma;
+        return z(last) + (raw - knots[last]) * (z(last) - z(from)) / (knots[last] - knots[from]);
+    }
+    let k = knots.partition_point(|&x| x <= raw) - 1;
+    z(k) + KNOT_STEP * (raw - knots[k]) / (knots[k + 1] - knots[k])
+}
+
+/// Each position's knots, from a fixed sample of leagues' rostered players.
+fn reference() -> &'static Vec<Vec<f32>> {
+    static REF: OnceLock<Vec<Vec<f32>>> = OnceLock::new();
     REF.get_or_init(|| {
-        let mut out = [(0.0, 1.0); 11];
-        for position in Position::ALL {
-            let mut rng = Pcg32::new(0x0_5ca1e, position as u64);
-            let n = 800;
-            let raws: Vec<f32> = (0..n)
-                .map(|k| {
-                    let style = style_for(position, k);
-                    let q = rng.normal();
-                    raw_ovr(position, &generate(position, style, q, &mut rng))
-                })
-                .collect();
-            let m = raws.iter().sum::<f32>() / n as f32;
-            let var = raws.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / n as f32;
-            out[position as usize] = (m, var.sqrt().max(1e-4));
-        }
-        out
+        let knots = (2.0 * KNOTS_Z / KNOT_STEP).round() as usize + 1;
+        Position::ALL
+            .iter()
+            .map(|&position| {
+                let mut rng = Pcg32::new(0x0_5ca1e, position as u64);
+                let mut raws = Vec::new();
+                while raws.len() < SCALE_SAMPLE {
+                    for (style, q) in crate::team::rostered_qualities(position, 12, &mut rng) {
+                        raws.push(raw_ovr(position, &generate(position, style, q, &mut rng)));
+                    }
+                }
+                raws.sort_by(f32::total_cmp);
+                let n = raws.len();
+                let mut out: Vec<f32> = (0..knots)
+                    .map(|k| {
+                        let at = normal_cdf(-KNOTS_Z + KNOT_STEP * k as f32) * n as f32 - 0.5;
+                        let i = (at.floor().max(0.0) as usize).min(n - 2);
+                        let f = (at - i as f32).clamp(0.0, 1.0);
+                        raws[i] + f * (raws[i + 1] - raws[i])
+                    })
+                    .collect();
+                for k in 1..knots {
+                    out[k] = out[k].max(out[k - 1] + 1e-5);
+                }
+                out
+            })
+            .collect()
     })
 }
 
-/// A sample's line style: alternate ends and tackles.
-fn style_for(position: Position, k: usize) -> Option<Style> {
-    (position == Position::Dl).then_some(if k.is_multiple_of(2) {
-        Style::Edge
-    } else {
-        Style::Interior
-    })
+/// The standard normal CDF (Abramowitz and Stegun 7.1.26, to 1.5e-7).
+fn normal_cdf(z: f32) -> f32 {
+    let x = f64::from(z.abs()) / std::f64::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    let erf = 1.0 - poly * (-x * x).exp();
+    let p = 0.5 * (1.0 + erf);
+    (if z < 0.0 { 1.0 - p } else { p }) as f32
 }
 
 /// Ratings for a player of quality `q` (0 an average starter).
@@ -1064,29 +1113,27 @@ mod tests {
     }
 
     #[test]
-    fn ovr_centers_starters_and_rises_with_quality() {
+    fn ovr_means_the_same_rank_at_every_position() {
         let mut rng = Pcg32::new(9, 9);
         for position in Position::ALL {
-            let n = 300;
-            let avg: f32 = (0..n)
-                .map(|k| {
-                    let q = rng.normal();
-                    ovr(
-                        position,
-                        &generate(position, style_for(position, k), q, &mut rng),
-                    ) as f32
-                })
-                .sum::<f32>()
-                / n as f32;
+            let mut v: Vec<u8> = Vec::new();
+            while v.len() < 3000 {
+                for (style, q) in crate::team::rostered_qualities(position, 12, &mut rng) {
+                    v.push(ovr(position, &generate(position, style, q, &mut rng)));
+                }
+            }
+            v.sort_unstable();
+            let at = |f: f32| v[(f * (v.len() - 1) as f32) as usize];
+            let (median, p95) = (at(0.5), at(0.95));
             assert!(
-                (avg - OVR_CENTER).abs() < 2.5,
-                "{}: {avg}",
+                (median as f32 - OVR_CENTER).abs() <= 1.0 && (75..=79).contains(&p95),
+                "{}: median {median}, 95th {p95}",
                 position.label()
             );
             let star = ovr(position, &generate(position, None, 2.5, &mut rng));
-            let scrub = ovr(position, &generate(position, None, -2.0, &mut rng));
+            let scrub = ovr(position, &generate(position, None, -2.5, &mut rng));
             assert!(
-                star as f32 > OVR_CENTER + 12.0 && (scrub as f32) < OVR_CENTER - 10.0,
+                star as f32 > OVR_CENTER + 18.0 && (scrub as f32) < OVR_CENTER - 5.0,
                 "{}: {star} {scrub}",
                 position.label()
             );

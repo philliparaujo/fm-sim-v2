@@ -1,17 +1,20 @@
 <script lang="ts">
-  // Around the league: standings by division, the schedule and scores
-  // (any game's box score), the stat leaders, the playoff bracket and the
-  // awards.
+  // Around the league: standings by division, every player's and team's
+  // stats, the schedule and scores (any game's box score), the stat
+  // leaders, the playoff bracket and the awards.
   import BoxScore from "../components/BoxScore.svelte";
   import Ovr from "../components/Ovr.svelte";
-  import { after, ink, parse, record, type Awards, type GameResult, type Schedule, type Session, type Standing } from "../lib/league";
+  import PlayerDetail from "../components/PlayerDetail.svelte";
+  import StatsTables from "../components/StatsTables.svelte";
+  import { after, ink, parse, record, statLine, type Awards, type GameResult, type PlayerLine, type Schedule, type Session, type Standing } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
-  type Tab = "standings" | "schedule" | "leaders" | "playoffs" | "awards";
+  type Tab = "standings" | "stats" | "schedule" | "leaders" | "playoffs" | "awards";
   let tab = $state<Tab>("standings");
   let mineOnly = $state(false);
   let open = $state<number | null>(null);
+  let detail = $state<number | null>(null);
 
   type Score = [number, number | null, number, number, [number, number]];
   const st = $derived(after(rev, () => session.state));
@@ -21,6 +24,10 @@
   const leaders = $derived(after(rev, () => parse<Record<string, [number, number][]>>(session.league.leaders(5))));
   const awards = $derived(after(rev, () => parse<Awards | null>(session.league.awards())));
   const openGame = $derived(open === null ? null : parse<GameResult>(session.league.game(open)));
+  const seasonLines = $derived(after(rev, () => new Map(parse<PlayerLine[]>(session.league.seasonLines(false)).map((l) => [l.id, l]))));
+  const detailTeam = $derived(detail === null ? null : session.teams[session.names[String(detail)]?.[3] ?? -1] ?? null);
+  /** Playoff games by round: the semifinals, then the final. */
+  const bracket = $derived([0, 1].map((round) => playoffGames.filter(([s]) => s[1] === round)));
 
   const weeks = $derived.by(() => {
     const by = new Map<number, { home: number; away: number; result: number | null }[]>();
@@ -47,7 +54,7 @@
 
 <div class="league table">
   <div class="tabs">
-    {#each [["standings", "Standings"], ["schedule", "Schedule"], ["leaders", "Leaders"], ["playoffs", "Playoffs"], ["awards", "Awards"]] as [k, label] (k)}
+    {#each [["standings", "Standings"], ["stats", "Stats"], ["leaders", "Leaders"], ["schedule", "Schedule"], ["playoffs", "Playoffs"], ["awards", "Awards"]] as [k, label] (k)}
       <button class:active={tab === k} onclick={() => (tab = k as Tab)}>{label}</button>
     {/each}
   </div>
@@ -80,6 +87,8 @@
       {/each}
     </div>
     <p class="muted small">Ties break on head-to-head, point differential, then a coin. Division winners and the best other team make the playoffs (seeds in brackets).</p>
+  {:else if tab === "stats"}
+    <StatsTables {session} {rev} />
   {:else if tab === "schedule"}
     <label class="small"><input type="checkbox" bind:checked={mineOnly} /> Only my games</label>
     <div class="weeks">
@@ -119,54 +128,104 @@
       {/each}
     </div>
   {:else if tab === "playoffs"}
-    <section class="felt-panel">
-      {#if st.seeds.length}
-        <h2 class="bc">Seeds</h2>
-        <ol>{#each st.seeds as s (s)}<li>{session.teams[s].name} ({record(session.teams[s].record)})</li>{/each}</ol>
-        <h2 class="bc">Games</h2>
-        {#each playoffGames as [s, i] (i)}
-          {@const [hc, ac] = session.colors(s[2], s[3])}
-          <button class="game" onclick={() => (open = i)}>
-            <span class="muted">{s[1] === 0 ? "Semifinal" : "Final"}</span>
-            <span class="t" style:background={ac} style:color={ink(ac)}>{session.teams[s[3]].abbr}</span>
-            {s[4][1]}
-            <span class="muted">at</span>
-            <span class="t" style:background={hc} style:color={ink(hc)}>{session.teams[s[2]].abbr}</span>
-            {s[4][0]}
-          </button>
-        {:else}
-          <p class="muted">The playoffs haven't started.</p>
+    {#if st.seeds.length}
+      <div class="bracket">
+        <section class="felt-panel">
+          <h2 class="bc">Seeds</h2>
+          {#each st.seeds as s, k (s)}
+            {@const t = session.teams[s]}
+            <div class="seed" class:me={s === session.human}>
+              <b class="bc">{k + 1}</b>
+              <span class="t" style:background={t.colors[0]} style:color={ink(t.colors[0])}>{t.abbr}</span>
+              {t.name}
+              <span class="muted">{record(t.record)}</span>
+              <Ovr ovr={t.ovr.overall} size="0.75rem" />
+            </div>
+          {/each}
+        </section>
+        {#each bracket as games, round (round)}
+          <section class="felt-panel">
+            <h2 class="bc">{round === 0 ? "Semifinals" : "Final"}</h2>
+            {#each games as [s, i] (i)}
+              {@const winner = s[4][0] > s[4][1] ? s[2] : s[3]}
+              <button class="matchup" onclick={() => (open = i)}>
+                {#each [[s[3], s[4][1]], [s[2], s[4][0]]] as [team, pts] (team)}
+                  {@const t = session.teams[team]}
+                  <span class="side" class:won={team === winner}>
+                    <span class="t" style:background={t.colors[0]} style:color={ink(t.colors[0])}>{t.abbr}</span>
+                    <span>{t.name} <span class="muted small">({st.seeds.indexOf(team) + 1})</span></span>
+                    <b>{pts}</b>
+                  </span>
+                {/each}
+                <span class="muted small">Box score</span>
+              </button>
+            {:else}
+              <p class="muted">{round === 0 ? "The playoffs haven't started." : "Waiting on the semifinals."}</p>
+            {/each}
+          </section>
         {/each}
-        {#if st.champion !== null}<p class="champ bc">🏆 {session.teams[st.champion].name}</p>{/if}
-      {:else}
+        <section class="felt-panel">
+          <h2 class="bc">Champion</h2>
+          {#if st.champion !== null}
+            <p class="champ bc">🏆 {session.teams[st.champion].name}</p>
+          {:else}
+            <p class="muted">To be decided.</p>
+          {/if}
+        </section>
+      </div>
+    {:else}
+      <section class="felt-panel">
         <p class="muted">Seeds are set when the regular season ends: the {schedule.divisions.length} division winners, then the best other team.</p>
-      {/if}
-    </section>
+      </section>
+    {/if}
   {:else if tab === "awards"}
-    <section class="felt-panel">
-      {#if awards}
-        <table class="stats">
-          <tbody>
-            {#each AWARDS as [k, label] (k)}
-              {@const id = awards[k]}
-              <tr><td>{label}</td><td>{id !== null ? session.tag(id) : "—"}</td></tr>
-            {/each}
-          </tbody>
-        </table>
-        <h2 class="bc">All-League</h2>
-        <table class="stats">
-          <tbody>
-            {#each awards.all_league as [slot, id] (slot + id)}
-              <tr class:me={session.names[String(id)]?.[3] === session.human}><td>{slot}</td><td>{session.tag(id)}</td></tr>
-            {/each}
-          </tbody>
-        </table>
-      {:else}
-        <p class="muted">Awards are handed out when the season ends.</p>
-      {/if}
-    </section>
+    {#if awards}
+      <div class="awards">
+        {#each AWARDS as [k, label] (k)}
+          {@const id = awards[k]}
+          <section class="felt-panel award">
+            <h3 class="bc">{label}</h3>
+            {#if id !== null}
+              {@render player(id, true)}
+            {:else}
+              <span class="muted">—</span>
+            {/if}
+          </section>
+        {/each}
+      </div>
+      <h2 class="bc all">All-League</h2>
+      <div class="all-league">
+        {#each awards.all_league as [slot, id] (slot + id)}
+          <div class="felt-panel slot">
+            <span class="pos bc">{slot}</span>
+            {@render player(id, false)}
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <section class="felt-panel"><p class="muted">Awards are handed out when the season ends.</p></section>
+    {/if}
   {/if}
 </div>
+
+{#snippet player(id: number, big: boolean)}
+  {@const n = session.names[String(id)]}
+  {@const t = n ? session.teams[n[3]] : null}
+  {@const l = seasonLines.get(id)}
+  <button class="who" class:big class:me={n?.[3] === session.human} onclick={() => (detail = id)}>
+    <span class="top">
+      {#if t}<span class="t" style:background={t.colors[0]} style:color={ink(t.colors[0])}>{t.abbr}</span>{/if}
+      <b>{n?.[0] ?? `#${id}`}</b>
+      <span class="muted">{n?.[2] ?? ""}</span>
+      {#if n}<Ovr ovr={n[4]} pct={n[5]} size="0.75rem" />{/if}
+    </span>
+    {#if l}<span class="line muted">{statLine(l) || `${l.games} games`}</span>{/if}
+  </button>
+{/snippet}
+
+{#if detail !== null}
+  <PlayerDetail league={session.league} id={detail} colors={detailTeam?.colors} teamName={detailTeam?.name ?? ""} onclose={() => (detail = null)} />
+{/if}
 
 {#if openGame}
   <div class="scrim" role="presentation" onclick={() => (open = null)}>
@@ -201,8 +260,108 @@
   .weeks,
   .leaders {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(31rem, 100%), 1fr));
     gap: 0.9rem;
+  }
+  .divs section {
+    overflow-x: auto;
+  }
+  .bracket {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+    gap: 0.9rem;
+    align-items: start;
+  }
+  .seed {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.2rem 0;
+  }
+  .seed .muted {
+    margin-left: auto;
+  }
+  .seed.me,
+  .who.me b {
+    color: var(--gold);
+  }
+  .matchup {
+    display: grid;
+    gap: 0.25rem;
+    width: 100%;
+    margin-bottom: 0.6rem;
+    padding: 0.5rem;
+    background: rgba(0, 0, 0, 0.25);
+    text-align: left;
+  }
+  .matchup .side {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    opacity: 0.7;
+  }
+  .matchup .side.won {
+    opacity: 1;
+    font-weight: 700;
+  }
+  .matchup .side b {
+    margin-left: auto;
+    font-size: 1.1rem;
+  }
+  .awards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr));
+    gap: 0.7rem;
+  }
+  .award h3 {
+    margin-bottom: 0.4rem;
+  }
+  h2.all {
+    margin-top: 1rem;
+  }
+  .all-league {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr));
+    gap: 0.4rem;
+  }
+  .slot {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.6rem;
+  }
+  .slot .pos {
+    min-width: 1.8rem;
+    color: var(--gold);
+  }
+  .who {
+    display: grid;
+    gap: 0.15rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .who .top {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .who.big .top b {
+    font-size: 1.05rem;
+  }
+  .who .line {
+    font-size: 0.78rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .who:hover b {
+    text-decoration: underline;
   }
   .weeks,
   .leaders {

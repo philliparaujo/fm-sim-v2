@@ -782,4 +782,32 @@ Phase 7 playtest fixes.
 - **Type:** display type is Barlow Condensed (bundled, OFL) instead of falling back to Impact.
 - **Fixed:** the nav bar's record didn't update after a sim. Jersey numbers were already unique within a team (checked over 39 drafts); the same number on both teams is normal.
 
+Phase 7 playtest fixes, round 2.
+- **OVR is a percentile scale** (`ratings::ovr`, `team::rostered_qualities`). This replaces the center-65 change above.
+  - The raw weighted score is mapped through each position's own distribution among rostered players: base rosters plus the share of prospects a draft keeps. The distribution is sampled once (`SCALE_SAMPLE` 4000) at knots from −2.5σ to +2.5σ.
+  - The same OVR means the same rank at every position: median 60 (`OVR_CENTER`), top 25% at 67, top 10% at 73, top 5% at 77, bottom 25% at 53 or less (`TIERS`, `BOTTOM_TIER`; the web reads them through `tierInfo`). Over 12 seeds the 25th, 50th and 95th percentiles now spread 52–55, 59–61 and 74–78 across positions, against 51–59 and 73–79 before.
+  - Bottom-25% badges are red-salmon instead of grey, so they stand apart from the middle half.
+  - Old saves show the new OVRs; nothing stored changes.
+- **New defensive fronts** (`personnel::DefPackage`, `defense`, `calling::defense_weights`): 3-3-5 Odd (a nose and two wide ends, three stacked backers); 5-2 (a fifth man on the line outside the strong end); and the nickel mug, with both inside backers in the A gaps. The mug is called more by blitz-happy defenses. The 5-2 and Base are favored in short yardage. A zone call drops one backer to rush when the front has more defenders than zones.
+- **Backs stay in to block** (`play::assign_offense`): on pass plays whose back has a check route, the first back blocks when five or more defenders crowd the line (`STAY_IN_FRONT`), or 15% of the time anyway (`STAY_IN`). A back blocks on 21% of pass plays, against 13% before; sacks went 4.8% → 5.2%.
+- **Fewer fair catches** (`kicking::FAIR_CATCH` 2.0 → 1.7): 59% of punts are returned, against 51% (`plays 20000`). The NFL is about 40%, so this already leans toward returns. Fair catches are now mostly short midfield punts with the gunners arriving.
+- **Kickers do miss:** 84–85% on field goals and 96% on extra points.
+- **Playbook sliders** (Training; `Season::set_playbook`): the team's pass/run share, pass depth, run direction, personnel, blitz, man coverage, two-high safeties and 4th-down aggression, each clamped to `PLAYBOOK_RANGE`, with the league average marked.
+- **Stats page** (League → Stats; `League.seasonLines`, `League.teamTotals`): every player's season line, sortable, by category (passing, rushing, receiving, defense, kicking, returns), filtered by team and position, regular season or playoffs. A teams table shows per-game offense and defense with the top and bottom three in each column marked.
+- **Using the space:**
+  - Standings no longer overflow.
+  - Playoffs are a bracket.
+  - Awards and All-League are cards with stat lines.
+  - The season-over screen has summary tiles, the awards, your honors, your leaders and final standings.
+  - Training is three columns.
+- **Players:**
+  - A card opens on the position's key ratings.
+  - Roster cards and the list show each player's top three traits.
+  - In game, tokens show roles by default, and the ball carrier's name rides under him.
+- **The hall of fame** never resets. It lives in IndexedDB; deleting a run keeps its entry, and only clearing the site's data removes it.
+- **Metrics** (`seasons 8`):
+  - 30.8 points per team (31.4 before); 3rd downs 41.4%; completions 66.3%.
+  - r(strength, win%) 0.25; the champion's strength rank averages 5.9.
+  - The exhibition hash is now `89a2c9584e925c88` (native = WASM).
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

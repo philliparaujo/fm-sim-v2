@@ -28,7 +28,10 @@
 //!   come down in bounds.
 //!
 //! Blocks are contests (`trench`), runs are blocked and fit by gap
-//! (`run_game`). Pressure is logged when an unblocked defender first gets
+//! (`run_game`). On a pass the back whose concept has him check-release
+//! stays in to block instead when the front shows `STAY_IN_FRONT` or more
+//! defenders on the line in the box (`BOX_WIDTH`, `ON_THE_LINE`), and
+//! `STAY_IN` of the time anyway. Pressure is logged when an unblocked defender first gets
 //! within `PRESSURE_RANGE` of the passer.
 //!
 //! Tackles are duels (`duel`). A tackled runner and his tackler go down
@@ -130,6 +133,13 @@ const RUSH_WIN_WINDOW: f32 = 2.5;
 /// looping end takes on his way inside.
 const STUNT: f32 = 0.15;
 const LOOP_TIME: f32 = 0.7;
+/// Pass protection: a front with this many defenders within `ON_THE_LINE`
+/// yards of the line and `BOX_WIDTH` of the ball keeps the back in; so does
+/// `STAY_IN` of other dropbacks.
+const STAY_IN_FRONT: usize = 5;
+const ON_THE_LINE: f32 = 2.5;
+const BOX_WIDTH: f32 = 7.0;
+const STAY_IN: f32 = 0.15;
 /// Ticks of offensive movement kept for man coverage's late view of it.
 const TRAIL_TICKS: usize = 24;
 
@@ -663,6 +673,13 @@ impl Play {
         self.setup.offense.is_pass()
     }
 
+    /// Whether a back is blocking (stayed in, or picked up a rusher).
+    pub fn back_blocking(&self) -> bool {
+        OFFENSE
+            .filter(|&i| self.roles[i].is_back())
+            .any(|i| matches!(self.job[i], Job::Block { .. }))
+    }
+
     pub fn is_over(&self) -> bool {
         self.phase == Phase::Dead
     }
@@ -822,8 +839,21 @@ impl Play {
                         );
                     }
                 }
+                let stay_in = c.back == RouteKind::Check && {
+                    let front = DEFENSE
+                        .filter(|&d| {
+                            let at = self.players.pos[d];
+                            at.x - los < ON_THE_LINE && (at.y - ball_y).abs() < BOX_WIDTH
+                        })
+                        .count();
+                    front >= STAY_IN_FRONT || self.rng.chance(STAY_IN)
+                };
                 for (n, &b) in read.backs.iter().enumerate() {
-                    let kind = if n == 0 { c.back } else { RouteKind::Block };
+                    let kind = if n == 0 && !stay_in {
+                        c.back
+                    } else {
+                        RouteKind::Block
+                    };
                     let dy = self.players.pos[b].y - ball_y;
                     let outside = if dy.abs() > 0.5 {
                         side_sign(dy)

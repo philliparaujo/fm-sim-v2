@@ -545,15 +545,18 @@ fn defense_weights(
     memory: Option<&Memory>,
     sit: Option<&CallSituation>,
     personnel: OffPersonnel,
-) -> ([f32; 3], [f32; 7]) {
-    // The package follows the offense's personnel (as Uniform's does).
+) -> ([f32; 6], [f32; 7]) {
+    // The package follows the offense's personnel (as Uniform's does):
+    // Base, Nickel, Dime, 3-3-5, 5-2, Mug.
     let mut packages = match personnel {
-        OffPersonnel::P10 => [0.0, 0.3, 0.7],
-        OffPersonnel::P11 => [0.15, 0.75, 0.1],
-        OffPersonnel::P12 => [0.55, 0.45, 0.0],
-        OffPersonnel::P21 | OffPersonnel::P22 => [0.85, 0.15, 0.0],
+        OffPersonnel::P10 => [0.0, 0.25, 0.6, 0.07, 0.0, 0.08],
+        OffPersonnel::P11 => [0.13, 0.62, 0.1, 0.07, 0.0, 0.08],
+        OffPersonnel::P12 => [0.45, 0.4, 0.0, 0.05, 0.1, 0.0],
+        OffPersonnel::P21 | OffPersonnel::P22 => [0.7, 0.1, 0.0, 0.0, 0.2, 0.0],
     };
     let (b, m, t) = (tend.blitz, tend.man, tend.two_high);
+    // The mug is a pressure look: blitzing teams show it more.
+    packages[5] *= 0.5 + b;
     // Cover 0, 1, 2, 2 Man, 3, 4, 6.
     let mut coverages = [
         b * m * (1.0 - t),
@@ -569,8 +572,10 @@ fn defense_weights(
         let short = s.down >= 3 && s.distance <= 2.0;
         if long {
             packages[2] += 0.3;
+            packages[5] += 0.1;
         } else if short || s.yard >= 97.0 {
-            packages[0] += 0.4;
+            packages[0] += 0.25;
+            packages[4] += 0.2;
         }
         for (i, c) in Coverage::ALL.iter().enumerate() {
             let w = &mut coverages[i];

@@ -126,6 +126,8 @@ export type PlayInfo = {
     mass: number;
     /** The label's color (a star's tier); white if not given. */
     color?: string;
+    /** His name, shown under him when he has the ball. */
+    name?: string;
   }[];
   diagram: Diagram;
 };

@@ -3,7 +3,7 @@
 //! - [`Role`]: the label a formation or defensive package gives a player on
 //!   one play (X, Y, MLB, NB, ...). His roster [`Position`] is separate.
 //! - [`OffPersonnel`] and [`DefPackage`]: the groupings (offense 10, 11, 12,
-//!   21, 22; defense 4-3, 4-2-5, 4-1-6).
+//!   21, 22; defense 4-3, 4-2-5, 4-1-6, 3-3-5, the 5-2 and the nickel mug).
 //! - [`Squad`]: the players a game can use, in depth order. The league
 //!   layer builds it from a roster and depth chart; `placeholder` draws one
 //!   with random profiles.
@@ -203,16 +203,35 @@ pub enum DefPackage {
     Nickel,
     /// 4-1-6: nickel and dime backs replace two linebackers.
     Dime,
+    /// 3-3-5 odd stack: a nose and two ends, three linebackers stacked
+    /// behind them, a nickel back; a linebacker always comes.
+    Odd,
+    /// 5-2: the base 4-3 with the strong-side linebacker walked up on the
+    /// line as a fifth edge and the tackles pinched over the guards.
+    FiveTwo,
+    /// Nickel with both linebackers walked up in the A gaps (the "mug"):
+    /// they blitz or drop out at the snap.
+    Mug,
 }
 
 impl DefPackage {
-    pub const ALL: [DefPackage; 3] = [DefPackage::Base, DefPackage::Nickel, DefPackage::Dime];
+    pub const ALL: [DefPackage; 6] = [
+        DefPackage::Base,
+        DefPackage::Nickel,
+        DefPackage::Dime,
+        DefPackage::Odd,
+        DefPackage::FiveTwo,
+        DefPackage::Mug,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             DefPackage::Base => "4-3 Base",
             DefPackage::Nickel => "4-2-5 Nickel",
             DefPackage::Dime => "4-1-6 Dime",
+            DefPackage::Odd => "3-3-5 Odd",
+            DefPackage::FiveTwo => "5-2",
+            DefPackage::Mug => "Nickel Mug",
         }
     }
 
@@ -220,8 +239,13 @@ impl DefPackage {
     pub fn roles(self) -> [Role; 11] {
         use Role::*;
         match self {
-            DefPackage::Base => [DeL, DtL, DtR, DeR, Slb, Mlb, Wlb, Cb1, Cb2, Fs, Ss],
-            DefPackage::Nickel => [DeL, DtL, DtR, DeR, Mlb, Wlb, Cb1, Cb2, Nb, Fs, Ss],
+            DefPackage::Base | DefPackage::FiveTwo => {
+                [DeL, DtL, DtR, DeR, Slb, Mlb, Wlb, Cb1, Cb2, Fs, Ss]
+            }
+            DefPackage::Nickel | DefPackage::Mug => {
+                [DeL, DtL, DtR, DeR, Mlb, Wlb, Cb1, Cb2, Nb, Fs, Ss]
+            }
+            DefPackage::Odd => [DeL, DtL, DeR, Slb, Mlb, Wlb, Cb1, Cb2, Nb, Fs, Ss],
             DefPackage::Dime => [DeL, DtL, DtR, DeR, Mlb, Cb1, Cb2, Nb, Db, Fs, Ss],
         }
     }
@@ -307,8 +331,19 @@ impl Squad {
                     return r;
                 }
                 let position = role.position();
-                let nth = used[position as usize];
-                used[position as usize] += 1;
+                // The line takes its slots in the depth chart's end,
+                // tackle, tackle, end order, so a three-man front still
+                // puts ends at end.
+                let nth = match role {
+                    Role::DeL => 0,
+                    Role::DtL => 1,
+                    Role::DtR => 2,
+                    Role::DeR => 3,
+                    _ => {
+                        used[position as usize] += 1;
+                        used[position as usize] - 1
+                    }
+                };
                 let mut at_position = self.players.iter().filter(|(p, _)| *p == position);
                 let count = at_position.clone().count();
                 assert!(count > 0, "squad has no {}", position.label());
@@ -327,10 +362,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packages_field_eleven_with_four_down_linemen() {
+    fn packages_field_eleven_with_three_or_four_down_linemen() {
         for package in DefPackage::ALL {
             let roles = package.roles();
-            assert_eq!(roles.iter().filter(|r| r.is_d_line()).count(), 4);
+            let line = roles.iter().filter(|r| r.is_d_line()).count();
+            assert_eq!(line, if package == DefPackage::Odd { 3 } else { 4 });
             assert_eq!(
                 roles
                     .iter()
