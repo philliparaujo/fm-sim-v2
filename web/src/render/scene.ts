@@ -711,11 +711,11 @@ function calloutWord(e: PlayEvent): string | null {
 }
 
 /** How far (yards, down the screen) the ball carrier's name sits under him, and its size. */
-const NAMEPLATE_DROP = 1.6;
-const NAMEPLATE_SIZE: [number, number] = [5, 1.25];
+const NAMEPLATE_DROP = 1.15;
+const NAMEPLATE_SIZE: [number, number] = [3, 0.75];
 const nameCache = new Map<string, THREE.SpriteMaterial>();
 
-/** A nameplate: `text` white on a dark pill. */
+/** A nameplate: `text` in white with a thin dark outline on a faint pill. */
 function nameMaterial(text: string): THREE.SpriteMaterial {
   let material = nameCache.get(text);
   if (!material) {
@@ -724,16 +724,20 @@ function nameMaterial(text: string): THREE.SpriteMaterial {
     canvas.height = 64;
     const ctx = canvas.getContext("2d");
     if (ctx) {
-      const font = (px: number) => `600 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+      const font = (px: number) => `500 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
       ctx.font = font(40);
       const width = Math.min(ctx.measureText(text).width, 228);
       if (ctx.measureText(text).width > 228) ctx.font = font(Math.floor((40 * 228) / ctx.measureText(text).width));
-      ctx.fillStyle = "rgba(10, 14, 11, 0.72)";
+      ctx.fillStyle = "rgba(10, 14, 11, 0.28)";
       ctx.beginPath();
       ctx.roundRect(128 - width / 2 - 12, 8, width + 24, 48, 10);
       ctx.fill();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.7)";
+      ctx.strokeText(text, 128, 34);
       ctx.fillStyle = "#ffffff";
       ctx.fillText(text, 128, 34);
     }

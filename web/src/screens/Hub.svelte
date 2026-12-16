@@ -117,16 +117,38 @@
     return n ? `${n[2]}, ${session.teams[n[3]]?.abbr ?? "?"}` : "";
   };
 
-  async function simToPlayoffs() {
-    if (!confirm("Sim to the end of the regular season? Your games are played for you.")) return;
+  // Several weeks at once run one week per task, so the page keeps
+  // painting (a whole season is several seconds of sim) and can stop early.
+  let progress = $state<{ label: string; done: number; total: number } | null>(null);
+  let stopping = false;
+  async function simMany(toEnd: boolean) {
+    const what = toEnd ? "the rest of the season" : "to the end of the regular season";
+    if (!confirm(`Sim ${what}? Your games are played for you.`)) return;
     busy = true;
+    error = "";
+    stopping = false;
+    const rounds = Math.ceil(Math.log2(Math.max(2, st.seeds.length || 4)));
+    const regular = st.stage === "Regular" ? Math.max(0, st.weeks - st.week) : 0;
+    const total = regular + (toEnd ? (st.stage === "Regular" ? rounds : Math.max(1, rounds - st.round)) : 0);
+    progress = { label: st.label, done: 0, total };
+    const yieldToPaint = () => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     try {
-      parse<null>(session.league.simToPlayoffs());
+      await yieldToPaint();
+      for (;;) {
+        const now = parse<{ stage: string; label: string }>(session.league.state());
+        if (now.stage === "Done" || (!toEnd && now.stage !== "Regular") || stopping) break;
+        progress = { label: now.label, done: progress.done, total };
+        await yieldToPaint();
+        parse<unknown>(session.league.simWeek());
+        progress = { label: now.label, done: progress.done + 1, total: Math.max(total, progress.done + 1) };
+      }
       await changed();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
+      await changed();
     } finally {
       busy = false;
+      progress = null;
     }
   }
 
@@ -136,19 +158,6 @@
     try {
       const results = parse<GameResult[]>(session.league.finishWeek());
       await onweek(results);
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function simSeason() {
-    if (!confirm("Sim the rest of the season? Your games are played for you.")) return;
-    busy = true;
-    try {
-      parse<null>(session.league.simToEnd());
-      await changed();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -173,8 +182,6 @@
     ["mvp", "MVP"],
     ["offensive_player", "Offensive Player of the Year"],
     ["defensive_player", "Defensive Player of the Year"],
-    ["offensive_rookie", "Offensive Rookie of the Year"],
-    ["defensive_rookie", "Defensive Rookie of the Year"],
   ];
   function honors(a: Awards): string[] {
     const mine = (id: number) => session.names[String(id)]?.[3] === session.human;
@@ -226,6 +233,16 @@
 </script>
 
 <div class="hub table">
+  {#if progress}
+    <div class="simming" role="status">
+      <div class="felt-panel">
+        <b class="bc">Simming: {progress.label}</b>
+        <div class="bar"><span style:width="{(100 * progress.done) / Math.max(1, progress.total)}%"></span></div>
+        <span class="muted small">{progress.done} of {progress.total} weeks</span>
+        <button onclick={() => (stopping = true)}>Stop after this week</button>
+      </div>
+    </div>
+  {/if}
   {#if error}<p class="error">{error}</p>{/if}
   {#if st.stage === "Done"}
     {@const champ = st.champion !== null ? session.teams[st.champion] : null}
@@ -418,8 +435,8 @@
           <button class="primary" disabled={busy} onclick={simWeek}>Sim the week</button>
         {/if}
         <div class="row end-row">
-          {#if st.stage === "Regular"}<button disabled={busy} onclick={simToPlayoffs}>Sim to the playoffs</button>{/if}
-          <button disabled={busy} onclick={simSeason}>Sim to the end of the season</button>
+          {#if st.stage === "Regular"}<button disabled={busy} onclick={() => simMany(false)}>Sim to the playoffs</button>{/if}
+          <button disabled={busy} onclick={() => simMany(true)}>Sim to the end of the season</button>
           <button onclick={onroster}>Roster</button>
         </div>
       </section>
@@ -695,6 +712,41 @@
   }
   .error {
     color: #ff8a7a;
+  }
+  .simming {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .simming .felt-panel {
+    background: var(--felt-dark);
+    border-color: rgba(255, 255, 255, 0.18);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    padding: 1.1rem 1.3rem;
+    display: grid;
+    gap: 0.5rem;
+    min-width: min(22rem, 90vw);
+    justify-items: start;
+  }
+  .simming b {
+    font-size: 1.3rem;
+    color: var(--gold);
+  }
+  .bar {
+    width: 100%;
+    height: 0.6rem;
+    background: rgba(0, 0, 0, 0.4);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .bar span {
+    display: block;
+    height: 100%;
+    background: var(--gold);
+    transition: width 0.2s;
   }
   .step {
     display: inline-grid;

@@ -626,7 +626,7 @@ pub(crate) fn contact(p: &mut Play, h: usize) {
             p.players.vel[h] = p.players.vel[h] * GRABBED_SPEED;
             continue;
         }
-        if h != p.qb && p.fooled(d) {
+        if p.draw_runner(h) && p.fooled(d) {
             continue;
         }
         let duel = match p.duel[d].filter(|x| x.carrier == h) {
@@ -871,7 +871,7 @@ fn hold(p: &mut Play, h: usize) {
         if w.has(d) || !free || !able(p, d) || p.players.pos[d].distance(me) > JOIN_RANGE {
             continue;
         }
-        if h != p.qb && p.fooled(d) {
+        if p.draw_runner(h) && p.fooled(d) {
             continue;
         }
         w.tacklers |= 1 << d;

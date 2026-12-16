@@ -50,6 +50,28 @@
 //! it and keeps going; otherwise he falls on it and the play is dead. A
 //! ball out of bounds stays with the team that fumbled it.
 //!
+//! Plays built on something other than a plain dropback or handoff:
+//! - Designed QB runs (QB draw, QB power): the QB is the ball carrier. He
+//!   shows pass (the draw) or gives the pullers a start (power), and takes
+//!   off `QB_DRAW_GO` / `QB_POWER_GO` after the snap.
+//! - The zone read: the back-side end is left unblocked. He crashes the
+//!   mesh `READ_CRASH_ODDS` of the time, otherwise he sits on the edge. At
+//!   the mesh (ridden `READ_RIDE`) the QB keeps it if the end is coming
+//!   (within `READ_CRASH` yards across, or moving in along the line faster
+//!   than `READ_CLOSING`), and runs for the edge he left; he misreads
+//!   `READ_MISS` × his `diagnose`.
+//! - Screens: the line sets, then at `SCREEN_RELEASE` lets its rushers go
+//!   and releases to the screen side to lead; the back slips out behind
+//!   the line.
+//! - Run fakes (the flea flicker and halfback pass): the defense reads run
+//!   and remembers its pass jobs; once the pass shows, each defender goes
+//!   back to his after his `diagnose`. The line keeps rushing, and in the
+//!   secondary only `FAKE_BITE` of them bite at all (`SWEEP_BITE` on the
+//!   halfback pass's sweep, which looks more like a run). The flea flicker hands off, and the
+//!   back pitches it back `FLEA_PITCH` later; the halfback pass is a toss
+//!   sweep whose back pulls up and throws (he is the passer from then on;
+//!   the defense sees it once he has set, `HB_SET` after he has it).
+//!
 //! Kick plays (`kicking`) are plays too: [`PlaySetup::kick`] lines up the
 //! kicking and receiving units, and the kick, the catch and the return run
 //! on the same ball, bodies and duels. The QB taking a knee or spiking the
@@ -73,7 +95,8 @@ use crate::math::{Vec2, Vec3, side_sign};
 use crate::passing::{self, Attempt, ThrowPlan, Touch};
 use crate::personnel::{Role, Squad};
 use crate::playbook::{
-    DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS, Route, RouteKind, RunScheme,
+    DefenseCall, Gap, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, RUN_CONCEPTS, Route,
+    RouteKind, RunCarrier, RunConcept, RunScheme,
 };
 use crate::players::{DEFENSE, OFFENSE, ON_FIELD, Players, Position, Side};
 use crate::qb;
@@ -140,6 +163,24 @@ const STAY_IN_FRONT: usize = 5;
 const ON_THE_LINE: f32 = 2.5;
 const BOX_WIDTH: f32 = 7.0;
 const STAY_IN: f32 = 0.15;
+/// Trick plays and QB runs (see the module header).
+const SCREEN_RELEASE: f32 = 0.9;
+const READ_CRASH_ODDS: f32 = 0.45;
+const READ_CRASH: f32 = 3.0;
+const READ_CLOSING: f32 = 1.0;
+const READ_MISS: f32 = 0.25;
+const READ_RIDE: f32 = 0.6;
+const QB_DRAW_GO: f32 = 0.5;
+const QB_POWER_GO: f32 = 0.35;
+const FLEA_PITCH: f32 = 0.55;
+const FAKE_BITE: f32 = 0.25;
+const SWEEP_BITE: f32 = 0.6;
+const HB_SET: f32 = 0.4;
+/// The offense lines up strong to the wide side of the field this often
+/// (strong to either side at random from the middle).
+const STRONG_TO_FIELD: f32 = 0.75;
+/// Where the halfback rolls to (upfield, toward the sideline) as he reads.
+const HB_ROLL: Vec2 = Vec2::new(2.0, 6.0);
 /// Ticks of offensive movement kept for man coverage's late view of it.
 const TRAIL_TICKS: usize = 24;
 
@@ -281,6 +322,15 @@ impl PlaySetup {
             kick: Some(kind),
         }
     }
+}
+
+/// The flea flicker's ball: going to the mesh, with the back (since a
+/// tick), or pitched back to the QB (on a tick).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flea {
+    Mesh,
+    Handed(u32),
+    Pitched(u32),
 }
 
 /// A toss sweep's pitch.
@@ -523,6 +573,35 @@ pub struct Play {
     throwaway: bool,
     /// Kick plays: the kick's state.
     pub(crate) kick: Option<KickState>,
+    /// A screen's release tick.
+    screen_at: Option<u32>,
+    /// The zone read's unblocked end (and whether he crashes, for tests).
+    pub(crate) read_key: Option<(usize, bool)>,
+    pub(crate) flea: Option<Flea>,
+    /// The defense's pass jobs, kept through a run fake.
+    faked: Option<Vec<Job>>,
+    /// Someone other than the QB is throwing (the halfback pass): no
+    /// pocket work.
+    pub(crate) trick_passer: bool,
+    /// When the defense sees the halfback pass.
+    reveal_at: Option<u32>,
+    /// The tick the halfback became the passer.
+    pub(crate) trick_from: u32,
+}
+
+/// Whether the offense lines up mirrored, strong to its left: mostly to
+/// the wide side of the field (`STRONG_TO_FIELD`).
+fn strong_left(ball_y: f32, rng: &mut Pcg32) -> bool {
+    let field_left = ball_y > crate::units::FIELD_WIDTH / 2.0 + 1.0;
+    let field_right = ball_y < crate::units::FIELD_WIDTH / 2.0 - 1.0;
+    let to_field = rng.chance(STRONG_TO_FIELD);
+    if field_left {
+        to_field
+    } else if field_right {
+        !to_field
+    } else {
+        rng.chance(0.5)
+    }
 }
 
 impl Play {
@@ -533,7 +612,7 @@ impl Play {
         let (los_x, ball_y) = (setup.los_x, setup.ball_y);
         let formation = setup.offense.formation();
         let off_roles = formation.roles();
-        let off_spots = formation.align(los_x, ball_y);
+        let off_spots = formation.align_side(los_x, ball_y, strong_left(ball_y, &mut rng));
         let defense = defense::align(
             &setup.defense,
             &off_roles,
@@ -665,12 +744,26 @@ impl Play {
             intercepted: false,
             throwaway: false,
             kick: None,
+            screen_at: None,
+            read_key: None,
+            flea: None,
+            faked: None,
+            trick_passer: false,
+            reveal_at: None,
+            trick_from: 0,
             setup,
         }
     }
 
     pub fn is_pass(&self) -> bool {
         self.setup.offense.is_pass()
+    }
+
+    pub(crate) fn trick(&self) -> PassTrick {
+        match self.setup.offense.play {
+            OffensePlay::Pass { concept } => PASS_CONCEPTS[concept].trick,
+            _ => PassTrick::None,
+        }
     }
 
     /// Whether a back is blocking (stayed in, or picked up a rusher).
@@ -828,6 +921,27 @@ impl Play {
             OffensePlay::Pass { concept } => {
                 let c = &PASS_CONCEPTS[concept];
                 let strong = read.strong_index();
+                let rb = OFFENSE
+                    .clone()
+                    .find(|&i| self.roles[i] == Role::Rb)
+                    .expect("formations have an RB");
+                if c.trick == PassTrick::HalfbackPass {
+                    // A toss sweep, blocked as one; the routes go on top.
+                    let sweep = RUN_CONCEPTS
+                        .iter()
+                        .find(|r| r.scheme == RunScheme::Sweep)
+                        .expect("the playbook has a sweep");
+                    // To the back's side, so he gets wide.
+                    let qb_y = self.players.pos[self.qb].y;
+                    let dy = self.players.pos[rb].y - qb_y;
+                    let side = if dy.abs() > 0.5 {
+                        side_sign(dy)
+                    } else {
+                        read.strong
+                    };
+                    self.setup_run(sweep, side, rb, under_center);
+                    self.pocket = self.qb_mesh;
+                }
                 for (side, list) in read.sides.iter().enumerate() {
                     let routes = if side == strong { &c.strong } else { &c.weak };
                     let outside = if side == 1 { 1.0 } else { -1.0 };
@@ -839,42 +953,61 @@ impl Play {
                         );
                     }
                 }
-                let stay_in = c.back == RouteKind::Check && {
-                    let front = DEFENSE
-                        .filter(|&d| {
-                            let at = self.players.pos[d];
-                            at.x - los < ON_THE_LINE && (at.y - ball_y).abs() < BOX_WIDTH
-                        })
-                        .count();
-                    front >= STAY_IN_FRONT || self.rng.chance(STAY_IN)
-                };
-                for (n, &b) in read.backs.iter().enumerate() {
-                    let kind = if n == 0 && !stay_in {
-                        c.back
+                if c.trick != PassTrick::HalfbackPass {
+                    let stay_in = c.back == RouteKind::Check && {
+                        let front = DEFENSE
+                            .filter(|&d| {
+                                let at = self.players.pos[d];
+                                at.x - los < ON_THE_LINE && (at.y - ball_y).abs() < BOX_WIDTH
+                            })
+                            .count();
+                        front >= STAY_IN_FRONT || self.rng.chance(STAY_IN)
+                    };
+                    for (n, &b) in read.backs.iter().enumerate() {
+                        let kind = if n == 0 && !stay_in {
+                            c.back
+                        } else {
+                            RouteKind::Block
+                        };
+                        let dy = self.players.pos[b].y - ball_y;
+                        let outside = if dy.abs() > 0.5 {
+                            side_sign(dy)
+                        } else {
+                            -read.strong
+                        };
+                        self.give_route(b, kind, outside);
+                    }
+                    for i in OFFENSE.filter(|&i| self.roles[i].is_lineman()) {
+                        self.job[i] = Job::Block {
+                            kind: BlockKind::Pass,
+                            target: None,
+                            anchor: self.players.pos[i] + Vec2::new(-1.5, 0.0),
+                        };
+                    }
+                    let depth = if under_center {
+                        c.drop
                     } else {
-                        RouteKind::Block
+                        c.drop.max(6.0)
                     };
-                    let dy = self.players.pos[b].y - ball_y;
-                    let outside = if dy.abs() > 0.5 {
-                        side_sign(dy)
+                    self.pocket = Vec2::new(los - depth, ball_y);
+                }
+                if c.trick == PassTrick::FleaFlicker {
+                    // The handoff first: the back meets the QB as on an
+                    // inside run, then runs at the line.
+                    let qb_spot = self.players.pos[self.qb];
+                    let rb_side = side_sign(self.players.pos[rb].y - qb_spot.y + 1e-3);
+                    if under_center {
+                        self.mesh = Vec2::new(los - 4.2, ball_y + rb_side * 0.9);
+                        self.qb_mesh = Vec2::new(los - 3.6, ball_y + rb_side * 0.25);
                     } else {
-                        -read.strong
-                    };
-                    self.give_route(b, kind, outside);
+                        self.mesh = qb_spot + Vec2::new(0.7, rb_side * 0.7);
+                        self.qb_mesh = qb_spot;
+                    }
+                    self.aim = Some(Vec2::new(los + 1.0, ball_y + rb_side));
+                    self.carrier = Some(rb);
+                    self.job[rb] = Job::Carrier;
+                    self.flea = Some(Flea::Mesh);
                 }
-                for i in OFFENSE.filter(|&i| self.roles[i].is_lineman()) {
-                    self.job[i] = Job::Block {
-                        kind: BlockKind::Pass,
-                        target: None,
-                        anchor: self.players.pos[i] + Vec2::new(-1.5, 0.0),
-                    };
-                }
-                let depth = if under_center {
-                    c.drop
-                } else {
-                    c.drop.max(6.0)
-                };
-                self.pocket = Vec2::new(los - depth, ball_y);
                 self.progression = c
                     .progression
                     .iter()
@@ -888,13 +1021,26 @@ impl Play {
                     })
                     .filter(|&r| matches!(self.job[r], Job::Route { .. }))
                     .collect();
-                let blockers: Vec<usize> = OFFENSE
-                    .filter(|&i| matches!(self.job[i], Job::Block { .. }))
-                    .collect();
-                let rushers: Vec<usize> = DEFENSE
-                    .filter(|&d| matches!(self.job[d], Job::Rush { .. }))
-                    .collect();
-                self.match_blocks(&blockers, &rushers, |_, _| 0.0);
+                if c.trick != PassTrick::HalfbackPass {
+                    let blockers: Vec<usize> = OFFENSE
+                        .filter(|&i| {
+                            matches!(
+                                self.job[i],
+                                Job::Block {
+                                    kind: BlockKind::Pass,
+                                    ..
+                                }
+                            )
+                        })
+                        .collect();
+                    let rushers: Vec<usize> = DEFENSE
+                        .filter(|&d| matches!(self.job[d], Job::Rush { .. }))
+                        .collect();
+                    self.match_blocks(&blockers, &rushers, |_, _| 0.0);
+                }
+                if c.trick == PassTrick::Screen {
+                    self.screen_at = Some(seconds_to_ticks(SCREEN_RELEASE));
+                }
             }
             OffensePlay::Kneel | OffensePlay::Spike => {
                 for i in OFFENSE.filter(|&i| self.roles[i].is_lineman()) {
@@ -910,62 +1056,121 @@ impl Play {
             OffensePlay::Run { concept, right } => {
                 let side = if right { 1.0 } else { -1.0 };
                 let c = &RUN_CONCEPTS[concept];
-                let gap_y = self.gaps[run_game::gap_index(c.gap, side)];
-                let wide = run_game::is_wide(c);
-                let aim = if wide {
-                    Vec2::new(los, gap_y + side * run_game::WIDE_AIM)
-                } else {
-                    Vec2::new(los + 1.0, gap_y)
-                };
-                let carrier = OFFENSE
+                let rb = OFFENSE
                     .clone()
                     .find(|&i| self.roles[i] == Role::Rb)
                     .expect("formations have an RB");
-                let qb_spot = self.players.pos[self.qb];
-                let rb_side = side_sign(self.players.pos[carrier].y - qb_spot.y + 1e-3);
-                if c.scheme == RunScheme::Draw {
-                    // The QB shows pass; the back takes it late beside him.
-                    let drop = if under_center {
-                        los - 4.0
-                    } else {
-                        qb_spot.x - 0.5
-                    };
-                    self.qb_mesh = Vec2::new(drop, ball_y);
-                    self.mesh = self.qb_mesh + Vec2::new(0.6, rb_side * 0.7);
-                } else if under_center {
-                    let (rb, qb) = if wide {
-                        (run_game::WIDE_MESH, run_game::WIDE_QB)
-                    } else {
-                        (0.9, 0.25)
-                    };
-                    self.mesh = Vec2::new(los - 4.2, ball_y + side * rb);
-                    self.qb_mesh = Vec2::new(los - 3.6, ball_y + side * qb);
+                let carrier = if c.carrier == RunCarrier::Qb {
+                    self.qb
                 } else {
-                    // The back takes the ball at the QB's hip on his own side, then
-                    // cuts to the aiming point.
-                    self.mesh = qb_spot + Vec2::new(0.7, rb_side * 0.7);
-                    self.qb_mesh = qb_spot;
-                }
-                if c.scheme == RunScheme::Sweep {
-                    // A toss: the back runs flat for the sideline and the
-                    // QB reverse-pivots (or turns, from the gun) and pitches.
-                    let rb = self.players.pos[carrier];
-                    self.mesh = Vec2::new(rb.x.min(los - 4.0) + 1.0, ball_y + side * TOSS_WIDTH);
-                    self.qb_mesh = if under_center {
-                        qb_spot + Vec2::new(-0.8, side * 0.5)
+                    rb
+                };
+                self.setup_run(c, side, carrier, under_center);
+                if c.carrier == RunCarrier::Qb {
+                    let go = if c.scheme == RunScheme::Draw {
+                        QB_DRAW_GO
                     } else {
-                        qb_spot
+                        // A step toward the play while the pullers go.
+                        self.qb_mesh = self.players.pos[self.qb] + Vec2::new(0.0, side * 0.5);
+                        QB_POWER_GO
                     };
-                    self.toss = Some(Toss::Pending);
+                    self.carrier_start = seconds_to_ticks(go);
                 }
-                self.aim = Some(aim);
-                self.carrier = Some(carrier);
-                self.scheme = Some(c.scheme);
-                self.carrier_start = seconds_to_ticks(run_game::carrier_delay(c.scheme));
-                self.job[carrier] = Job::Carrier;
-                run_game::assign(self, c, side, carrier);
+                if c.carrier == RunCarrier::Read {
+                    self.set_read(side);
+                }
             }
         }
+    }
+
+    /// A run's mesh, aiming point and blocking: `concept` to `side` (+1
+    /// right) with `carrier` running it.
+    fn setup_run(&mut self, c: &RunConcept, side: f32, carrier: usize, under_center: bool) {
+        let (los, ball_y) = (self.los_x(), self.ball_y());
+        let gap_y = self.gaps[run_game::gap_index(c.gap, side)];
+        let wide = run_game::is_wide(c);
+        let aim = if wide {
+            Vec2::new(los, gap_y + side * run_game::WIDE_AIM)
+        } else {
+            Vec2::new(los + 1.0, gap_y)
+        };
+        let qb_spot = self.players.pos[self.qb];
+        let rb_side = side_sign(self.players.pos[carrier].y - qb_spot.y + 1e-3);
+        if c.scheme == RunScheme::Draw {
+            // The QB shows pass; the back takes it late beside him.
+            let drop = if under_center {
+                los - 4.0
+            } else {
+                qb_spot.x - 0.5
+            };
+            self.qb_mesh = Vec2::new(drop, ball_y);
+            self.mesh = self.qb_mesh + Vec2::new(0.6, rb_side * 0.7);
+        } else if under_center {
+            let (rb, qb) = if wide {
+                (run_game::WIDE_MESH, run_game::WIDE_QB)
+            } else {
+                (0.9, 0.25)
+            };
+            self.mesh = Vec2::new(los - 4.2, ball_y + side * rb);
+            self.qb_mesh = Vec2::new(los - 3.6, ball_y + side * qb);
+        } else {
+            // The back takes the ball at the QB's hip on his own side, then
+            // cuts to the aiming point.
+            self.mesh = qb_spot + Vec2::new(0.7, rb_side * 0.7);
+            self.qb_mesh = qb_spot;
+        }
+        if c.scheme == RunScheme::Sweep {
+            // A toss: the back runs flat for the sideline and the
+            // QB reverse-pivots (or turns, from the gun) and pitches.
+            let rb = self.players.pos[carrier];
+            self.mesh = Vec2::new(rb.x.min(los - 4.0) + 1.0, ball_y + side * TOSS_WIDTH);
+            self.qb_mesh = if under_center {
+                qb_spot + Vec2::new(-0.8, side * 0.5)
+            } else {
+                qb_spot
+            };
+            self.toss = Some(Toss::Pending);
+        }
+        self.aim = Some(aim);
+        self.carrier = Some(carrier);
+        self.scheme = Some(c.scheme);
+        self.carrier_start = seconds_to_ticks(run_game::carrier_delay(c.scheme));
+        self.job[carrier] = Job::Carrier;
+        run_game::assign(self, c, side, carrier);
+    }
+
+    /// The zone read's key: the back-side end man, left unblocked, who
+    /// crashes the mesh or sits on the edge.
+    fn set_read(&mut self, side: f32) {
+        let key = DEFENSE
+            .filter(|&d| self.players.position[d] == Position::Dl)
+            .max_by(|&a, &b| {
+                (-side * self.players.pos[a].y).total_cmp(&(-side * self.players.pos[b].y))
+            });
+        let Some(key) = key else {
+            return;
+        };
+        for o in OFFENSE {
+            if let Job::Block { target, .. } = &mut self.job[o]
+                && *target == Some(key)
+            {
+                *target = None;
+            }
+        }
+        let crash = self.rng.chance(READ_CRASH_ODDS);
+        self.fit[key] = Some(if crash {
+            // He squeezes down inside on the back.
+            (run_game::gap_index(Gap::B, -side), false)
+        } else {
+            // He sits: contain from the outside gap.
+            (run_game::gap_index(Gap::D, -side), true)
+        });
+        self.read_key = Some((key, crash));
+    }
+
+    /// Whether a blocker may take `d`: not the zone read's key before the read.
+    pub(crate) fn blockable(&self, d: usize) -> bool {
+        self.read_key.is_none_or(|(k, _)| k != d)
     }
 
     fn give_route(&mut self, r: usize, kind: RouteKind, outside: f32) {
@@ -975,6 +1180,12 @@ impl Play {
                 kind: BlockKind::Pass,
                 target: None,
                 anchor: start + Vec2::new(-0.5, 0.0),
+            }
+        } else if kind == RouteKind::Stalk {
+            Job::Block {
+                kind: BlockKind::Run,
+                target: None,
+                anchor: start,
             }
         } else {
             Job::Route {
@@ -1062,6 +1273,8 @@ impl Play {
         coverage::press(self);
         if !self.is_pass() && self.scheme != Some(RunScheme::Draw) {
             run_game::read_run(self, true);
+        } else if self.trick() == PassTrick::HalfbackPass {
+            self.fake_run();
         }
         if self.setup.offense.formation().under_center {
             self.holder = Some(self.qb);
@@ -1144,13 +1357,30 @@ impl Play {
                 self.kneel_or_spike();
             }
             Phase::Backfield => {
-                if let (Some(_), Some(c)) = (self.toss, self.carrier) {
+                if self.reveal_at.is_some_and(|at| self.tick >= at) {
+                    self.reveal_at = None;
+                    self.reveal_pass();
+                }
+                if let Some(f) = self.flea {
+                    self.flea_tick(f);
+                } else if let (Some(_), Some(c)) = (self.toss, self.carrier) {
                     self.toss_tick(c);
                 } else if let (false, Some(c)) = (self.is_pass(), self.carrier) {
                     let close =
                         self.players.pos[c].distance(self.players.pos[self.qb]) < HANDOFF_RANGE;
-                    if close && self.tick >= 6 {
-                        self.handoff(c);
+                    if c == self.qb {
+                        // A designed QB run: he takes off when it's time.
+                        if self.holder == Some(c) && self.tick >= self.carrier_start {
+                            self.run_is_on();
+                        }
+                    } else if close
+                        && self.tick >= 6
+                        && (self.read_key.is_none() || self.tick >= seconds_to_ticks(READ_RIDE))
+                    {
+                        match self.read_key.take() {
+                            Some((key, _)) if self.qb_keeps(key, c) => self.keep_on_read(c),
+                            _ => self.handoff(c),
+                        }
                     } else if self.tick >= seconds_to_ticks(3.0) {
                         // The back never got there: the QB keeps it.
                         self.phase = Phase::Run;
@@ -1255,7 +1485,11 @@ impl Play {
                 if late && ball.xy().distance(self.players.pos[c]) < TOSS_REACH && ball.z < 2.2 {
                     self.toss = None;
                     self.ball.state = BallState::Held;
-                    self.take_handoff(c);
+                    if self.trick() == PassTrick::HalfbackPass {
+                        self.become_passer(c);
+                    } else {
+                        self.take_handoff(c);
+                    }
                 } else if self.ball.state == BallState::Loose {
                     self.toss = None;
                     self.event(EventKind::Muff { player: c as u8 });
@@ -1288,6 +1522,169 @@ impl Play {
         self.job[self.qb] = Job::Idle;
     }
 
+    /// The flea flicker's ball: handed to the back, carried at the line,
+    /// pitched back, and gathered by the QB (or loose).
+    fn flea_tick(&mut self, f: Flea) {
+        let qb = self.qb;
+        let Some(rb) = self.carrier else {
+            self.flea = None;
+            return;
+        };
+        match f {
+            Flea::Mesh => {
+                let close = self.players.pos[rb].distance(self.players.pos[qb]) < HANDOFF_RANGE;
+                if self.holder == Some(qb) && close && self.tick >= 6 {
+                    self.event(EventKind::Handoff {
+                        from: qb as u8,
+                        to: rb as u8,
+                    });
+                    self.holder = Some(rb);
+                    self.flea = Some(Flea::Handed(self.tick));
+                    self.fake_run();
+                } else if self.tick >= seconds_to_ticks(2.0) {
+                    // They never met: he just throws.
+                    self.flea = None;
+                }
+            }
+            Flea::Handed(at)
+                if self.holder == Some(rb) && self.tick >= at + seconds_to_ticks(FLEA_PITCH) =>
+            {
+                let to = self.players.pos[qb] + self.players.vel[qb] * TOSS_FLIGHT;
+                let from = self.carry_point(rb);
+                self.holder = None;
+                self.ball.pos = from;
+                self.ball
+                    .launch(launch_velocity(from, to.extend(1.3), TOSS_FLIGHT));
+                self.flea = Some(Flea::Pitched(self.tick));
+                self.event(EventKind::Pitch {
+                    from: rb as u8,
+                    to: qb as u8,
+                });
+                self.job[rb] = Job::Block {
+                    kind: BlockKind::Pass,
+                    target: None,
+                    anchor: self.players.pos[rb],
+                };
+            }
+            Flea::Pitched(at) => {
+                let ball = self.ball.pos;
+                let late = self.tick >= at + seconds_to_ticks(TOSS_FLIGHT * TOSS_GATHER);
+                if late && ball.xy().distance(self.players.pos[qb]) < TOSS_REACH && ball.z < 2.2 {
+                    self.flea = None;
+                    self.ball.state = BallState::Held;
+                    self.holder = Some(qb);
+                    self.read_since = self.tick;
+                    self.reveal_pass();
+                } else if self.ball.state == BallState::Loose {
+                    self.flea = None;
+                    self.event(EventKind::Muff { player: qb as u8 });
+                    self.loose(ball.xy());
+                }
+            }
+            Flea::Handed(_) => {}
+        }
+    }
+
+    /// A run fake: the defense reads run, keeping its pass jobs for when
+    /// it sees the pass.
+    fn fake_run(&mut self) {
+        self.faked = Some(DEFENSE.map(|d| self.job[d].clone()).collect());
+        run_game::read_run(self, true);
+        // The linebackers play the run and the line keeps rushing; in the
+        // secondary only some bite.
+        let saved = self.faked.clone().unwrap_or_default();
+        let bite = if self.trick() == PassTrick::HalfbackPass {
+            SWEEP_BITE
+        } else {
+            FAKE_BITE
+        };
+        for (d, job) in DEFENSE.zip(saved) {
+            if self.players.position[d] == Position::Dl {
+                self.job[d] = job;
+                self.pending[d] = None;
+            } else if self.fit[d].is_none() && !self.rng.chance(bite) {
+                self.pending[d] = None;
+            }
+        }
+    }
+
+    /// The pass shows: each defender goes back to his pass job once he
+    /// sees it (his `diagnose`).
+    fn reveal_pass(&mut self) {
+        let Some(saved) = self.faked.take() else {
+            return;
+        };
+        for (d, job) in DEFENSE.zip(saved) {
+            let r = self.players.skills[d].diagnose;
+            self.schedule(d, (r * 0.5, r), job);
+        }
+    }
+
+    /// The halfback pass: the back has the toss, pulls up, and is the
+    /// passer from here.
+    fn become_passer(&mut self, c: usize) {
+        self.holder = Some(c);
+        self.qb = c;
+        self.job[c] = Job::Qb;
+        self.trick_passer = true;
+        self.trick_from = self.tick;
+        // He keeps rolling toward the sideline, throwing on the run.
+        let at = self.players.pos[c];
+        let side = side_sign(self.players.vel[c].y);
+        self.pocket = Vec2::new(
+            at.x + HB_ROLL.x,
+            (at.y + side * HB_ROLL.y).clamp(3.0, crate::units::FIELD_WIDTH - 3.0),
+        );
+        self.read_since = self.tick;
+        self.reveal_at = Some(self.tick + seconds_to_ticks(HB_SET));
+    }
+
+    /// A screen's release: the line lets its rushers go and heads for the
+    /// screen side to lead the back.
+    pub(crate) fn release_screen(&mut self) {
+        let Some(at) = self.screen_at else {
+            return;
+        };
+        if self.tick < at {
+            return;
+        }
+        self.screen_at = None;
+        if self.phase != Phase::Backfield {
+            return;
+        }
+        let spot = OFFENSE.clone().find_map(|o| match &self.job[o] {
+            Job::Route { route, .. } if route.kind == RouteKind::Screen => {
+                route.points.last().copied()
+            }
+            _ => None,
+        });
+        let Some(spot) = spot else {
+            return;
+        };
+        let out = side_sign(spot.y - self.ball_y());
+        let mut line: Vec<usize> = OFFENSE.filter(|&o| self.roles[o].is_lineman()).collect();
+        line.sort_by(|&a, &b| {
+            self.players.pos[a]
+                .distance(spot)
+                .total_cmp(&self.players.pos[b].distance(spot))
+        });
+        let slip = self.tick + seconds_to_ticks(0.3);
+        for (k, &b) in line.iter().enumerate() {
+            if let Some(d) = self.engaged[b] {
+                self.engaged[b] = None;
+                self.engaged[d] = None;
+                self.contest[d] = None;
+                self.past_block |= 1 << d;
+                self.slip_until[d] = slip;
+            }
+            self.job[b] = Job::Block {
+                kind: BlockKind::Run,
+                target: None,
+                anchor: Vec2::new(spot.x + 1.0, spot.y - out * (1.0 + 1.5 * k as f32)),
+            };
+        }
+    }
+
     fn handoff(&mut self, c: usize) {
         self.event(EventKind::Handoff {
             from: self.qb as u8,
@@ -1299,8 +1696,40 @@ impl Play {
     /// The back has the ball: the run is on.
     fn take_handoff(&mut self, c: usize) {
         self.holder = Some(c);
-        self.phase = Phase::Run;
         self.job[self.qb] = Job::Idle;
+        self.run_is_on();
+    }
+
+    /// The QB reads the zone read's key (`READ_*`): keep it if he's
+    /// coming for the back.
+    fn qb_keeps(&mut self, key: usize, back: usize) -> bool {
+        let (k, mesh) = (self.players.pos[key], self.players.pos[back]);
+        let inward = -self.players.vel[key].y * side_sign(k.y - mesh.y);
+        let crashing = (k.y - mesh.y).abs() < READ_CRASH || inward > READ_CLOSING;
+        let miss = READ_MISS * self.players.skills[self.qb].diagnose;
+        crashing != self.rng.chance(miss)
+    }
+
+    /// The QB pulls it on the zone read and runs for the edge the end left.
+    fn keep_on_read(&mut self, back: usize) {
+        let qb = self.qb;
+        self.event(EventKind::Keep { qb: qb as u8 });
+        let play_side = side_sign(self.aim.map_or(1.0, |a| a.y - self.ball_y()));
+        let edge = self.gaps[run_game::gap_index(Gap::D, -play_side)];
+        self.aim = Some(Vec2::new(
+            self.los_x(),
+            edge - play_side * run_game::WIDE_AIM,
+        ));
+        self.carrier = Some(qb);
+        self.job[qb] = Job::Carrier;
+        self.job[back] = Job::Escort;
+        self.run_is_on();
+    }
+
+    /// The ball carrier has it in his hands past the mesh: the run is on,
+    /// and the defense comes after him.
+    fn run_is_on(&mut self) {
+        self.phase = Phase::Run;
         if self.scheme == Some(RunScheme::Draw) {
             // The pass set was the bait: now everyone run-blocks.
             for b in OFFENSE {
@@ -1406,6 +1835,12 @@ impl Play {
     /// has the ball.
     pub(crate) fn fooled(&self, d: usize) -> bool {
         matches!(self.job[d], Job::Rush { .. })
+    }
+
+    /// Whether `h` is running a draw past rushers who think it's a pass:
+    /// the back after the handoff, or the QB once he takes off on his own.
+    pub(crate) fn draw_runner(&self, h: usize) -> bool {
+        h != self.qb || (self.scheme == Some(RunScheme::Draw) && self.phase == Phase::Run)
     }
 
     /// Carries player `i` along at `v` for `seconds`, whatever his goal.
@@ -2428,12 +2863,156 @@ mod tests {
             "{gathered} of {pitched} pitches gathered"
         );
         let (wide, edge) = (wide / gathered as f32, edge / gathered as f32);
-        // Gathered outside the QB and carried wider still before he turns up.
-        assert!(wide > 2.0, "gathered {wide:.1} yd outside the ball");
+        // Gathered outside the QB (less so when a mirrored set already has
+        // the back on the play side) and carried wider still before he
+        // turns up.
+        assert!(wide > 1.5, "gathered {wide:.1} yd outside the ball");
         assert!(
             edge > 7.0,
             "reached {edge:.1} yd outside the ball behind the line"
         );
+    }
+
+    /// Plays `seeds` of `name` (a pass or run concept), in a formation
+    /// it can be run from.
+    fn plays_of(name: &str, seeds: std::ops::Range<u64>) -> Vec<Play> {
+        let pass = PASS_CONCEPTS.iter().position(|c| c.name == name);
+        let run = RUN_CONCEPTS.iter().position(|c| c.name == name);
+        seeds
+            .map(|seed| {
+                let (mut s, rng) = setup(seed);
+                let play = match (pass, run) {
+                    (Some(concept), _) => OffensePlay::Pass { concept },
+                    (_, Some(concept)) => OffensePlay::Run {
+                        concept,
+                        right: seed % 2 == 0,
+                    },
+                    _ => panic!("no concept {name}"),
+                };
+                let formation = (0..FORMATIONS.len())
+                    .map(|k| (k + seed as usize) % FORMATIONS.len())
+                    .find(|&f| OffenseCall::legal(&FORMATIONS[f], play))
+                    .expect("a formation for it");
+                s.offense = OffenseCall { formation, play };
+                s.defense =
+                    DefenseCall::uniform(s.offense.formation().personnel, &mut Pcg32::new(seed, 9));
+                let mut p = Play::new(s, rng);
+                p.run();
+                p
+            })
+            .collect()
+    }
+
+    fn count(plays: &[Play], f: impl Fn(&Play) -> bool) -> usize {
+        plays.iter().filter(|p| f(p)).count()
+    }
+
+    fn rb_of(p: &Play) -> usize {
+        OFFENSE.clone().find(|&i| p.roles[i] == Role::Rb).unwrap()
+    }
+
+    #[test]
+    fn qb_runs_are_run_by_the_qb() {
+        for name in ["QB Draw", "QB Power"] {
+            let plays = plays_of(name, 0..40);
+            let qb_ran = count(&plays, |p| {
+                let qb = p.roles[..11].iter().position(|&r| r == Role::Qb).unwrap();
+                let r = p.result.as_ref().unwrap();
+                r.kind == PlayKind::Run
+                    && !p
+                        .events
+                        .iter()
+                        .any(|e| matches!(e.kind, EventKind::Handoff { .. }))
+                    && (r.carrier == Some(qb as u8) || r.fumble)
+            });
+            assert!(qb_ran >= 36, "{name}: the QB ran {qb_ran} of 40");
+            let yards: f32 = plays.iter().map(|p| p.result.as_ref().unwrap().yards).sum();
+            assert!(
+                yards / 40.0 > 0.5,
+                "{name}: {:.1} yards a carry",
+                yards / 40.0
+            );
+        }
+    }
+
+    #[test]
+    fn the_zone_read_hands_off_or_keeps_by_the_end() {
+        let plays = plays_of("Zone Read", 0..80);
+        let kept = |p: &Play| {
+            p.events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Keep { .. }))
+        };
+        let keeps = count(&plays, kept);
+        let gives = count(&plays, |p| {
+            p.events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Handoff { .. }))
+        });
+        assert!(
+            keeps >= 15 && gives >= 25,
+            "{keeps} keeps, {gives} handoffs of 80"
+        );
+        assert!(keeps + gives >= 76, "{keeps} keeps, {gives} handoffs of 80");
+    }
+
+    #[test]
+    fn screens_go_to_the_back_behind_a_released_line() {
+        let plays = plays_of("RB Screen", 0..60);
+        let to_back = count(&plays, |p| {
+            let rb = rb_of(p) as u8;
+            p.events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Throw { target, .. } if target == rb))
+        });
+        assert!(to_back >= 30, "{to_back} of 60 screens thrown to the back");
+        let released = count(&plays, |p| {
+            OFFENSE.filter(|&o| p.roles[o].is_lineman()).all(|o| {
+                !matches!(
+                    p.job[o],
+                    Job::Block {
+                        kind: BlockKind::Pass,
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(released >= 45, "the line released on {released} of 60");
+        let bubble = plays_of("Bubble Screen", 0..40);
+        let quick = count(&bubble, |p| {
+            p.pass.is_some_and(|x| x.thrown_at as f32 * DT < 1.0)
+        });
+        assert!(quick >= 20, "{quick} of 40 bubbles out quick");
+    }
+
+    #[test]
+    fn the_flea_flicker_goes_back_to_the_qb_and_deep() {
+        let plays = plays_of("Flea Flicker", 0..40);
+        let flicked = count(&plays, |p| {
+            let rb = rb_of(p) as u8;
+            let back = p
+                .events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Pitch { from, .. } if from == rb));
+            let thrown = p
+                .events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Throw { .. }));
+            back && thrown
+        });
+        assert!(flicked >= 25, "{flicked} of 40 flicked back and thrown");
+    }
+
+    #[test]
+    fn the_halfback_throws_the_halfback_pass() {
+        let plays = plays_of("HB Pass", 0..40);
+        let by_back = count(&plays, |p| {
+            let rb = rb_of(p) as u8;
+            p.events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Throw { passer, .. } if passer == rb))
+        });
+        assert!(by_back >= 20, "the back threw {by_back} of 40");
     }
 
     #[test]
@@ -2473,10 +3052,21 @@ mod tests {
                     "seed {seed}: {r:?}"
                 ),
                 PlayKind::Run => {
+                    let OffensePlay::Run { concept, .. } = p.setup.offense.play else {
+                        unreachable!()
+                    };
+                    if RUN_CONCEPTS[concept].carrier == RunCarrier::Qb {
+                        continue;
+                    }
                     // Penetration can blow up the mesh, but that should be rare.
                     runs += 1;
                     handoffs += usize::from(has(|k| {
-                        matches!(k, EventKind::Handoff { .. } | EventKind::Pitch { .. })
+                        matches!(
+                            k,
+                            EventKind::Handoff { .. }
+                                | EventKind::Pitch { .. }
+                                | EventKind::Keep { .. }
+                        )
                     }));
                 }
                 kind => panic!("seed {seed}: a scrimmage call ended as {kind:?}"),

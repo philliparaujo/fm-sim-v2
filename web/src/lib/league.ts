@@ -142,8 +142,6 @@ export type Awards = {
   mvp: number | null;
   offensive_player: number | null;
   defensive_player: number | null;
-  offensive_rookie: number | null;
-  defensive_rookie: number | null;
   all_league: [string, number][];
 };
 

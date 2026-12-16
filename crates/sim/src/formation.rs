@@ -6,6 +6,8 @@
 //! Each spot is a depth behind the line of scrimmage plus a lateral position,
 //! measured either from the ball or in from a sideline. Wide receivers use the
 //! sideline, so they stay outside the numbers whichever hash the ball is on.
+//! Formations are written strong right; [`Formation::align_side`] mirrors
+//! the skill spots for a strong-left look (the play picks the side).
 
 use crate::math::Vec2;
 use crate::personnel::{OffPersonnel, Role};
@@ -207,15 +209,23 @@ impl Formation {
 
     /// Field positions in [`Formation::roles`] order.
     pub fn align(&self, los_x: f32, ball_y: f32) -> [Vec2; 11] {
+        self.align_side(los_x, ball_y, false)
+    }
+
+    /// [`Formation::align`], with the skill spots mirrored across the ball
+    /// when `mirrored` (the strong side to the offense's left). The line
+    /// keeps its order, left tackle on the left.
+    pub fn align_side(&self, los_x: f32, ball_y: f32, mirrored: bool) -> [Vec2; 11] {
         let mut out = [Vec2::ZERO; 11];
         for (k, p) in out[..5].iter_mut().enumerate() {
             *p = Vec2::new(los_x - LINE_DEPTH, ball_y + (k as f32 - 2.0) * OL_SPLIT);
         }
         for (p, s) in out[5..].iter_mut().zip(&self.skill) {
+            let side = if mirrored { -1.0 } else { 1.0 };
             let y = match s.lat {
-                Lat::Ball(dy) => ball_y + dy,
-                Lat::Sideline(inset) if inset < 0.0 => -inset,
-                Lat::Sideline(inset) => FIELD_WIDTH - inset,
+                Lat::Ball(dy) => ball_y + side * dy,
+                Lat::Sideline(inset) if (inset < 0.0) != mirrored => inset.abs(),
+                Lat::Sideline(inset) => FIELD_WIDTH - inset.abs(),
             };
             *p = Vec2::new(los_x - s.depth, y);
         }

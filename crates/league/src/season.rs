@@ -47,6 +47,7 @@ pub const SAVE_VERSION: u32 = 2;
 const GENERATE: u64 = 0x6e6e_0000;
 const SCHEDULE: u64 = 0x5c4e_0000;
 const DRAFT: u64 = 0xd4af_0000;
+const SCOUTING: u64 = 0x5c07_0000_0000;
 const PRACTICE: u64 = 0x9ac7_0000;
 const GAMES: u64 = 0x6a3e_0000_0000;
 const COIN: u64 = 0xc014_0000;
@@ -169,7 +170,7 @@ pub struct Pending {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WeekHonors {
     pub label: String,
-    /// (award, player id, his line): offense, defense, rookie.
+    /// (award, player id, his line): offense and defense.
     pub league: Vec<(&'static str, u32, PlayerLine)>,
     /// Each team's player of the game: (team, player id, his line).
     pub teams: Vec<(usize, u32, PlayerLine)>,
@@ -316,8 +317,17 @@ impl Run {
             &self.roster(t),
             self.teams[t].strategy,
             &self.pool(),
+            |p| self.misjudged(t, p.id),
             &mut rng,
         )
+    }
+
+    /// How far off (OVR) team `t`'s scouts see prospect `id`: fixed for the
+    /// run, with the team's scouting spread (`draft::scouting`).
+    fn misjudged(&self, t: usize, id: u32) -> f32 {
+        let team = Pcg32::derive(self.seed, SCOUTING ^ t as u64).next_f32();
+        let mut rng = Pcg32::derive(self.seed, SCOUTING ^ ((t as u64 + 1) << 32) ^ u64::from(id));
+        draft::scouting(team) * rng.normal()
     }
 
     /// Finishes the draft, picking for the human team too.
@@ -340,6 +350,7 @@ impl Run {
             &self.roster(t),
             self.teams[t].strategy,
             &self.pool(),
+            |p| self.misjudged(t, p.id),
             &mut rng,
         );
         match choice {
@@ -753,7 +764,6 @@ impl Run {
             id: u32,
             line: PlayerLine,
             defense: bool,
-            rookie: bool,
         }
         let scored = |side: &[PlayerLine]| -> Vec<Scored> {
             side.iter()
@@ -767,7 +777,6 @@ impl Run {
                             p.position,
                             Position::Dl | Position::Lb | Position::Cb | Position::S
                         ),
-                        rookie: p.rookie,
                     })
                 })
                 .collect()
@@ -783,11 +792,8 @@ impl Run {
             .collect();
         let mut league = Vec::new();
         type Keep = fn(&Scored) -> bool;
-        let picks: [(&'static str, Keep); 3] = [
-            ("Offense", |x| !x.defense),
-            ("Defense", |x| x.defense),
-            ("Rookie", |x| x.rookie),
-        ];
+        let picks: [(&'static str, Keep); 2] =
+            [("Offense", |x| !x.defense), ("Defense", |x| x.defense)];
         for (award, keep) in picks {
             if let Some((id, l)) = best(&mut everyone.iter().filter(|x| keep(x))) {
                 league.push((award, id, l));
@@ -1107,6 +1113,28 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kickers_and_punters_go_late_and_only_as_upgrades() {
+        let (mut taken, mut early) = (0, 0);
+        for seed in 1..=6 {
+            let mut run = Run::new(seed, None);
+            run.auto_draft();
+            for pick in &run.draft.picks {
+                let p = run.player(pick.player).unwrap();
+                if matches!(p.position, Position::K | Position::P) {
+                    taken += 1;
+                    early += usize::from(pick.round <= 3);
+                }
+            }
+        }
+        eprintln!("specialists drafted: {taken} in 6 drafts, {early} in rounds 1-3");
+        assert!((6..=50).contains(&taken), "{taken}");
+        assert!(
+            early * 4 <= taken,
+            "{early} of {taken} in the first three rounds"
+        );
+    }
 
     #[test]
     fn a_full_run_goes_from_the_draft_to_a_champion() {

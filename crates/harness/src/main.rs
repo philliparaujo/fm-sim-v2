@@ -28,10 +28,19 @@
 //! - `seasons [n] [seed]`: plays `n` runs on all cores and reports the
 //!   game bands with league rosters (fatigue and injuries on), injuries
 //!   and snap shares, how well team strength predicts winning, and speed.
+//! - `coach [n] [seed]`: coach mode against the AI. One side of each of
+//!   `n` games (alternating) calls every snap from coach mode's three
+//!   suggestions by a fixed policy (always the recommendation, always the
+//!   second or third, or at random) and takes the recommended answer to
+//!   every other decision; the other side is the AI. Reports the coached
+//!   side's win% and point margin per policy, beside the AI coaching itself.
+//! - `bands [n] [seed]`: `seasons`, then fails unless every band (`BANDS`,
+//!   plan §8) holds. CI runs it.
 //! - `hash [seed] [ticks]`: prints the world's state hash after `ticks` ticks.
 //!   CI compares it with the WASM build's hash to prove cross-platform determinism.
 //!
-//! Metrics are reported only; target bands (plan §8) are enforced in Phase 8.
+//! Metrics are reported; `bands` enforces the target bands (plan §8) on
+//! league seasons, the game as it's played.
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -69,7 +78,9 @@ fn main() -> ExitCode {
         Some("determinism") => determinism(),
         Some("schedule") => print_schedule(arg_u64(1, 1)),
         Some("season") => print_season(arg_u64(1, 1)),
-        Some("seasons") => seasons(arg_u64(1, 8), arg_u64(2, 1)),
+        Some("seasons") => seasons(arg_u64(1, 8), arg_u64(2, 1), false),
+        Some("bands") => seasons(arg_u64(1, 8), arg_u64(2, 1), true),
+        Some("coach") => coach(arg_u64(1, 400), arg_u64(2, 1)),
         Some("hash") => {
             let mut w = World::new(arg_u64(1, 42));
             for _ in 0..arg_u64(2, 18_000) {
@@ -81,7 +92,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: harness <plays [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
-                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | hash [seed] [ticks]>"
+                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
         }
@@ -1198,6 +1209,103 @@ fn games(n: u64, seed: u64) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// How a coached side picks among the three suggested calls.
+#[derive(Clone, Copy)]
+enum Policy {
+    Ai,
+    Pick(usize),
+    Random,
+}
+
+fn coach(n: u64, seed: u64) -> ExitCode {
+    use sim::game::{Answer, Coach, Decision, recommended};
+    let policies = [
+        ("AI (no coach)", Policy::Ai),
+        ("recommended", Policy::Pick(0)),
+        ("second", Policy::Pick(1)),
+        ("third", Policy::Pick(2)),
+        ("random", Policy::Random),
+    ];
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    for (name, policy) in policies {
+        let results: Vec<(f32, f32)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..threads)
+                .map(|t| {
+                    s.spawn(move || {
+                        (0..n)
+                            .filter(|i| i % threads == t)
+                            .map(|i| {
+                                let side = (i % 2) as usize;
+                                let mut config = GameConfig::smart();
+                                if !matches!(policy, Policy::Ai) {
+                                    config.coach = Some(Coach::every_snap(side));
+                                }
+                                let mut g =
+                                    Game::new(seed.wrapping_add(i), game_squads(seed, i), config);
+                                let mut rng = Pcg32::derive(seed ^ 0xc0ac4, i);
+                                while !g.over {
+                                    match g.next_play() {
+                                        Some(mut p) => {
+                                            p.run();
+                                            g.finish_play(&p);
+                                        }
+                                        None if g.over => {}
+                                        None => {
+                                            let d = g
+                                                .decision()
+                                                .cloned()
+                                                .expect("waiting on a decision");
+                                            let answer = match (&d, policy) {
+                                                (
+                                                    Decision::OffenseCall { .. }
+                                                    | Decision::DefenseCall { .. },
+                                                    Policy::Pick(k),
+                                                ) => Answer::Call(k),
+                                                (
+                                                    Decision::OffenseCall { .. }
+                                                    | Decision::DefenseCall { .. },
+                                                    Policy::Random,
+                                                ) => Answer::Call(rng.below(3) as usize),
+                                                _ => recommended(&d),
+                                            };
+                                            g.answer(answer);
+                                        }
+                                    }
+                                }
+                                let b = g.box_score();
+                                let (me, them) =
+                                    (f32::from(b.score[side]), f32::from(b.score[1 - side]));
+                                let won = if me > them {
+                                    1.0
+                                } else if me < them {
+                                    0.0
+                                } else {
+                                    0.5
+                                };
+                                (won, me - them)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        let k = results.len() as f32;
+        let win = results.iter().map(|r| r.0).sum::<f32>() / k;
+        let margin = results.iter().map(|r| r.1).sum::<f32>() / k;
+        let se = (win * (1.0 - win) / k).sqrt();
+        println!(
+            "{name:<14} coached side wins {:5.1}% (±{:.1})  margin {margin:+5.1}",
+            win * 100.0,
+            se * 100.0
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 /// What the band report reads from a game.
 struct Summary {
     score: [u16; 2],
@@ -1206,8 +1314,20 @@ struct Summary {
     stats: [TeamStats; 2],
 }
 
-/// The game-level bands (plan §8) over these games.
-fn report_bands(results: &[(Summary, f64)]) {
+/// The target bands (plan §8): name, low, high.
+const BANDS: [(&str, f32, f32); 7] = [
+    ("points per team", 20.0, 25.0),
+    ("3rd-down conversion %", 37.0, 43.0),
+    ("completion %", 62.0, 67.0),
+    ("yards per attempt", 6.5, 7.5),
+    ("interception %", 2.0, 3.0),
+    ("sack %", 6.0, 8.0),
+    ("yards per carry", 4.0, 4.6),
+];
+
+/// The game-level bands (plan §8) over these games; returns each band's
+/// value, in `BANDS` order.
+fn report_bands(results: &[(Summary, f64)]) -> [f32; 7] {
     let mut t = TeamStats::default();
     let (mut points, mut plays, mut ot, mut ties) = (0u64, 0usize, 0u32, 0u32);
     let mut margins = Vec::new();
@@ -1294,6 +1414,15 @@ fn report_bands(results: &[(Summary, f64)]) {
         per(t.spikes as f32),
         per(t.possession) / 60.0,
     );
+    [
+        points as f32 / teams,
+        pct(t.third_conversions, t.third_downs),
+        pct(t.completions, t.pass_attempts),
+        t.pass_yards / t.pass_attempts.max(1) as f32,
+        pct(t.interceptions, t.pass_attempts),
+        pct(t.sacks, dropbacks),
+        t.rush_yards / t.rushes.max(1) as f32,
+    ]
 }
 
 fn add_stats(t: &mut TeamStats, s: &TeamStats) {
@@ -1922,8 +2051,6 @@ fn print_season(seed: u64) -> ExitCode {
         line("MVP", a.mvp);
         line("Offensive Player", a.offensive_player);
         line("Defensive Player", a.defensive_player);
-        line("Offensive Rookie", a.offensive_rookie);
-        line("Defensive Rookie", a.defensive_rookie);
         let team: Vec<String> = a
             .all_league
             .iter()
@@ -1942,6 +2069,53 @@ fn print_season(seed: u64) -> ExitCode {
 }
 
 /// Pearson correlation.
+/// Each position group's starters' OVR (`team::ratings`), right after the draft.
+fn group_ovrs(run: &Run) -> Vec<Vec<f32>> {
+    (0..run.teams.len())
+        .map(|t| {
+            team::ratings(run.roster(t).into_iter())
+                .groups
+                .iter()
+                .map(|&(_, o)| f32::from(o))
+                .collect()
+        })
+        .collect()
+}
+
+/// Ordinary least squares of `ys` on `xs` (with an intercept, first), by
+/// the normal equations. `None` if they're singular.
+fn least_squares(xs: &[Vec<f32>], ys: &[f32]) -> Option<Vec<f64>> {
+    let k = xs.first()?.len() + 1;
+    let mut a = vec![vec![0.0f64; k + 1]; k];
+    for (x, &y) in xs.iter().zip(ys) {
+        let row: Vec<f64> = std::iter::once(1.0)
+            .chain(x.iter().map(|&v| f64::from(v)))
+            .collect();
+        for i in 0..k {
+            for j in 0..k {
+                a[i][j] += row[i] * row[j];
+            }
+            a[i][k] += row[i] * f64::from(y);
+        }
+    }
+    for c in 0..k {
+        let pivot = (c..k).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[pivot][c].abs() < 1e-9 {
+            return None;
+        }
+        a.swap(c, pivot);
+        for i in 0..k {
+            if i != c {
+                let f = a[i][c] / a[c][c];
+                for j in c..=k {
+                    a[i][j] -= f * a[c][j];
+                }
+            }
+        }
+    }
+    Some((0..k).map(|i| a[i][k] / a[i][i]).collect())
+}
+
 fn correlation(xs: &[f32], ys: &[f32]) -> f32 {
     let n = xs.len() as f32;
     let (mx, my) = (xs.iter().sum::<f32>() / n, ys.iter().sum::<f32>() / n);
@@ -1954,10 +2128,14 @@ fn correlation(xs: &[f32], ys: &[f32]) -> f32 {
     sxy / (sxx * syy).sqrt().max(1e-9)
 }
 
-fn seasons(n: u64, seed: u64) -> ExitCode {
+/// A finished run, with its teams' strength and group OVRs right after
+/// the draft, and its time (s).
+type SeasonRun = (Run, Vec<f32>, Vec<Vec<f32>>, f64);
+
+fn seasons(n: u64, seed: u64, check: bool) -> ExitCode {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
     let start = Instant::now();
-    let runs: Vec<(Run, Vec<f32>, f64)> = std::thread::scope(|s| {
+    let runs: Vec<SeasonRun> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 s.spawn(move || {
@@ -1968,8 +2146,9 @@ fn seasons(n: u64, seed: u64) -> ExitCode {
                             let mut run = Run::new(seed.wrapping_add(i), None);
                             run.auto_draft();
                             let strength = strengths(&run);
+                            let groups = group_ovrs(&run);
                             run.sim_to_end().expect("an all-CPU run finishes");
-                            (run, strength, t0.elapsed().as_secs_f64())
+                            (run, strength, groups, t0.elapsed().as_secs_f64())
                         })
                         .collect::<Vec<_>>()
                 })
@@ -1981,7 +2160,7 @@ fn seasons(n: u64, seed: u64) -> ExitCode {
             .collect()
     });
     let wall = start.elapsed().as_secs_f64();
-    let games: Vec<&GameResult> = runs.iter().flat_map(|(r, _, _)| &r.results).collect();
+    let games: Vec<&GameResult> = runs.iter().flat_map(|(r, _, _, _)| &r.results).collect();
     let summaries: Vec<(Summary, f64)> = games
         .iter()
         .map(|g| {
@@ -1999,7 +2178,7 @@ fn seasons(n: u64, seed: u64) -> ExitCode {
         runs.len(),
         games.len()
     );
-    report_bands(&summaries);
+    let values = report_bands(&summaries);
     // Injuries.
     let injuries: Vec<_> = games.iter().flat_map(|g| &g.injuries).collect();
     let weeks = |w: u8| injuries.iter().filter(|i| i.weeks == w).count() as f32;
@@ -2023,7 +2202,7 @@ fn seasons(n: u64, seed: u64) -> ExitCode {
     ] {
         for k in 0..depth {
             let (mut share, mut count) = (0.0f32, 0.0f32);
-            for (run, _, _) in &runs {
+            for (run, _, _, _) in &runs {
                 for t in 0..run.teams.len() {
                     let mut group: Vec<_> = run
                         .roster(t)
@@ -2096,7 +2275,7 @@ fn seasons(n: u64, seed: u64) -> ExitCode {
     println!("points   {}", by_weeks.join("  "));
     // How far the leaders get (per run, then averaged).
     let mut tops = [0.0f32; 5];
-    for (run, _, _) in &runs {
+    for (run, _, _, _) in &runs {
         for (k, c) in [
             Category::PassYards,
             Category::RushYards,
@@ -2124,7 +2303,14 @@ fn seasons(n: u64, seed: u64) -> ExitCode {
     // Does strength predict winning?
     let (mut xs, mut ys) = (Vec::new(), Vec::new());
     let mut champ_rank = 0.0;
-    for (run, strength, _) in &runs {
+    let (mut gx, mut gy) = (Vec::new(), Vec::new());
+    for (run, _, groups, _) in &runs {
+        for s in run.standings() {
+            gx.push(groups[s.team].clone());
+            gy.push(s.pct());
+        }
+    }
+    for (run, strength, _, _) in &runs {
         for s in run.standings() {
             xs.push(strength[s.team]);
             ys.push(s.pct());
@@ -2143,18 +2329,60 @@ fn seasons(n: u64, seed: u64) -> ExitCode {
         correlation(&xs, &ys),
         champ_rank / runs.len() as f32,
     );
+    // Which groups win games: win% per group OVR point, all groups at once
+    // (least squares), against each group's share of team strength.
+    if let Some(b) = least_squares(&gx, &gy) {
+        let weights: Vec<f32> = sim::players::Position::ALL
+            .iter()
+            .map(|&p| team::starters(p).iter().sum())
+            .collect();
+        let total: f32 = weights.iter().sum();
+        let line: Vec<String> = sim::players::Position::ALL
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                format!(
+                    "{} {:+.1}% ({:.0}%)",
+                    p.label(),
+                    b[k + 1] * 100.0,
+                    weights[k] / total * 100.0
+                )
+            })
+            .collect();
+        println!(
+            "  win% per group OVR (share of strength): {}",
+            line.join("  ")
+        );
+    }
     let done = runs
         .iter()
-        .filter(|(r, _, _)| r.stage == Stage::Done)
+        .filter(|(r, _, _, _)| r.stage == Stage::Done)
         .count();
-    let secs: f64 = runs.iter().map(|(_, _, s)| s).sum();
+    let secs: f64 = runs.iter().map(|(_, _, _, s)| s).sum();
     println!(
         "speed    {:.1} s per run (one thread), {:.1} s wall on {threads} threads; {done}/{} runs finished",
         secs / runs.len() as f64,
         wall,
         runs.len()
     );
-    ExitCode::SUCCESS
+    if !check {
+        return ExitCode::SUCCESS;
+    }
+    let mut ok = done == runs.len();
+    for ((name, lo, hi), v) in BANDS.iter().zip(values) {
+        let inside = (*lo..=*hi).contains(&v);
+        ok &= inside;
+        println!(
+            "band     {name:<22} {v:6.2}  [{lo}-{hi}]  {}",
+            if inside { "ok" } else { "OUT" }
+        );
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("bands: out of band");
+        ExitCode::FAILURE
+    }
 }
 
 fn position_is_offense(p: sim::players::Position) -> bool {

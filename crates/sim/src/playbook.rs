@@ -18,7 +18,16 @@
 //!   route gets there, not before.
 //! - A run concept names the gap it is designed to hit on the play side and
 //!   how it is blocked ([`RunScheme`]); `run_game` turns that into blocks,
-//!   pulls and the back's aiming point.
+//!   pulls and the back's aiming point. Its [`RunCarrier`] says who runs
+//!   it: the back, the QB himself (QB draw, QB power), or whichever the
+//!   QB's read of the unblocked back-side end leaves him (the zone read).
+//! - Some pass concepts are trick plays ([`PassTrick`]): a screen (the line
+//!   lets the rush through, then leads for the back), the flea flicker
+//!   (handoff, pitch back, throw deep) and the halfback pass (a toss sweep
+//!   the back pulls up and throws). The bubble screen is plain routes: a
+//!   quick throw to the slot with the receivers around him stalk-blocking.
+//! - `weight` scales how often play calling picks a concept (trick plays
+//!   are rare); `gun` concepts need a shotgun snap.
 //!
 //! [`OffenseCall::uniform`] and [`DefenseCall::uniform`] are Uniform mode
 //! (random among legal calls); Smart and Tendency modes live in `calling`.
@@ -77,6 +86,14 @@ pub enum RouteKind {
     Check,
     /// Stays in to pass block.
     Block,
+    /// A back's screen: he sets as if to block, then slips out to the
+    /// flat behind the line and waits for the ball.
+    Screen,
+    /// The slot's bubble: a step back and out, caught behind the line on
+    /// the run.
+    Bubble,
+    /// A receiver blocking the man over him for a quick screen.
+    Stalk,
 }
 
 impl RouteKind {
@@ -105,6 +122,9 @@ impl RouteKind {
             RouteKind::Angle => "angle",
             RouteKind::Check => "check",
             RouteKind::Block => "block",
+            RouteKind::Screen => "screen",
+            RouteKind::Bubble => "bubble",
+            RouteKind::Stalk => "stalk",
         }
     }
 
@@ -134,7 +154,9 @@ impl RouteKind {
             RouteKind::Wheel => &[(0.0, 5.0), (3.0, 11.0), (45.0, 13.0)],
             RouteKind::Angle => &[(0.0, 3.0), (5.0, -4.0)],
             RouteKind::Check => &[(2.0, 1.5), (4.0, 2.5)],
-            RouteKind::Block => &[],
+            RouteKind::Block | RouteKind::Stalk => &[],
+            RouteKind::Screen => &[(-3.0, 3.5), (-2.5, 6.5)],
+            RouteKind::Bubble => &[(-1.5, 2.0), (-1.0, 5.0), (2.0, 9.0)],
         }
     }
 
@@ -158,7 +180,9 @@ impl RouteKind {
             RouteKind::Shallow | RouteKind::Check => 3.0,
             RouteKind::Flat => 2.0,
             RouteKind::Swing => 1.0,
-            RouteKind::Block => 0.0,
+            RouteKind::Block | RouteKind::Stalk => 0.0,
+            RouteKind::Bubble => -1.0,
+            RouteKind::Screen => -2.5,
         }
     }
 
@@ -166,6 +190,7 @@ impl RouteKind {
     pub fn release_delay(self) -> f32 {
         match self {
             RouteKind::Check => 0.9,
+            RouteKind::Screen => 0.7,
             _ => 0.0,
         }
     }
@@ -174,6 +199,7 @@ impl RouteKind {
     /// (about when its break happens): when the QB gets to him.
     pub fn open_at(self) -> f32 {
         match self {
+            RouteKind::Bubble => 0.4,
             RouteKind::Slant => 0.8,
             RouteKind::QuickOut | RouteKind::Flat => 1.0,
             RouteKind::Swing => 1.1,
@@ -192,7 +218,8 @@ impl RouteKind {
             // to the ball a beat later.
             RouteKind::Comeback => 2.7,
             RouteKind::Wheel => 2.6,
-            RouteKind::Block => f32::INFINITY,
+            RouteKind::Screen => 1.4,
+            RouteKind::Block | RouteKind::Stalk => f32::INFINITY,
         }
     }
 }
@@ -401,6 +428,22 @@ pub struct PassConcept {
     /// Seconds after the snap before the QB will throw.
     pub read_at: f32,
     pub progression: &'static [Read],
+    pub trick: PassTrick,
+    /// How often play calling picks it, against 1 for an ordinary concept.
+    pub weight: f32,
+}
+
+/// A pass concept with a play built around it (see the module header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassTrick {
+    None,
+    /// The line pass-sets, then releases (`play`'s `SCREEN_RELEASE`) to
+    /// lead for the back.
+    Screen,
+    /// Handoff to the back, who pitches it back to the QB.
+    FleaFlicker,
+    /// A toss sweep the back pulls up and throws.
+    HalfbackPass,
 }
 
 use Read::{Back, Strong, Weak};
@@ -415,6 +458,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.5,
         read_at: 1.4,
         progression: &[Strong(1), Weak(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Smash",
@@ -424,6 +469,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.5,
         read_at: 1.1,
         progression: &[Strong(1), Strong(0), Weak(1), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Slants",
@@ -433,6 +480,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 4.5,
         read_at: 0.8,
         progression: &[Strong(0), Strong(1), Weak(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Curl-Flat",
@@ -442,6 +491,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.5,
         read_at: 1.2,
         progression: &[Strong(0), Strong(1), Weak(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Mesh",
@@ -451,6 +502,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.0,
         read_at: 1.1,
         progression: &[Strong(1), Weak(1), Back, Strong(0), Weak(0)],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Dagger",
@@ -460,6 +513,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.5,
         read_at: 1.4,
         progression: &[Strong(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Flood",
@@ -469,6 +524,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.3,
         progression: &[Strong(1), Strong(2), Strong(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Quick Outs",
@@ -478,6 +535,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 4.5,
         read_at: 0.8,
         progression: &[Strong(0), Weak(0), Strong(1), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Stick",
@@ -487,6 +546,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 5.0,
         read_at: 0.9,
         progression: &[Strong(1), Strong(2), Weak(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Levels",
@@ -496,6 +557,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.2,
         progression: &[Strong(1), Strong(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Y-Cross",
@@ -505,6 +568,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.5,
         read_at: 1.5,
         progression: &[Strong(1), Strong(2), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Drive",
@@ -514,6 +579,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.5,
         read_at: 1.1,
         progression: &[Strong(1), Strong(0), Back, Weak(1)],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Spacing",
@@ -523,6 +590,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 5.0,
         read_at: 0.9,
         progression: &[Strong(1), Strong(2), Strong(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Snag",
@@ -532,6 +601,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.0,
         read_at: 1.1,
         progression: &[Strong(0), Strong(2), Strong(1), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Mills",
@@ -541,6 +612,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.5,
         read_at: 1.5,
         progression: &[Strong(0), Strong(1), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Sail",
@@ -550,6 +623,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.4,
         progression: &[Strong(1), Strong(2), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Comebacks",
@@ -559,6 +634,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.6,
         progression: &[Strong(0), Weak(0), Strong(1), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Post-Wheel",
@@ -568,6 +645,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.5,
         progression: &[Back, Strong(0), Strong(2), Weak(1)],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Scissors",
@@ -577,6 +656,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.4,
         progression: &[Strong(1), Strong(0), Strong(2), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Slant-Flat",
@@ -586,6 +667,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 4.5,
         read_at: 0.8,
         progression: &[Strong(0), Strong(1), Weak(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Hank",
@@ -595,6 +678,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.0,
         read_at: 1.2,
         progression: &[Strong(1), Strong(0), Weak(1), Strong(2), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Texas",
@@ -604,6 +689,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.0,
         read_at: 1.1,
         progression: &[Back, Strong(1), Weak(1), Strong(0)],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Shallow Cross",
@@ -613,6 +700,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.0,
         read_at: 1.0,
         progression: &[Strong(1), Weak(0), Strong(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Outs",
@@ -622,6 +711,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.5,
         read_at: 1.3,
         progression: &[Strong(0), Weak(0), Strong(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Dig-Out",
@@ -631,6 +722,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.4,
         progression: &[Strong(0), Strong(1), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Double Ins",
@@ -640,6 +733,8 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 5.5,
         read_at: 1.0,
         progression: &[Strong(0), Weak(0), Strong(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
     },
     PassConcept {
         name: "Curls",
@@ -649,6 +744,52 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 7.0,
         read_at: 1.4,
         progression: &[Strong(0), Weak(0), Strong(1), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "RB Screen",
+        strong: [Go, Go, Go],
+        weak: [Go, Go, Hitch],
+        back: Screen,
+        drop: 7.5,
+        read_at: 1.1,
+        progression: &[Back, Strong(0)],
+        trick: PassTrick::Screen,
+        weight: 0.8,
+    },
+    PassConcept {
+        name: "Bubble Screen",
+        strong: [Stalk, Bubble, Stalk],
+        weak: [Slant, Hitch, Flat],
+        back: Check,
+        drop: 1.0,
+        read_at: 0.3,
+        progression: &[Strong(1), Weak(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 0.6,
+    },
+    PassConcept {
+        name: "Flea Flicker",
+        strong: [Go, Post, Drag],
+        weak: [Post, Go, Hitch],
+        back: Block,
+        drop: 7.0,
+        read_at: 1.9,
+        progression: &[Strong(1), Strong(0), Weak(0), Weak(1)],
+        trick: PassTrick::FleaFlicker,
+        weight: 0.12,
+    },
+    PassConcept {
+        name: "HB Pass",
+        strong: [Go, Post, Corner],
+        weak: [Post, Go, Hitch],
+        back: Block,
+        drop: 0.0,
+        read_at: 1.0,
+        progression: &[Strong(0), Strong(1), Weak(0), Strong(2)],
+        trick: PassTrick::HalfbackPass,
+        weight: 0.08,
     },
 ];
 
@@ -712,6 +853,22 @@ pub struct RunConcept {
     pub name: &'static str,
     pub gap: Gap,
     pub scheme: RunScheme,
+    pub carrier: RunCarrier,
+    /// Needs a shotgun snap.
+    pub gun: bool,
+    /// How often play calling picks it, against 1 for an ordinary concept.
+    pub weight: f32,
+}
+
+/// Who runs a run concept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunCarrier {
+    Back,
+    /// The QB keeps it by design.
+    Qb,
+    /// The zone read: the back-side end is left unblocked, and the QB
+    /// hands off or keeps it by what he does (`play`'s `READ_*`).
+    Read,
 }
 
 pub const RUN_CONCEPTS: &[RunConcept] = &[
@@ -719,76 +876,145 @@ pub const RUN_CONCEPTS: &[RunConcept] = &[
         name: "Inside Zone",
         gap: Gap::B,
         scheme: RunScheme::Zone,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Outside Zone",
         gap: Gap::D,
         scheme: RunScheme::Zone,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Power",
         gap: Gap::B,
         scheme: RunScheme::Power,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Counter",
         gap: Gap::C,
         scheme: RunScheme::Counter,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Draw",
         gap: Gap::A,
         scheme: RunScheme::Draw,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Tight Zone",
         gap: Gap::A,
         scheme: RunScheme::Zone,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Mid Zone",
         gap: Gap::C,
         scheme: RunScheme::Zone,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Power Off-Tackle",
         gap: Gap::C,
         scheme: RunScheme::Power,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Counter Inside",
         gap: Gap::B,
         scheme: RunScheme::Counter,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Trap",
         gap: Gap::B,
         scheme: RunScheme::Trap,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Duo",
         gap: Gap::A,
         scheme: RunScheme::Duo,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Iso",
         gap: Gap::B,
         scheme: RunScheme::Lead,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Lead Off-Tackle",
         gap: Gap::C,
         scheme: RunScheme::Lead,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Toss Sweep",
         gap: Gap::D,
         scheme: RunScheme::Sweep,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
     },
     RunConcept {
         name: "Split Zone",
         gap: Gap::B,
         scheme: RunScheme::SplitZone,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
+    },
+    RunConcept {
+        name: "QB Draw",
+        gap: Gap::A,
+        scheme: RunScheme::Draw,
+        carrier: RunCarrier::Qb,
+        gun: true,
+        weight: 0.35,
+    },
+    RunConcept {
+        name: "QB Power",
+        gap: Gap::B,
+        scheme: RunScheme::Power,
+        carrier: RunCarrier::Qb,
+        gun: true,
+        weight: 0.4,
+    },
+    RunConcept {
+        name: "Zone Read",
+        gap: Gap::B,
+        scheme: RunScheme::Zone,
+        carrier: RunCarrier::Read,
+        gun: true,
+        weight: 1.0,
     },
 ];
 
@@ -871,9 +1097,14 @@ impl OffenseCall {
                 concept: rng.below(PASS_CONCEPTS.len() as u32) as usize,
             }
         } else {
-            OffensePlay::Run {
-                concept: rng.below(RUN_CONCEPTS.len() as u32) as usize,
-                right: rng.chance(0.5),
+            loop {
+                let run = OffensePlay::Run {
+                    concept: rng.below(RUN_CONCEPTS.len() as u32) as usize,
+                    right: rng.chance(0.5),
+                };
+                if Self::legal(&FORMATIONS[formation], run) {
+                    break run;
+                }
             }
         };
         Self { formation, play }
@@ -881,6 +1112,16 @@ impl OffenseCall {
 
     pub fn formation(&self) -> &'static Formation {
         &FORMATIONS[self.formation]
+    }
+
+    /// Whether `play` can be run from `formation` (gun-only runs).
+    pub fn legal(formation: &Formation, play: OffensePlay) -> bool {
+        match play {
+            OffensePlay::Run { concept, .. } => {
+                !(RUN_CONCEPTS[concept].gun && formation.under_center)
+            }
+            _ => true,
+        }
     }
 
     pub fn is_pass(&self) -> bool {

@@ -12,6 +12,8 @@ export function describe(e: PlayEvent, labels: string[], tickHz: number): string
         return "Snap";
       case "Handoff":
         return `Handoff to ${who("to")}`;
+      case "Keep":
+        return `${who("qb")} keeps it`;
       case "Pitch":
         return `${who("from")} pitches to ${who("to")}`;
       case "Throw":

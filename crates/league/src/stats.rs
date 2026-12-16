@@ -8,7 +8,8 @@
 //!   - MVP: the best `offense_score`, plus `MVP_WIN` per team win.
 //!   - Offensive / Defensive Player of the Year: the best `offense_score`
 //!     (MVP excluded) and `defense_score`.
-//!   - Offensive / Defensive Rookie of the Year: the same among rookies.
+//!   - No rookie awards: every run starts with a draft, so most of the
+//!     league's best players are rookies and the awards would repeat.
 //!   - All-League team: the best at each starting slot (`ALL_LEAGUE`):
 //!     skill players and defenders by their scores, linemen, kickers and
 //!     punters by OVR among regulars (`REGULAR` of their team's snaps) and
@@ -190,8 +191,6 @@ pub struct Awards {
     pub mvp: Option<u32>,
     pub offensive_player: Option<u32>,
     pub defensive_player: Option<u32>,
-    pub offensive_rookie: Option<u32>,
-    pub defensive_rookie: Option<u32>,
     /// (slot label, player id), by position.
     pub all_league: Vec<(String, u32)>,
 }
@@ -260,8 +259,6 @@ pub fn awards(
     });
     let offensive_player = best(with().filter(|(p, _)| Some(p.id) != mvp), off);
     let defensive_player = best(with(), def);
-    let offensive_rookie = best(with().filter(|(p, _)| p.rookie), off);
-    let defensive_rookie = best(with().filter(|(p, _)| p.rookie), def);
     let regular = |p: &Player, l: &PlayerLine| {
         let Some(t) = p.team else { return false };
         let (o, d) = team_snaps[t];
@@ -315,8 +312,6 @@ pub fn awards(
         mvp,
         offensive_player,
         defensive_player,
-        offensive_rookie,
-        defensive_rookie,
         all_league,
     }
 }

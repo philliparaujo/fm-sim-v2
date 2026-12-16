@@ -13,7 +13,8 @@
 //! [`ratings`] gives the same mean for the offense, the defense and each
 //! position group (the team OVRs the screens show).
 //!
-//! Prospects: `PROSPECTS` per position (140), quality `PROSPECT_BASE` +
+//! Prospects: `PROSPECTS` per position (152, kickers and punters
+//! included), quality `PROSPECT_BASE` +
 //! `PROSPECT_SCALE` × Exp(1), at most `PROSPECT_TOP`: the first round is
 //! stars (high 80s), the first four rounds are mostly starters for
 //! someone, and the late rounds are backups.
@@ -43,8 +44,8 @@ pub const BASE: [(Position, usize); 11] = [
     (Position::P, 1),
 ];
 
-/// Draft pool: (position, prospects). 140 in all; no kickers.
-pub const PROSPECTS: [(Position, usize); 9] = [
+/// Draft pool: (position, prospects). 152 in all.
+pub const PROSPECTS: [(Position, usize); 11] = [
     (Position::Qb, 8),
     (Position::Rb, 12),
     (Position::Wr, 20),
@@ -54,6 +55,8 @@ pub const PROSPECTS: [(Position, usize); 9] = [
     (Position::Lb, 16),
     (Position::Cb, 18),
     (Position::S, 10),
+    (Position::K, 6),
+    (Position::P, 6),
 ];
 
 /// Roster caps per position (O5).
@@ -68,24 +71,30 @@ pub fn cap(position: Position) -> usize {
         Position::Lb => 7,
         Position::Cb => 7,
         Position::S => 5,
-        Position::K | Position::P => 1,
+        Position::K | Position::P => 2,
     }
 }
 
 /// How much each starting slot counts in team strength, best first.
+///
+/// Set from what wins in the sim: `harness seasons` regresses win% on every
+/// group's OVR at once, and each group's total here is halfway between the
+/// first guesses and that measurement (108 runs: per group OVR point, QB
+/// and DL about 1% of win%, RB and OL 0.6%, WR, TE and CB 0.2–0.3%, S
+/// 0.1%, LB and the specialists about nothing).
 pub fn starters(position: Position) -> &'static [f32] {
     match position {
-        Position::Qb => &[3.0],
-        Position::Rb => &[1.0],
-        Position::Wr => &[1.0, 0.9, 0.7],
-        Position::Te => &[0.8],
-        Position::Ol => &[1.0; 5],
-        Position::Dl => &[1.0; 4],
-        Position::Lb => &[0.8, 0.8, 0.6],
-        Position::Cb => &[1.0, 0.9, 0.7],
-        Position::S => &[0.8, 0.8],
-        Position::K => &[0.5],
-        Position::P => &[0.3],
+        Position::Qb => &[4.4],
+        Position::Rb => &[2.3],
+        Position::Wr => &[0.9, 0.7, 0.5],
+        Position::Te => &[1.1],
+        Position::Ol => &[0.85; 5],
+        Position::Dl => &[1.15; 4],
+        Position::Lb => &[0.5, 0.45, 0.25],
+        Position::Cb => &[0.9, 0.8, 0.5],
+        Position::S => &[0.6, 0.6],
+        Position::K => &[0.25],
+        Position::P => &[0.25],
     }
 }
 
@@ -418,11 +427,11 @@ mod tests {
         let mut rng = Pcg32::new(6, 6);
         let mut id = 1;
         let mut pool = prospects(&mut id, &mut rng);
-        assert_eq!(pool.len(), 140);
+        assert_eq!(pool.len(), 152);
         pool.sort_by_key(|p| std::cmp::Reverse(p.ovr()));
         let top = pool[0].ovr();
         let tenth = pool[9].ovr();
-        let median = pool[70].ovr();
+        let median = pool[76].ovr();
         assert!(top >= 82 && tenth > median + 8, "{top} {tenth} {median}");
     }
 }

@@ -33,6 +33,9 @@
 //!   `SCRAMBLE_GAIN` of clear ground upfield, he takes off with his `scramble`
 //!   skill times `SCRAMBLE_ODDS` per decision. He runs it like a ball carrier, still looking to
 //!   throw (to anyone open enough) until he nears the line.
+//! - A back throwing the halfback pass rolls out instead of working a
+//!   pocket, throws to whoever is open, scrambles like a runner
+//!   (`TRICK_SCRAMBLE`), and runs it if nothing is there within `TRICK_LOOK`.
 
 use crate::agents;
 use crate::events::EventKind;
@@ -113,16 +116,16 @@ const LEAD_STEPS: usize = 40;
 /// high at first, lowering as he holds it; lower still when hot or about to
 /// be hit; whatever is catchable when it's time to get rid of it.
 /// The average player's; each has his own (`Skills::open_bar`).
-pub(crate) const OPEN_EARLY: f32 = 1.3;
+pub(crate) const OPEN_EARLY: f32 = 1.6;
 const OPEN_DECAY: f32 = 0.5;
 const OPEN_LATE: f32 = 0.0;
 const OPEN_PRESSURED: f32 = -0.3;
 const OPEN_DESPERATE: f32 = -0.8;
 /// A throw longer than `DEEP_FROM` yards needs `DEEP_NEED` more room per
 /// extra yard.
-const DEEP_FROM: f32 = 20.0;
+const DEEP_FROM: f32 = 15.0;
 /// The average player's; each has his own (`Skills::deep_need`).
-pub(crate) const DEEP_NEED: f32 = 0.06;
+pub(crate) const DEEP_NEED: f32 = 0.13;
 /// Seconds to hit that count as pressured, and as about to be hit.
 const UNDER_FIRE: f32 = 0.8;
 /// The average player's; each has his own (`Skills::panic`).
@@ -137,6 +140,10 @@ const SCRAMBLE_GAIN: f32 = 6.0;
 /// Scales the passer's `scramble` skill into odds per decision (ten a
 /// second while he's under fire).
 const SCRAMBLE_ODDS: f32 = 0.35;
+/// The `scramble` skill of a back throwing the halfback pass.
+const TRICK_SCRAMBLE: f32 = 0.8;
+/// How long a back throwing the halfback pass looks before he runs it.
+const TRICK_LOOK: f32 = 0.8;
 /// A scrambler stops looking to throw this close to the line.
 const SCRAMBLE_LAST_LOOK: f32 = 1.0;
 
@@ -154,18 +161,26 @@ pub(crate) fn think(p: &mut Play) {
     let hit = time_to_hit(p, me);
     if !p.scramble && t >= concept.read_at && hit < UNDER_FIRE {
         let (_, gained) = agents::lane(p, p.qb);
-        if gained >= SCRAMBLE_GAIN
-            && p.rng
-                .chance(p.players.skills[p.qb].scramble * SCRAMBLE_ODDS)
-        {
+        // A back throwing the halfback pass is a runner first.
+        let scramble = if p.trick_passer {
+            TRICK_SCRAMBLE
+        } else {
+            p.players.skills[p.qb].scramble
+        };
+        if gained >= SCRAMBLE_GAIN && p.rng.chance(scramble * SCRAMBLE_ODDS) {
             p.scramble = true;
             p.event(EventKind::Scramble { passer: p.qb as u8 });
         }
     }
+    // Nothing there for the halfback: he runs it.
+    if p.trick_passer && !p.scramble && (p.tick - p.trick_from) as f32 * DT > TRICK_LOOK {
+        p.scramble = true;
+        p.event(EventKind::Scramble { passer: p.qb as u8 });
+    }
     if p.scramble && me.x > p.los_x() - SCRAMBLE_LAST_LOOK {
         return;
     }
-    if !p.scramble && !p.climbed && t >= concept.read_at + CLIMB_AT {
+    if !p.scramble && !p.trick_passer && !p.climbed && t >= concept.read_at + CLIMB_AT {
         // Step up, unless the middle is closing.
         p.climbed = true;
         let up = p.pocket + Vec2::new(CLIMB, 0.0);
@@ -173,7 +188,7 @@ pub(crate) fn think(p: &mut Play) {
             p.pocket = up;
         }
     }
-    if !p.scramble && t >= concept.read_at * 0.8 {
+    if !p.scramble && !p.trick_passer && t >= concept.read_at * 0.8 {
         drift(p, me);
         if hit < sk.feel {
             move_in_pocket(p, me, hit);
@@ -219,7 +234,8 @@ pub(crate) fn think(p: &mut Play) {
 
     let r = p.progression[p.read_index];
     p.eyes = Some(r);
-    if t >= open_at(p, r) - sk.anticipate {
+    // A trick passer throws to whoever is open now: the fake was the timing.
+    if t >= open_at(p, r) - sk.anticipate || p.trick_passer {
         let plan = plan_for(p, r);
         if let Some(plan) = plan
             && plan.open >= need + deep(&plan, sk.deep_need)

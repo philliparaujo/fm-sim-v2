@@ -54,7 +54,7 @@
 
 use crate::math::{Vec2, side_sign};
 use crate::personnel::Role;
-use crate::play::{BlockKind, Job, Play};
+use crate::play::{BlockKind, Job, Phase, Play};
 use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
@@ -113,7 +113,7 @@ const SET_ABSORB: f32 = 0.9;
 /// The average player's; each has his own (`Skills::mirror_lead`).
 pub(crate) const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
-const RUN_DRIFT: f32 = 0.015;
+const RUN_DRIFT: f32 = -0.01;
 const RUN_SPREAD: f32 = 0.16;
 const NEAR_BALL: f32 = 0.25;
 const NEAR_BALL_RANGE: f32 = 2.5;
@@ -328,7 +328,7 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
 /// A free blocker beside a teammate's block lends a hand (a double team),
 /// except in a draw's pass set, which invites the rush.
 pub(crate) fn help(p: &mut Play) {
-    let draw_set = p.scheme == Some(RunScheme::Draw) && p.holder == Some(p.qb);
+    let draw_set = p.scheme == Some(RunScheme::Draw) && p.phase == Phase::Backfield;
     for d in DEFENSE {
         let Some(mut c) = p.contest[d] else {
             continue;
@@ -443,7 +443,7 @@ fn across(dir: Vec2, side: f32) -> Vec2 {
 pub(crate) fn pass_set(p: &Play, b: usize, d: usize, qb: Vec2) -> Goal {
     // Mirror: play where the rusher is going, not where he is.
     let them = p.players.pos[d] + p.players.vel[d] * p.players.skills[b].mirror_lead;
-    let draw_set = p.scheme == Some(RunScheme::Draw) && p.holder == Some(p.qb);
+    let draw_set = p.scheme == Some(RunScheme::Draw) && p.phase == Phase::Backfield;
     let to_qb = if draw_set {
         Vec2::new(-0.4, side_sign(p.ball_y() - them.y)).normalized_or_zero()
     } else {

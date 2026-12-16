@@ -282,7 +282,7 @@ pub(crate) fn fit_goal(p: &Play, d: usize, gap: usize, contain: bool) -> Option<
         _ => p.ball.pos.xy(),
     };
     let los = p.los_x();
-    let handed_off = p.holder.is_some_and(|h| h != p.qb);
+    let handed_off = p.phase == Phase::Run && p.holder.is_some();
     if handed_off && (ball.x > los + PAST_LINE || me.distance(ball) < CLOSE) {
         return None;
     }
@@ -368,6 +368,12 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
     let fullback = OFFENSE
         .clone()
         .find(|&i| p.roles[i] == Role::Fb && i != carrier);
+    // On a QB run the back is a blocker: he kicks out or leads.
+    let lead_back = if carrier == p.qb {
+        OFFENSE.clone().find(|&i| p.roles[i] == Role::Rb)
+    } else {
+        None
+    };
     let play_te = line
         .iter()
         .copied()
@@ -375,7 +381,7 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
         .max_by(|&a, &b| (p.players.pos[a].y * side).total_cmp(&(p.players.pos[b].y * side)));
     let any_te = line.iter().copied().find(|&i| p.roles[i].is_tight_end());
     let (kicker, kicked) = match concept.scheme {
-        RunScheme::Power => (fullback.or(play_te), emol),
+        RunScheme::Power => (fullback.or(lead_back).or(play_te), emol),
         RunScheme::Counter => (Some(pullers[0]), emol),
         RunScheme::Trap => (Some(pullers[0]), tackle.or(emol)),
         RunScheme::Lead => (fullback.or(play_te), backer.or(emol)),

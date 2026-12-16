@@ -46,8 +46,6 @@
     ["mvp", "Most Valuable Player"],
     ["offensive_player", "Offensive Player of the Year"],
     ["defensive_player", "Defensive Player of the Year"],
-    ["offensive_rookie", "Offensive Rookie of the Year"],
-    ["defensive_rookie", "Defensive Rookie of the Year"],
   ];
   const fmt = (label: string, v: number) => (label === "Passer rating" || label === "Punt average" ? v.toFixed(1) : String(Math.round(v)));
 </script>

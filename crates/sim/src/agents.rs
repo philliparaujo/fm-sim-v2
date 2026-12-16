@@ -43,7 +43,7 @@ use crate::duel;
 use crate::kicking;
 use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
-use crate::play::{BlockKind, Job, Phase, Play};
+use crate::play::{BlockKind, Flea, Job, Phase, Play};
 use crate::playbook::{OffensePlay, RouteKind, RunScheme};
 use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Position, Side};
 use crate::qb;
@@ -81,6 +81,7 @@ const STALK: f32 = 1.0;
 pub(crate) const LEAD_CAP: f32 = 0.6;
 
 pub(crate) fn think(p: &mut Play) {
+    p.release_screen();
     promote_pending(p);
     advance_routes(p);
     retarget_blocks(p);
@@ -128,7 +129,13 @@ fn promote_pending(p: &mut Play) {
     if p.phase == Phase::Backfield {
         for d in DEFENSE {
             if let Job::Man { man, .. } = p.job[d]
-                && matches!(p.job[man], Job::Block { .. })
+                && matches!(
+                    p.job[man],
+                    Job::Block {
+                        kind: BlockKind::Pass,
+                        ..
+                    }
+                )
             {
                 let y = p.players.pos[d].y;
                 let lane = side_sign(y - p.ball_y());
@@ -206,7 +213,10 @@ fn retarget_blocks(p: &mut Play) {
         };
         let pick = DEFENSE
             .filter(|&d| {
-                p.engaged[d].is_none() && threat(d) && p.players.pos[d].distance(me) < range
+                p.engaged[d].is_none()
+                    && threat(d)
+                    && p.blockable(d)
+                    && p.players.pos[d].distance(me) < range
             })
             .min_by(|&a, &c| {
                 p.players.pos[a]
@@ -289,6 +299,8 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             // Feet set while he throws.
             Phase::Backfield if p.windup.is_some() => Some(Goal::arrive(me)),
             Phase::Backfield if p.scramble => Some(steer(p, i)),
+            // The flea flicker's handoff first.
+            Phase::Backfield if p.flea == Some(Flea::Mesh) => Some(Goal::arrive(p.qb_mesh)),
             Phase::Backfield if p.is_pass() => Some(Goal::arrive(p.pocket)),
             Phase::Backfield => Some(Goal::arrive(p.qb_mesh)),
             _ => None,
@@ -304,6 +316,11 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             target,
             anchor,
         } => Some(block_goal(p, i, *kind, *target, *anchor)),
+        // A QB keeping it by design shows pass (or steps to the play)
+        // until he goes.
+        Job::Carrier if i == p.qb && (p.tick < p.carrier_start || p.holder != Some(i)) => {
+            Some(Goal::arrive(p.qb_mesh))
+        }
         Job::Carrier if p.tick < p.carrier_start => Some(Goal::arrive(me)),
         // To the mesh until he has the ball, then for the hole.
         Job::Carrier => Some(if p.holder != Some(i) && p.toss.is_some() {
@@ -341,9 +358,14 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
 }
 
 /// Where the passer is: what rushers go after (a rusher fooled by a draw
-/// keeps after him) and what pass blockers protect.
+/// keeps after him, or after the spot he showed pass from once he takes
+/// off on a QB draw) and what pass blockers protect.
 fn qb_spot(p: &Play) -> Vec2 {
-    p.players.pos[p.qb]
+    if p.draw_runner(p.qb) {
+        p.qb_mesh
+    } else {
+        p.players.pos[p.qb]
+    }
 }
 
 fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor: Vec2) -> Goal {
@@ -425,7 +447,7 @@ fn rush_goal(p: &Play, i: usize, lane: f32, edge: bool, via: Option<(Vec2, u32)>
     // An edge rusher who has beaten his man bends the corner: straight at
     // the QB, where he'll be.
     let free = p.past_block & (1 << i) != 0 && p.contest[i].is_none();
-    let target = if free {
+    let target = if free && !p.draw_runner(p.qb) {
         let q = p.players.pos[p.qb];
         let lead = (me.distance(q) / p.players.phys[i].speed).min(0.5);
         q + p.players.vel[p.qb] * lead

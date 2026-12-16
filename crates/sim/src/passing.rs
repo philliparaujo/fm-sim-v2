@@ -91,7 +91,7 @@ const RIVAL_DEFENSE: f32 = 0.5;
 /// Defenders catch less of what they touch: they break on it rather than
 /// expect it.
 /// The average player's; each has his own (`Skills::pick`).
-pub(crate) const DEFENDER_HANDS: f32 = 0.6;
+pub(crate) const DEFENDER_HANDS: f32 = 0.8;
 /// A defender playing a ball that comes over his shoulder.
 /// The average player's; each has his own (`Skills::over_shoulder`).
 pub(crate) const FROM_BEHIND: f32 = 0.45;

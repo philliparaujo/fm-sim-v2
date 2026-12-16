@@ -17,7 +17,9 @@
 //! and one pass, each with its own formation; on defense one pressure look
 //! (Cover 0 or 1, the all-out blitz at least `BLITZ_SHARE` of the time),
 //! one single-high zone and one two-high shell, each with its own package.
-//! The one Smart weighs highest is listed first, as the recommendation.
+//! The first is drawn exactly as Smart would call the snap, and is the
+//! recommendation: a coach who always takes it plays as the AI would
+//! (`harness coach`). The others are the alternatives to it.
 //!
 //! Smart's knobs:
 //! - Pass share by situation (`pass_share`): long yardage throws, short
@@ -261,8 +263,25 @@ pub fn offense_call(
             concept: pick(&w.concepts, rng),
         }
     } else {
+        // Only the runs this formation can run.
+        let runs: Vec<f32> = w
+            .runs
+            .iter()
+            .enumerate()
+            .map(|(concept, &x)| {
+                let run = OffensePlay::Run {
+                    concept,
+                    right: true,
+                };
+                if OffenseCall::legal(&FORMATIONS[formation], run) {
+                    x
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         OffensePlay::Run {
-            concept: pick(&w.runs, rng),
+            concept: pick(&runs, rng),
             right: rng.chance(0.5),
         }
     };
@@ -270,7 +289,7 @@ pub fn offense_call(
 }
 
 /// Coach mode: three of Smart's calls, at least one run and one pass,
-/// drawn by its weights; the one it weighs highest first.
+/// drawn by its weights; the first, Smart's own call, is the recommendation.
 pub fn offense_options(
     tend: &Tendencies,
     memory: &Memory,
@@ -308,21 +327,28 @@ pub fn offense_options(
             .collect();
         all.swap_remove(pick(&weights, rng))
     };
+    // The first is Smart's own call, the recommendation.
     let first = draw(&mut all, None, rng);
     let second = draw(&mut all, Some(!first.1), rng);
     let third = draw(&mut all, None, rng);
-    let mut picks = [first, second, third];
-    picks.sort_by(|a, b| b.0.total_cmp(&a.0));
-    picks.map(|(_, pass, i)| OffenseCall {
-        formation: pick(&w.formations[usize::from(pass)], rng),
-        play: if pass {
+    [first, second, third].map(|(_, pass, i)| {
+        let play = if pass {
             OffensePlay::Pass { concept: i }
         } else {
             OffensePlay::Run {
                 concept: i,
                 right: rng.chance(0.5),
             }
-        },
+        };
+        let formations: Vec<f32> = w.formations[usize::from(pass)]
+            .iter()
+            .zip(FORMATIONS)
+            .map(|(&x, f)| if OffenseCall::legal(f, play) { x } else { 0.0 })
+            .collect();
+        OffenseCall {
+            formation: pick(&formations, rng),
+            play,
+        }
     })
 }
 
@@ -352,8 +378,9 @@ pub fn defense_call(
 }
 
 /// Coach mode on defense: a pressure look, a single-high zone and a
-/// two-high shell, each drawn by Smart's weights with its own package; the
-/// one it weighs highest first.
+/// two-high shell, each drawn by Smart's weights with its own package.
+/// The first is Smart's own call (the recommendation); the other two fill
+/// in the families it isn't.
 pub fn defense_options(
     tend: &Tendencies,
     memory: &Memory,
@@ -363,30 +390,35 @@ pub fn defense_options(
 ) -> [DefenseCall; 3] {
     let (packages, coverages) = defense_weights(tend, Some(memory), Some(sit), personnel);
     let groups: [fn(Coverage) -> bool; 3] = [pressure, |c| c == Coverage::Cover3, two_high];
-    let mut picks = groups.map(|in_group| {
-        let mut w: Vec<f32> = Coverage::ALL
-            .iter()
-            .zip(&coverages)
-            .map(|(&c, &x)| if in_group(c) { x.max(1e-6) } else { 0.0 })
-            .collect();
-        if in_group(Coverage::Cover0) {
-            // The blitz shows up often enough to be a real option.
-            let total: f32 = w.iter().sum();
-            let floor = BLITZ_SHARE / (1.0 - BLITZ_SHARE) * (total - w[0]);
-            w[0] = w[0].max(floor);
-        }
-        let c = pick(&w, rng);
-        let p = pick(&packages, rng);
-        (
-            coverages[c] * packages[p],
+    let own = DefenseCall {
+        package: DefPackage::ALL[pick(&packages, rng)],
+        coverage: Coverage::ALL[pick(&coverages, rng)],
+    };
+    let mut others = groups
+        .into_iter()
+        .filter(|in_group| !in_group(own.coverage))
+        .map(|in_group| {
+            let mut w: Vec<f32> = Coverage::ALL
+                .iter()
+                .zip(&coverages)
+                .map(|(&c, &x)| if in_group(c) { x.max(1e-6) } else { 0.0 })
+                .collect();
+            if in_group(Coverage::Cover0) {
+                // The blitz shows up often enough to be a real option.
+                let total: f32 = w.iter().sum();
+                let floor = BLITZ_SHARE / (1.0 - BLITZ_SHARE) * (total - w[0]);
+                w[0] = w[0].max(floor);
+            }
+            let c = pick(&w, rng);
+            let p = pick(&packages, rng);
             DefenseCall {
                 package: DefPackage::ALL[p],
                 coverage: Coverage::ALL[c],
-            },
-        )
-    });
-    picks.sort_by(|a, b| b.0.total_cmp(&a.0));
-    picks.map(|(_, call)| call)
+            }
+        });
+    let second = others.next().expect("two other families");
+    let third = others.next().expect("two other families");
+    [own, second, third]
 }
 
 /// An index drawn with chance proportional to its weight.
@@ -455,7 +487,7 @@ impl OffenseWeights {
             .enumerate()
             .map(|(i, c)| {
                 let depth = c.depth();
-                let mut w = exp((tend.deep - 0.5) * (depth - 9.0) / 4.0);
+                let mut w = c.weight * exp((tend.deep - 0.5) * (depth - 9.0) / 4.0);
                 if let Some(s) = sit {
                     if s.down >= 3 && depth < s.distance {
                         w *= SHORT_OF_STICKS;
@@ -474,17 +506,23 @@ impl OffenseWeights {
                 w
             })
             .collect();
-        let inside_n = RUN_CONCEPTS.iter().filter(|c| c.gap.depth() <= 1).count() as f32;
-        let outside_n = RUN_CONCEPTS.len() as f32 - inside_n;
+        // The inside and outside shares are split by weight.
+        let inside_n: f32 = RUN_CONCEPTS
+            .iter()
+            .filter(|c| c.gap.depth() <= 1)
+            .map(|c| c.weight)
+            .sum();
+        let outside_n = RUN_CONCEPTS.iter().map(|c| c.weight).sum::<f32>() - inside_n;
         let runs = RUN_CONCEPTS
             .iter()
             .map(|c| {
                 let inside = c.gap.depth() <= 1;
-                let mut w = if inside {
-                    (1.0 - tend.outside) / inside_n
-                } else {
-                    tend.outside / outside_n
-                };
+                let mut w = c.weight
+                    * if inside {
+                        (1.0 - tend.outside) / inside_n
+                    } else {
+                        tend.outside / outside_n
+                    };
                 if let Some(s) = sit {
                     if s.distance <= 2.0 {
                         w *= if inside { 1.5 } else { 0.7 };
