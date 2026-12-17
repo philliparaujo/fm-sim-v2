@@ -319,12 +319,10 @@
           sound.roar(1);
           break;
         case "Touchdown":
-          sound.whistle();
           sound.roar(1);
           sound.sting();
           break;
         case "Safety":
-          sound.whistle();
           sound.roar(0.8);
           break;
         case "FieldGoal":
@@ -338,14 +336,7 @@
         case "Kick":
           sound.kick();
           break;
-        case "OutOfBounds":
-          if (speed <= 1) sound.whistle();
-          break;
       }
-    }
-    // The routine end-of-play whistle only at normal speed: faster, it's every second.
-    if (speed <= 1 && events.some((e) => e.type === "Tackle" || e.type === "Sack" || e.type === "Incomplete" || e.type === "Downed")) {
-      sound.whistle();
     }
   }
 
@@ -572,7 +563,8 @@
       <!-- The score bug. -->
       <div class="bug bc">
         {#each [1, 0] as k (k)}
-          <div class="side" style:background={colors[k]} style:color={ink(colors[k])}>
+          <div class="side" class:mine={teams[k] === session.human} style:background={colors[k]} style:color={ink(colors[k])}>
+            {#if teams[k] === session.human}<span class="you" title="Your team">YOU</span>{/if}
             <span class="abbr">{t[k].abbr}</span>
             <span class="tos">
               {#each [0, 1, 2] as n (n)}<i class:used={n >= info.timeouts[k]}></i>{/each}
@@ -825,6 +817,23 @@
     font-weight: 800;
     min-width: 1.6rem;
     text-align: right;
+  }
+  .side.mine {
+    box-shadow: inset 0 -4px 0 var(--gold);
+  }
+  .side .you {
+    position: absolute;
+    left: 50%;
+    top: -1.25rem;
+    transform: translateX(-50%);
+    padding: 0 0.5rem;
+    background: var(--gold);
+    color: #111;
+    font-size: 0.8rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    line-height: 1.25rem;
+    border-radius: 3px 3px 0 0;
   }
   .side .ball {
     position: absolute;

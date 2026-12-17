@@ -21,8 +21,10 @@
 //!   covered gets a quick glance; others get `READ_TIME`.
 //! - Hot: if a rusher comes free early, he goes straight to his quickest
 //!   route and takes what's there.
-//! - When he's late or about to be hit, he throws the best of all his reads.
-//!   If nothing is catchable, he throws it away.
+//! - When he's late, he throws the best of all his reads. About to be hit, he
+//!   throws the best of those in front of where he's looking
+//!   (`PANIC_VIEW_COS`): no time to turn and find the checkdown. If nothing
+//!   is catchable, he throws it away.
 //! - Throwing takes `THROW_MOTION` from deciding to release. He re-aims at
 //!   release, but he's committed, and a rusher who gets there first sacks him.
 //! - He feels pressure he can see. A defender coming from behind his line of
@@ -130,6 +132,10 @@ pub(crate) const DEEP_NEED: f32 = 0.13;
 const UNDER_FIRE: f32 = 0.8;
 /// The average player's; each has his own (`Skills::panic`).
 pub(crate) const PANIC: f32 = 0.35;
+/// About to be hit he has no time to turn his head: he only throws to
+/// receivers within this angle (cosine) of where he's looking, so 0 is
+/// anyone in front of his shoulders.
+const PANIC_VIEW_COS: f32 = 0.0;
 /// He checks for a free rusher at this time, and gets the ball out by `LATE`.
 const HOT_CHECK: f32 = 0.5;
 /// The average player's; each has his own (`Skills::late`).
@@ -253,10 +259,19 @@ pub(crate) fn think(p: &mut Play) {
 
     if hit < sk.panic || t > late {
         let deep = |plan: &ThrowPlan| deep(plan, sk.deep_need);
+        let looking = (p.players.pos[r] - me).normalized_or_zero();
+        // A back throwing the halfback pass is rolling out facing the field.
+        let in_view = |o: usize| {
+            t > late
+                || p.trick_passer
+                || o == r
+                || (p.players.pos[o] - me).normalized_or_zero().dot(looking) >= PANIC_VIEW_COS
+        };
         let best = p
             .progression
             .clone()
             .into_iter()
+            .filter(|&o| in_view(o))
             .filter_map(|r| plan_for(p, r))
             .max_by(|a, b| (a.open - deep(a)).total_cmp(&(b.open - deep(b))));
         match best {

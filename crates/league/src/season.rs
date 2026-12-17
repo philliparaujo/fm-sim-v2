@@ -37,6 +37,7 @@ use sim::wear::{Injury, Wear};
 use crate::config::LeagueConfig;
 use crate::depth;
 use crate::draft::{self, Draft, Pick};
+use crate::names;
 use crate::player::{DraftSlot, Player, number_for};
 use crate::schedule::{self, Schedule};
 use crate::stats::{self, Awards, SeasonStats};
@@ -100,6 +101,9 @@ pub struct Standing {
     pub division_wins: u32,
     pub division_losses: u32,
     pub division_ties: u32,
+    /// The current run of results: "W3", "L1", "T1" ("" before a game).
+    #[serde(default)]
+    pub streak: String,
 }
 
 impl Standing {
@@ -231,6 +235,14 @@ impl Run {
         // A plan from before game plans named its install: it game-planned.
         if let Some(teams) = v.get_mut("teams").and_then(|t| t.as_array_mut()) {
             for t in teams {
+                // Retired (turf-green) colors become their replacements.
+                if let Some(colors) = t.get_mut("colors").and_then(|c| c.as_array_mut())
+                    && let Some((_, (c1, c2))) = names::RETIRED_COLORS
+                        .iter()
+                        .find(|(old, _)| colors.first().and_then(|c| c.as_str()) == Some(old))
+                {
+                    *colors = vec![(*c1).into(), (*c2).into()];
+                }
                 if let Some(plan) = t.get_mut("training").and_then(|p| p.as_object_mut())
                     && !plan.contains_key("game_plan")
                 {
@@ -1045,6 +1057,18 @@ impl Run {
                 s.wins += w;
                 s.losses += l;
                 s.ties += d;
+                let kind = if w == 1 {
+                    'W'
+                } else if l == 1 {
+                    'L'
+                } else {
+                    'T'
+                };
+                let run = match s.streak.strip_prefix(kind) {
+                    Some(n) => n.parse::<u32>().unwrap_or(0) + 1,
+                    None => 1,
+                };
+                s.streak = format!("{kind}{run}");
                 if same {
                     s.division_wins += w;
                     s.division_losses += l;

@@ -38,6 +38,8 @@ export type HallEntry = {
   champion: string;
   /** Awards your players won: "MVP: J. Smith (QB)". */
   honors: string[];
+  /** Cleared from the hall (kept so the run doesn't enter it again). */
+  removed?: boolean;
 };
 
 let opened: Promise<IDBDatabase> | null = null;
@@ -92,14 +94,25 @@ export async function newSlot(): Promise<number> {
   return runs.reduce((m, r) => Math.max(m, r.id), 0) + 1;
 }
 
+async function allHall(): Promise<HallEntry[]> {
+  return request((await store("hall", "readonly")).getAll() as IDBRequest<HallEntry[]>);
+}
+
 export async function listHall(): Promise<HallEntry[]> {
-  const all = await request((await store("hall", "readonly")).getAll() as IDBRequest<HallEntry[]>);
-  return all.sort((a, b) => b.date - a.date);
+  return (await allHall()).filter((e) => !e.removed).sort((a, b) => b.date - a.date);
+}
+
+/** Takes runs out of the hall: all of them, or the one with `id`. They stay
+ * on file, hidden, so a finished run that's reopened doesn't enter again. */
+export async function removeHall(id?: number): Promise<void> {
+  const gone = (await allHall()).filter((e) => id === undefined || e.id === id);
+  const s = await store("hall", "readwrite");
+  await Promise.all(gone.map((e) => request(s.put({ ...e, removed: true }))));
 }
 
 /** Adds a finished run, once. */
 export async function addHall(entry: HallEntry): Promise<void> {
-  const all = await listHall();
+  const all = await allHall();
   if (all.some((e) => e.slot === entry.slot && e.seed === entry.seed)) return;
   await request((await store("hall", "readwrite")).add(entry));
 }

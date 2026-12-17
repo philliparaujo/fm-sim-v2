@@ -180,3 +180,17 @@ table.stats th {
   color: var(--muted);
   font-weight: 600;
 }
+
+/* Marks a divisional game. */
+.div-tag {
+  margin-left: 0.4rem;
+  vertical-align: middle;
+  padding: 0 0.3rem;
+  border: 1px solid var(--gold);
+  border-radius: 3px;
+  color: var(--gold);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+}

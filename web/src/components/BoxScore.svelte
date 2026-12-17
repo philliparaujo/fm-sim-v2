@@ -130,15 +130,16 @@
       const top = (keep: (l: PlayerLine) => boolean, key: (l: PlayerLine) => number, count: number) =>
         side.filter(keep).sort((a, b) => key(b) - key(a)).slice(0, count);
       const out: Lead[] = [];
+      /** ", 2 TD", or nothing when there were none. */
+      const opt = (v: number, what: string) => (v ? `, ${v} ${what}` : "");
       for (const l of top((l) => l.pass_attempts > 0, (l) => l.pass_attempts, 1)) {
-        const int = l.interceptions_thrown ? `, ${l.interceptions_thrown} INT` : "";
-        out.push(["Passing", l, `${l.completions}/${l.pass_attempts}, ${n(l.pass_yards)} yds, ${l.pass_tds} TD${int}`]);
+        out.push(["Passing", l, `${l.completions}/${l.pass_attempts}, ${n(l.pass_yards)} yds${opt(l.pass_tds, "TD")}${opt(l.interceptions_thrown, "INT")}`]);
       }
       for (const l of top((l) => l.rushes > 0, (l) => l.rush_yards, 1)) {
-        out.push(["Rushing", l, `${l.rushes} car, ${n(l.rush_yards)} yds (${(l.rush_yards / Math.max(1, l.rushes)).toFixed(1)}), ${l.rush_tds} TD`]);
+        out.push(["Rushing", l, `${l.rushes} car, ${n(l.rush_yards)} yds${opt(l.rush_tds, "TD")}`]);
       }
       for (const l of top((l) => l.receptions > 0, (l) => l.receiving_yards, 2)) {
-        out.push(["Receiving", l, `${l.receptions} rec (${l.targets} tgt), ${n(l.receiving_yards)} yds, ${l.receiving_tds} TD`]);
+        out.push(["Receiving", l, `${l.receptions} rec, ${n(l.receiving_yards)} yds${opt(l.receiving_tds, "TD")}`]);
       }
       return out;
     }),

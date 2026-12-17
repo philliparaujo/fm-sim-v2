@@ -176,27 +176,34 @@
   type Totals = { games: number; for: Partial<TeamStats>; against: Partial<TeamStats> };
   const totals = $derived(after(rev, () => parse<Totals[]>(session.league.teamTotals())));
   const standings = $derived(after(rev, () => parse<Standing[]>(session.league.standings())));
-  type TeamCol = { key: string; label: string; get: (t: number) => number; digits?: number; title?: string; low?: boolean };
+  type TeamCol = { key: string; label: string; get: (t: number) => number; digits?: number; title?: string; low?: boolean; signed?: boolean };
   const tv = (t: number, side: "for" | "against", k: string) => (totals[t]?.[side]?.[k] as number | undefined) ?? 0;
   const g = (t: number) => Math.max(1, totals[t]?.games ?? 0);
   const net = (t: number, side: "for" | "against") => tv(t, side, "pass_yards") - tv(t, side, "sack_yards");
+  const yards = (t: number, side: "for" | "against") => net(t, side) + tv(t, side, "rush_yards");
+  const turnovers = (t: number, side: "for" | "against") => tv(t, side, "interceptions") + tv(t, side, "fumbles_lost");
   const standing = (t: number) => standings.find((s) => s.team === t);
+  const points = (t: number) => (standing(t)?.points_for ?? 0) - (standing(t)?.points_against ?? 0);
   const TEAM_COLS: TeamCol[] = [
     { key: "ovr", label: "OVR", get: (t) => session.teams[t].ovr.overall },
     { key: "ppg", label: "Pts/G", get: (t) => (standing(t)?.points_for ?? 0) / g(t), digits: 1 },
     { key: "oppg", label: "Opp/G", get: (t) => (standing(t)?.points_against ?? 0) / g(t), digits: 1, low: true },
-    { key: "ypg", label: "Yds/G", get: (t) => (net(t, "for") + tv(t, "for", "rush_yards")) / g(t), digits: 1 },
+    { key: "pdiff", label: "Pt diff/G", get: (t) => points(t) / g(t), digits: 1, signed: true, title: "Points scored minus allowed, a game" },
+    { key: "ypg", label: "Yds/G", get: (t) => yards(t, "for") / g(t), digits: 1 },
     { key: "pass", label: "Pass/G", get: (t) => net(t, "for") / g(t), digits: 1 },
     { key: "rush", label: "Rush/G", get: (t) => tv(t, "for", "rush_yards") / g(t), digits: 1 },
-    { key: "ypp", label: "Y/Play", get: (t) => (net(t, "for") + tv(t, "for", "rush_yards")) / Math.max(1, tv(t, "for", "plays")), digits: 2 },
+    { key: "ypp", label: "Y/Play", get: (t) => yards(t, "for") / Math.max(1, tv(t, "for", "plays")), digits: 2 },
     { key: "third", label: "3rd%", get: (t) => (100 * tv(t, "for", "third_conversions")) / Math.max(1, tv(t, "for", "third_downs")), digits: 1 },
-    { key: "aypg", label: "Yds/G allowed", get: (t) => (net(t, "against") + tv(t, "against", "rush_yards")) / g(t), digits: 1, low: true },
+    { key: "aypg", label: "Yds/G allowed", get: (t) => yards(t, "against") / g(t), digits: 1, low: true },
     { key: "apass", label: "Pass/G allowed", get: (t) => net(t, "against") / g(t), digits: 1, low: true },
     { key: "arush", label: "Rush/G allowed", get: (t) => tv(t, "against", "rush_yards") / g(t), digits: 1, low: true },
+    { key: "aypp", label: "Y/Play allowed", get: (t) => yards(t, "against") / Math.max(1, tv(t, "against", "plays")), digits: 2, low: true },
+    { key: "ydiff", label: "Yd diff/G", get: (t) => (yards(t, "for") - yards(t, "against")) / g(t), digits: 1, signed: true, title: "Yards gained minus allowed, a game" },
     { key: "sacks", label: "Sacks", get: (t) => tv(t, "against", "sacks"), title: "Sacks by its defense" },
     { key: "sacked", label: "Sacked", get: (t) => tv(t, "for", "sacks"), low: true, title: "Times its QBs were sacked" },
-    { key: "take", label: "Takeaways", get: (t) => tv(t, "against", "interceptions") + tv(t, "against", "fumbles_lost") },
-    { key: "give", label: "Giveaways", get: (t) => tv(t, "for", "interceptions") + tv(t, "for", "fumbles_lost"), low: true },
+    { key: "take", label: "Takeaways", get: (t) => turnovers(t, "against") },
+    { key: "give", label: "Giveaways", get: (t) => turnovers(t, "for"), low: true },
+    { key: "todiff", label: "TO diff", get: (t) => turnovers(t, "against") - turnovers(t, "for"), signed: true, title: "Takeaways minus giveaways" },
   ];
   const teamRows = $derived.by(() => {
     void totals;
@@ -300,7 +307,7 @@
             {#each TEAM_COLS as c (c.key)}
               {@const r = teamRank(c, id)}
               <td class:top={r <= 3} class:bottom={r > session.teams.length - 3} title="{c.label}: {r} of {session.teams.length}">
-                {#if c.key === "ovr"}<Ovr ovr={c.get(id)} size="0.75rem" />{:else}{fmt(c.get(id), c.digits)}{/if}
+                {#if c.key === "ovr"}<Ovr ovr={c.get(id)} size="0.75rem" />{:else}{c.signed && c.get(id) > 0 ? "+" : ""}{fmt(c.get(id), c.digits)}{/if}
               </td>
             {/each}
           </tr>

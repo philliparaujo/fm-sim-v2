@@ -923,7 +923,7 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
     let has = |m: Move| moves.contains(&m);
     let skills = Skills {
         arm: lerp(18.0, 32.0, at(Thp)),
-        accuracy: lerp(0.075, 0.02, at(Tha)),
+        accuracy: lerp(0.069, 0.0185, at(Tha)),
         hands: (1.0 - (1.0 - hands) * (DROPS.0 - DROPS.1 * at(Cth))).clamp(0.1, 0.995),
         reach: reach + taller * 0.012,
         height: hand_height + taller * 0.033,

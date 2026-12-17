@@ -3,7 +3,7 @@
   // and the hall of fame (P5).
   import { onMount } from "svelte";
   import { League, Session, ink, parse, type Team } from "../lib/league";
-  import { deleteRun, listHall, listRuns, loadRun, newSlot, type HallEntry, type RunSlot } from "../lib/store";
+  import { deleteRun, listHall, listRuns, loadRun, newSlot, removeHall, type HallEntry, type RunSlot } from "../lib/store";
 
   let { onstart }: { onstart: (s: Session) => void } = $props();
 
@@ -62,6 +62,18 @@
   async function remove(id: number) {
     if (!confirm("Delete this run? This can't be undone.")) return;
     await deleteRun(id);
+    await refresh();
+  }
+
+  async function forget(id: number | undefined) {
+    if (id === undefined || !confirm("Remove this season from the hall of fame?")) return;
+    await removeHall(id);
+    await refresh();
+  }
+
+  async function forgetAll() {
+    if (!confirm(`Clear all ${hall.length} seasons from the hall of fame? This can't be undone.`)) return;
+    await removeHall();
     await refresh();
   }
 
@@ -142,7 +154,10 @@
       </section>
 
       <section class="felt-panel">
-        <h2 class="bc">Hall of fame</h2>
+        <h2 class="bc hall-head">
+          Hall of fame
+          {#if hall.length}<button class="clear" onclick={forgetAll}>Clear all</button>{/if}
+        </h2>
         {#each hall as h (h.id)}
           <div class="hall">
             <i style:background="linear-gradient(135deg, {h.colors[0]} 50%, {h.colors[1]} 50%)"></i>
@@ -152,6 +167,7 @@
               {#each h.honors as honor (honor)}<div class="muted small">{honor}</div>{/each}
               <div class="muted small">seed {h.seed} · {new Date(h.date).toLocaleDateString()}</div>
             </div>
+            <button onclick={() => forget(h.id)} aria-label="Remove from the hall of fame">✕</button>
           </div>
         {:else}
           <p class="muted small">Finish a season to enter the hall.</p>
@@ -268,6 +284,15 @@
     width: 1.4rem;
     height: 1.4rem;
     border-radius: 3px;
+  }
+  .hall-head {
+    display: flex;
+    align-items: center;
+  }
+  .hall-head .clear {
+    margin-left: auto;
+    font-family: inherit;
+    font-size: 0.75rem;
   }
   .finish {
     font-size: 0.85rem;

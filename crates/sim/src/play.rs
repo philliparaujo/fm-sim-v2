@@ -31,7 +31,8 @@
 //! (`run_game`). On a pass the back whose concept has him check-release
 //! stays in to block instead when the front shows `STAY_IN_FRONT` or more
 //! defenders on the line in the box (`BOX_WIDTH`, `ON_THE_LINE`), and
-//! `STAY_IN` of the time anyway. Linemen and backs with nobody to block
+//! `STAY_IN` of the time anyway (`STAY_IN_DEEP` on a concept that throws
+//! deep, `MAX_PROTECT_DEPTH`). Linemen and backs with nobody to block
 //! slide toward the most dangerous rusher near them (`SLIDE_RANGE`,
 //! `SLIDE_COST`) and double him (`trench::help`), so a great rusher draws
 //! the help. Pressure is logged when an unblocked defender first gets
@@ -161,11 +162,15 @@ const STUNT: f32 = 0.15;
 const LOOP_TIME: f32 = 0.7;
 /// Pass protection: a front with this many defenders within `ON_THE_LINE`
 /// yards of the line and `BOX_WIDTH` of the ball keeps the back in; so does
-/// `STAY_IN` of other dropbacks.
+/// `STAY_IN` of other dropbacks, and `STAY_IN_DEEP` of those on concepts
+/// that throw `MAX_PROTECT_DEPTH` yards or deeper (max protection for a
+/// shot down the field).
 const STAY_IN_FRONT: usize = 5;
 const ON_THE_LINE: f32 = 2.5;
 const BOX_WIDTH: f32 = 7.0;
-const STAY_IN: f32 = 0.15;
+const STAY_IN: f32 = 0.3;
+const STAY_IN_DEEP: f32 = 0.7;
+const MAX_PROTECT_DEPTH: f32 = 12.0;
 /// Slide protection: a pass blocker with nobody to block slides to help on
 /// the rusher within `SLIDE_RANGE` yards across of him likeliest to beat
 /// his man (the most pass-rush skill over his blocker's pass blocking),
@@ -973,7 +978,14 @@ impl Play {
                                 at.x - los < ON_THE_LINE && (at.y - ball_y).abs() < BOX_WIDTH
                             })
                             .count();
-                        front >= STAY_IN_FRONT || self.rng.chance(STAY_IN)
+                        front >= STAY_IN_FRONT || {
+                            let odds = if c.depth() >= MAX_PROTECT_DEPTH {
+                                STAY_IN_DEEP
+                            } else {
+                                STAY_IN
+                            };
+                            self.rng.chance(odds)
+                        }
                     };
                     for (n, &b) in read.backs.iter().enumerate() {
                         let kind = if n == 0 && !stay_in {

@@ -47,6 +47,7 @@
             <span class="t" style:background={hc} style:color={ink(hc)}>{h.abbr}</span>
             <b class:win={g.score[0] > g.score[1]}>{g.score[0]}</b>
             {#if g.periods > 4}<span class="muted">OT</span>{/if}
+            {#if session.divisional(g.home, g.away)}<span class="div-tag" title="Division game">DIV</span>{/if}
           </div>
         {:else}
           <p class="muted">No other games.</p>

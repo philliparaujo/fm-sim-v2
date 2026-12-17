@@ -63,7 +63,7 @@
         <section class="felt-panel">
           <h2 class="bc">Division {d + 1}</h2>
           <table class="stats">
-            <thead><tr><th>Team</th><th>W-L-T</th><th>OVR</th><th>OFF</th><th>DEF</th><th>Div</th><th>PF</th><th>PA</th><th>Diff</th></tr></thead>
+            <thead><tr><th>Team</th><th>W-L-T</th><th>OVR</th><th>OFF</th><th>DEF</th><th>Div</th><th>PF</th><th>PA</th><th>Diff</th><th>Strk</th></tr></thead>
             <tbody>
               {#each standings.filter((s) => s.division === d) as s (s.team)}
                 {@const team = session.teams[s.team]}
@@ -77,6 +77,7 @@
                   <td>{s.points_for}</td>
                   <td>{s.points_against}</td>
                   <td>{s.points_for - s.points_against > 0 ? "+" : ""}{s.points_for - s.points_against}</td>
+                  <td class="streak" class:hot={s.streak[0] === "W" && +s.streak.slice(1) >= 3} class:cold={s.streak[0] === "L" && +s.streak.slice(1) >= 3}>{s.streak || "–"}</td>
                 </tr>
               {/each}
             </tbody>
@@ -102,6 +103,7 @@
               <span class="muted">at</span>
               <span class="t" style:background={hc} style:color={ink(hc)}>{session.teams[g.home].abbr}</span>
               {s ? s[4][0] : ""}
+              {#if session.divisional(g.home, g.away)}<span class="div-tag" title="Division game">DIV</span>{/if}
             </button>
           {/each}
         </section>
@@ -404,6 +406,12 @@
   }
   .leader b {
     margin-left: auto;
+  }
+  td.streak.hot {
+    color: #7fe0a0;
+  }
+  td.streak.cold {
+    color: #f08a7a;
   }
   .champ {
     font-size: 1.5rem;

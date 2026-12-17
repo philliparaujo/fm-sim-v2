@@ -329,24 +329,32 @@ pub const NICKNAMES: &[&str] = &[
     "Wranglers",
 ];
 
-/// (primary, secondary) team colors.
+/// (primary, secondary) team colors. No dark greens: they vanish against
+/// the turf.
 pub const COLORS: &[(&str, &str)] = &[
     ("#1f4e9c", "#f2c230"),
     ("#b3202c", "#f4f4f4"),
-    ("#0f6b3a", "#e8d9a8"),
+    ("#9b1d64", "#f4f4f4"),
     ("#4b2a7b", "#f0a830"),
     ("#e5681c", "#1c1c1c"),
     ("#0b7a8c", "#f4f4f4"),
     ("#222a35", "#c9a227"),
     ("#7a1630", "#d9b36c"),
     ("#2d6fd6", "#c7d3e3"),
-    ("#3a5a1e", "#f2a541"),
+    ("#d4a017", "#2b2b2b"),
     ("#c4122f", "#0b1f3a"),
     ("#5b6770", "#e4572e"),
     ("#00838f", "#ffb300"),
     ("#6a1b9a", "#e0e0e0"),
     ("#8d5524", "#f1d6a6"),
-    ("#1b5e20", "#fdd835"),
+    ("#7fb3d5", "#0b1f3a"),
+];
+
+/// Colors this build dropped, with what a saved team that wore them wears now.
+pub const RETIRED_COLORS: &[(&str, (&str, &str))] = &[
+    ("#0f6b3a", ("#9b1d64", "#f4f4f4")),
+    ("#3a5a1e", ("#d4a017", "#2b2b2b")),
+    ("#1b5e20", ("#7fb3d5", "#0b1f3a")),
 ];
 
 pub fn pick<'a, T>(items: &'a [T], rng: &mut Pcg32) -> &'a T {

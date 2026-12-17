@@ -10,11 +10,15 @@
 //! energy they're missing.
 //!
 //! Rotation follows the depth chart: a starter whose energy falls under
-//! `sub_out(position)` comes off until he's back over `SUB_IN`, swapped
-//! with the first fresh backup at his position (on the defensive line, a
-//! backup from the same kind of spot: ends for ends, tackles for tackles,
-//! by the line's end-tackle-tackle-end order). QBs, linemen and kickers
-//! don't rotate.
+//! `sub_out(position)` comes off until he's back over `SUB_IN`. The first
+//! fresh backup at his position takes his spot and he goes to the back of
+//! the line, so the next personnel slot (the FB, the second TE, the fourth
+//! WR) still goes to the next man, not to him. `STARTERS` counts those
+//! slots: the RB and FB, two TEs. On the defensive line the backup comes
+//! from the same kind of spot (ends for ends, tackles for tackles, by the
+//! line's end-tackle-tackle-end order) and the two trade places. If every
+//! backup is tired, a fresher man from a later starting slot moves up (the
+//! FB spells the RB). QBs, linemen and kickers don't rotate.
 //!
 //! Injuries (light, a toggle): each snap a player risks `SNAP_RISK` ×
 //! `position_risk` × effort, plus `HIT_RISK` × the energy of each tackle
@@ -43,12 +47,13 @@ const HIT_RISK: f32 = 0.006;
 const FATIGUE_RISK: f32 = 2.0;
 /// Extra weeks out after the game an injury happens in, with their odds.
 const WEEKS: [(u8, f32); 3] = [(0, 0.55), (1, 0.30), (2, 0.15)];
-/// Starters per position: the ones rotation rests.
+/// Starting slots per position: the ones rotation rests (the RB's second
+/// is the FB slot, the TE's the second TE in 12 and 22 personnel).
 const STARTERS: [(Position, usize); 11] = [
     (Position::Qb, 1),
-    (Position::Rb, 1),
+    (Position::Rb, 2),
     (Position::Wr, 3),
-    (Position::Te, 1),
+    (Position::Te, 2),
     (Position::Ol, 5),
     (Position::Dl, 4),
     (Position::Lb, 3),
@@ -217,8 +222,18 @@ impl TeamWear {
                         .filter(fresh)
                         .find(|&j| edge(j) == edge(k))
                         .or_else(|| (starters..g.len()).find(fresh));
-                    if let Some(j) = pick {
-                        g.swap(k, j);
+                    match pick {
+                        Some(j) if p == Position::Dl => g.swap(k, j),
+                        Some(j) => {
+                            let backup = g.remove(j);
+                            let tired = std::mem::replace(&mut g[k], backup);
+                            g.push(tired);
+                        }
+                        None => {
+                            if let Some(j) = (k + 1..starters.min(g.len())).find(fresh) {
+                                g.swap(k, j);
+                            }
+                        }
                     }
                 }
             }
@@ -350,6 +365,32 @@ mod tests {
             w.after_snap(&s, &[], 1.0);
         }
         assert!(!w.resting[rb1]);
+    }
+
+    #[test]
+    fn a_tired_rb_goes_to_the_back_not_to_fullback() {
+        let mut s = squad();
+        let rb1 = s
+            .players
+            .iter()
+            .position(|(p, _)| *p == Position::Rb)
+            .unwrap();
+        let mut third = s.players[rb1].1;
+        third.id = 9_999;
+        s.players.insert(rb1 + 2, (Position::Rb, third));
+        let (starter, fullback) = (s.players[rb1].1.id, s.players[rb1 + 1].1.id);
+        let mut w = TeamWear::new(s.players.len(), 1.0);
+        for _ in 0..12 {
+            w.after_snap(&s, &[rb1], 1.0);
+        }
+        let backs: Vec<u32> = w
+            .lineup(&s, true)
+            .players
+            .iter()
+            .filter(|(p, _)| *p == Position::Rb)
+            .map(|(_, p)| p.id)
+            .collect();
+        assert_eq!(backs, [9_999, fullback, starter]);
     }
 
     #[test]

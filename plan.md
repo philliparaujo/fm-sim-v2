@@ -876,6 +876,31 @@ Phase 8 playtest fixes, round 1.
 - **Box score summary tab** (the default): each side's starting QB, leading rusher and two leading receivers with their lines.
 - Measured after: all seven bands pass on seeds 1 and 9; over 48 runs r(strength, win%) 0.45, champion's strength rank 3.8. The exhibition hash is now `903409d83a968838` (native = WASM).
 - **CPU teams draft on true ratings** (`draft::choose`): the scouting misjudgment from Phase 8 and the board noise are gone, by playtest request. Every CPU team (and the suggestion) sees each prospect's real OVR and takes the best on its board, so the same roster and pool always give the same pick; boards differ only by strategy and need. Over 48 runs: strength σ 1.3 OVR after the draft (was 1.5), r(strength, win%) 0.41, champion's strength rank 4.2; bands unchanged.
-- **Found, not fixed:** backs get 40% of targets (TEs 26%, WRs 34%; the NFL is about 20/20/60). It predates this round and shows plainly in the new summary tab: QBs check down too readily. A retune of the progression would move the passing bands, so it's its own job.
+- **Found, not fixed:** backs get 40% of targets (TEs 26%, WRs 34%; the NFL is about 20/20/60). It predates this round and shows plainly in the new summary tab: QBs check down too readily. A retune of the progression would move the passing bands, so it's its own job. (Taken up in round 2.)
+
+Phase 8 playtest fixes, round 2.
+- **Who the QB throws to** (`qb`): about 30% of throws came when he was about to be hit, and he then threw the most open of all his reads, which was nearly always the back right in front of him (48% of those throws). Now, about to be hit, he only throws to receivers in front of where he's looking (`PANIC_VIEW_COS`); late in the down he still throws the best of all of them.
+- **Backs block more** (`play`): a back on a check-release stays in `STAY_IN` 30% of the time (was 15%), and 70% on concepts that throw 12 yards or deeper (`STAY_IN_DEEP`, `MAX_PROTECT_DEPTH`: max protection for a shot). Backs block on 30% of dropbacks (was 22%).
+- **Deep zones** (`coverage::zone_goal`): an outside deep zone's band now runs to the sideline, so a go route up the sideline can't get outside the half-field safety and leave him playing a seam. With two or more deep routes in his band he stays deeper than the deepest and leans `DEEP_SHADE` (0.3) of the way from his landmark toward the middle of them, instead of jumping 65% of the way to whichever was deepest that instant.
+- **Recalibration:** with fewer dump-offs, completion % fell and points rose, so throw spread is 8% tighter (`ratings::profile` accuracy 0.069–0.0185, the placeholder QB's 0.037), and the deep safety's smaller lean gives back the points.
+- Measured after, 8 runs, seeds 1 and 9:
+
+  | | Before | Seed 1 | Seed 9 |
+  |---|---|---|---|
+  | Targets WR / RB / TE | 41 / 41 / 18% | 46 / 32 / 22% | 46 / 32 / 22% |
+  | Points per team | 23.0 | 23.9 | 23.8 |
+  | Completion % | 65.5 | 63.9 | 63.9 |
+  | Y/A | 6.99 | 7.23 | 7.20 |
+  | Sack % | 6.9 | 7.8 | 7.2 |
+
+  All seven bands pass. Backs are still above the NFL's ~20%: most of the rest is designed (screens, back-first concepts) or a true checkdown at the end of a progression. Over 48 runs: r(strength, win%) 0.38, champion's strength rank 3.0. The exhibition hash is now `450ec8beae262333` (native = WASM).
+- **Rotation** (`wear`): a tired starter went to the backup's spot, and the RB's backup spot is the FB slot, so the starting back came back in at fullback (and a tired TE1 played TE2 in 12 personnel). Now the backup takes his spot and he goes to the back of the line; `STARTERS` counts two RB slots (RB and FB) and two TE slots. The defensive line still trades ends for ends.
+- **Box score summary:** no targets or yards per carry, and no "0 TD".
+- **Team stats:** point differential and yard differential a game, Y/play allowed, turnover differential.
+- **Standings:** the current streak ("W3", "L1"; three or more in green or red).
+- **Uniforms:** the three dark greens are gone; saved teams that wore one get its replacement on load (`names::RETIRED_COLORS`).
+- **No whistle** sound.
+- **Division games** are tagged on the week screen (the matchup and your schedule), the schedule and the results; **your team** is marked YOU on the score bug, with a gold underline.
+- **Hall of fame:** remove one season, or clear them all. Removed seasons stay on file hidden, so reopening that finished run doesn't put it back.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

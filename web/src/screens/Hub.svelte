@@ -334,10 +334,10 @@
   {:else}
     <div class="cols">
       <section class="felt-panel match">
-        <h1 class="bc">{pending?.label ?? st.label}</h1>
         {#if matchup}
           {@const opp = session.teams[matchup.opponent]}
           {@const sides = matchup.home ? [opp, me] : [me, opp]}
+          <h1 class="bc">{pending?.label ?? st.label}{#if session.divisional(session.human, opp.id)}<span class="div-tag" title="A division game: it counts toward the division title">DIVISION</span>{/if}</h1>
           <div class="versus">
             {#each sides as t, k (t.id)}
               <div class="pennant" style:background={t.colors[0]} style:color={ink(t.colors[0])} style:border-color={t.colors[1]}>
@@ -441,6 +441,7 @@
             </div>
           </details>
         {:else}
+          <h1 class="bc">{pending?.label ?? st.label}</h1>
           <p>{st.stage === "Playoffs" ? "Your season is over: the playoffs go on without you." : "No game for you this week."}</p>
           <button class="primary" disabled={busy} onclick={simWeek}>Sim the week</button>
         {/if}
@@ -468,6 +469,7 @@
                   <b>{opp.abbr}</b>
                   <span class="muted">{recordOf(opp.id)}</span>
                   <Ovr ovr={opp.ovr.overall} size="0.75rem" />
+                  {#if session.divisional(session.human, opp.id)}<span class="div-tag" title="Division game">DIV</span>{/if}
                 </div>
               {/each}
               {#if ahead.length > 6}<div class="muted small">…and {ahead.length - 6} more</div>{/if}

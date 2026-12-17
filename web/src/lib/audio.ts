@@ -1,8 +1,8 @@
 // Game audio (Q4, R1), all synthesized with Web Audio: nothing is loaded.
 //
 // - Effects: the snap (a low thud and a click), a catch (a short pop), a
-//   hit (a noise burst with a thump, louder for big hits), the whistle,
-//   and a kick.
+//   hit (a noise burst with a thump, louder for big hits) and a kick (no
+//   whistle).
 // - Crowd: a filtered-noise bed whose level follows the game (`crowd`),
 //   with swells for big moments (`roar`) and a groan.
 // - Music: a short brass-like sting for scores and a slow chord loop for
@@ -15,7 +15,7 @@
 // (`CROWD_REST`) and its filter, and the music's chords (`CHORDS`).
 
 const KEY = "fm-sim-audio";
-const LEVEL = { snap: 0.5, catch: 0.35, hit: 0.55, whistle: 0.22, kick: 0.5, sting: 0.25, music: 0.12 };
+const LEVEL = { snap: 0.5, catch: 0.35, hit: 0.55, kick: 0.5, sting: 0.25, music: 0.12 };
 const CROWD_REST = 0.08;
 /** Menu loop: a I–vi–IV–V in C, one chord per two seconds. */
 const CHORDS = [
@@ -158,32 +158,6 @@ class Sound {
     if (!ctx) return;
     this.thump(ctx, 220, 70, LEVEL.kick, 0.1);
     this.burst(ctx, "bandpass", 1600, 1.2, LEVEL.kick * 0.5, 0.04);
-  }
-
-  whistle() {
-    const ctx = this.live;
-    if (!ctx) return;
-    const at = ctx.currentTime;
-    for (const f of [2900, 3150]) {
-      const o = ctx.createOscillator();
-      o.type = "sine";
-      o.frequency.value = f;
-      const lfo = ctx.createOscillator();
-      lfo.frequency.value = 38;
-      const depth = ctx.createGain();
-      depth.gain.value = 90;
-      lfo.connect(depth).connect(o.frequency);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, at);
-      g.gain.exponentialRampToValueAtTime(LEVEL.whistle, at + 0.02);
-      g.gain.setValueAtTime(LEVEL.whistle, at + 0.32);
-      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.42);
-      o.connect(g).connect(this.master!);
-      o.start(at);
-      lfo.start(at);
-      o.stop(at + 0.45);
-      lfo.stop(at + 0.45);
-    }
   }
 
   /** The crowd bed on (a game is on screen) or off. */

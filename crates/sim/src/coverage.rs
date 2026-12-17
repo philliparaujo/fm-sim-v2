@@ -17,9 +17,13 @@
 //!   (odds from force) delays the release; a whiff leaves him stumbling.
 //! - Zone: a defender sinks to his landmark and plays the most dangerous
 //!   receiver in his area. Underneath, that's the nearest one within the
-//!   zone's radius. Deep, it's the deepest receiver in his lateral band who
-//!   is past `DEEP_ALERT`, however deep he goes, and the defender stays on
-//!   top of him, with more cushion the faster he is running. With no one
+//!   zone's radius. Deep, it's every receiver past `DEEP_ALERT` in his
+//!   lateral band, however deep he goes (an outside deep zone's band runs
+//!   to the sideline: nobody gets outside a deep half or third). He stays
+//!   deeper than the deepest of them, with more cushion the faster each is
+//!   running, and splits the difference across between them, so two routes
+//!   in his area both stay in front of him (`DEEP_SHADE` of the way from his
+//!   landmark toward the middle of the threats). With no one
 //!   threatening him, a deep defender bails to his landmark at a backpedal
 //!   (`BAIL_STEP`), so he can still come up on a run. Every zone defender also drifts toward where the QB is
 //!   looking (`EYES_*`), so looking a defender off works.
@@ -70,6 +74,12 @@ const DEEP_ALERT: f32 = 6.0;
 /// downfield. He never comes up past his landmark before the throw.
 const OVER_THE_TOP: f32 = 2.5;
 const OVER_THE_TOP_PER_SPEED: f32 = 0.2;
+/// How far across a deep defender leans from his landmark toward the
+/// middle of the deep threats in his band (0 = stays home, 1 = on them).
+const DEEP_SHADE: f32 = 0.3;
+/// A deep zone whose landmark is this far from the middle of the field is
+/// an outside one: its band runs to the sideline.
+const OUTSIDE_DEEP: f32 = 3.0;
 /// A deep defender's goal stays this far (yards) ahead of him on his way
 /// back to his landmark, so he gets there at a backpedal (about 5 yards/s).
 const BAIL_STEP: f32 = 1.0;
@@ -112,34 +122,51 @@ pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
     } else {
         z.spot
     };
+    // Which way is the sideline from an outside deep zone (0: a middle one).
+    let mid = crate::units::FIELD_WIDTH / 2.0;
+    let outward = if (z.spot.y - mid).abs() > OUTSIDE_DEEP {
+        side_sign(z.spot.y - mid)
+    } else {
+        0.0
+    };
     let in_area = |r: usize| {
         let rp = p.players.pos[r];
         if deep {
-            (rp.y - z.spot.y).abs() < z.radius && rp.x > p.los_x() + DEEP_ALERT
+            let across = rp.y - z.spot.y;
+            (across.abs() < z.radius || across * outward > 0.0) && rp.x > p.los_x() + DEEP_ALERT
         } else {
             rp.distance(z.spot) < z.radius
         }
     };
-    let threat = OFFENSE
+    let threats = OFFENSE
         .filter(|&r| p.roles[r].is_eligible() && !matches!(p.job[r], Job::Block { .. }))
-        .filter(|&r| in_area(r))
-        .min_by(|&a, &b| {
-            let key = |r: usize| {
-                let rp = p.players.pos[r];
-                if deep { -rp.x } else { rp.distance(z.spot) }
-            };
+        .filter(|&r| in_area(r));
+    let (mut spot, speed) = if deep {
+        // Deeper than the deepest, between them all across.
+        let mut over = f32::NEG_INFINITY;
+        let (mut lo, mut hi, mut speed) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32);
+        for r in threats {
+            let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
+            over = over.max(rp.x + OVER_THE_TOP + OVER_THE_TOP_PER_SPEED * rv.x.max(0.0));
+            lo = lo.min(rp.y);
+            hi = hi.max(rp.y);
+            speed = speed.max(rv.length());
+        }
+        if over.is_finite() {
+            let across = lerp(z.spot.y, (lo + hi) / 2.0, DEEP_SHADE);
+            (Vec2::new(over.max(landmark.x), across), speed)
+        } else {
+            (landmark, 0.0)
+        }
+    } else {
+        let nearest = threats.min_by(|&a, &b| {
+            let key = |r: usize| p.players.pos[r].distance(z.spot);
             key(a).total_cmp(&key(b))
         });
-    let (mut spot, speed) = match threat {
-        None => (landmark, 0.0),
-        Some(r) => {
-            let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
-            if deep {
-                // Stay on top of the deepest receiver in the zone.
-                let cushion = OVER_THE_TOP + OVER_THE_TOP_PER_SPEED * rv.x.max(0.0);
-                let spot = Vec2::new((rp.x + cushion).max(landmark.x), lerp(z.spot.y, rp.y, 0.65));
-                (spot, rv.length())
-            } else {
+        match nearest {
+            None => (landmark, 0.0),
+            Some(r) => {
+                let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
                 let squeeze = p.players.skills[d].squeeze;
                 (z.spot.lerp(rp + rv * 0.3, squeeze), rv.length() * 0.9)
             }

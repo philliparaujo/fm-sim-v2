@@ -141,6 +141,8 @@ export type Standing = {
   division_wins: number;
   division_losses: number;
   division_ties: number;
+  /** The current run: "W3", "L1", "T1" ("" before a game). */
+  streak: string;
 };
 
 export type TeamStats = Record<string, number> & { by_period: number[] };
@@ -298,6 +300,11 @@ export class Session {
   ovr(id: number): { ovr: number; pct: number } | null {
     const n = this.names[String(id)];
     return n ? { ovr: n[4], pct: n[5] } : null;
+  }
+
+  /** Whether two teams share a division. */
+  divisional(a: number, b: number): boolean {
+    return this.teams[a]?.division === this.teams[b]?.division;
   }
 
   /** The colors home and away wear on the field. */
