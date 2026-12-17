@@ -13,14 +13,9 @@
 //!   also prefers premium positions (`premium`).
 //! - Kickers and punters count `SPECIALIST` as much, and only as an
 //!   upgrade on the one the team has (nobody drafts a backup kicker).
-//! - **Scouting**: a CPU team doesn't see a prospect's true OVR. Its scouts
-//!   misjudge each one by a fixed amount (the same every time the team
-//!   looks at him), drawn with the team's own spread, from `SCOUT_BEST` to
-//!   `SCOUT_WORST` OVR σ ([`scouting`]). Teams that scout badly reach for
-//!   busts and pass on gems, so leagues come out uneven, and a player who
-//!   reads the ratings himself has an edge over every CPU board. This is
-//!   the draft's difficulty, tuned once for everyone (P4).
-//! - Plus a little noise (`NOISE` σ) so boards differ.
+//! - CPU teams see every prospect's true ratings and take the best on
+//!   their board, with no noise: the same roster and pool always give the
+//!   same pick. Boards differ only by strategy and need.
 //!
 //! A team's needs ([`needs`], the draft screen's "top needs"): each
 //! position's starting talent and depth, in one score. Talent: every
@@ -43,20 +38,11 @@ pub const ROUNDS: usize = 9;
 const EMPTY: f32 = 45.0;
 const DEPTH_FLOOR: f32 = 50.0;
 const URGENCY: f32 = 4.0;
-const NOISE: f32 = 1.5;
 const SPECIALIST: f32 = 0.7;
 /// An average starter's OVR: the bar a starting slot is measured against.
 pub const STARTER_BAR: f32 = 66.0;
 /// What a missing backup counts, in OVR points at a starting slot.
 const MISSING_BACKUP: f32 = 3.0;
-/// The range of team scouting spreads (OVR σ of the misjudgment).
-const SCOUT_BEST: f32 = 3.0;
-const SCOUT_WORST: f32 = 12.0;
-
-/// A team's scouting spread (OVR σ), from its draw `u` in 0–1.
-pub fn scouting(u: f32) -> f32 {
-    SCOUT_BEST + (SCOUT_WORST - SCOUT_BEST) * u
-}
 
 /// Backups wanted behind the starters.
 fn depth_want(position: Position) -> usize {
@@ -213,14 +199,12 @@ pub fn allowed(roster: &[&Player], position: Position) -> bool {
     roster.iter().filter(|p| p.position == position).count() < team::cap(position)
 }
 
-/// How much `team` (its roster, its strategy) wants `prospect`, whom its
-/// scouts see `misjudged` OVR off, with the rest of the pool for urgency.
-/// `None` if it can't take him.
+/// How much `team` (its roster, its strategy) wants `prospect`, with the
+/// rest of the pool for urgency. `None` if it can't take him.
 pub fn value(
     roster: &[&Player],
     strategy: Strategy,
     prospect: &Player,
-    misjudged: f32,
     pool: &[&Player],
 ) -> Option<f32> {
     let position = prospect.position;
@@ -235,7 +219,7 @@ pub fn value(
     ovrs.sort_unstable_by(|a, b| b.cmp(a));
     let start = crate::depth::starting(position);
     let weakest = ovrs.get(start - 1).map_or(EMPTY, |&o| f32::from(o));
-    let ovr = f32::from(prospect.ovr()) + misjudged;
+    let ovr = f32::from(prospect.ovr());
     let upgrade = (ovr - weakest).max(0.0);
     let specialist = matches!(position, Position::K | Position::P);
     if specialist && upgrade <= 0.0 {
@@ -264,20 +248,13 @@ pub fn value(
     Some(if specialist { SPECIALIST * v } else { v } + urgency)
 }
 
-/// The prospect `team` takes, seeing each one `misjudge(him)` OVR off.
-pub fn choose(
-    roster: &[&Player],
-    strategy: Strategy,
-    pool: &[&Player],
-    misjudge: impl Fn(&Player) -> f32,
-    rng: &mut Pcg32,
-) -> Option<u32> {
+/// The prospect `team` takes: the most valuable (the first on a tie).
+pub fn choose(roster: &[&Player], strategy: Strategy, pool: &[&Player]) -> Option<u32> {
     let mut best: Option<(f32, u32)> = None;
     for p in pool {
-        let Some(v) = value(roster, strategy, p, misjudge(p), pool) else {
+        let Some(v) = value(roster, strategy, p, pool) else {
             continue;
         };
-        let v = v + rng.normal() * NOISE;
         if best.is_none_or(|(b, _)| v > b) {
             best = Some((v, p.id));
         }
@@ -325,11 +302,11 @@ mod tests {
         let good_qb = Player::generate(2, Position::Qb, None, 1.5, &mut rng);
         let prospect = Player::generate(3, Position::Qb, None, 0.8, &mut rng);
         let pool = [&prospect];
-        let needy = value(&[&weak_qb], Strategy::Positional, &prospect, 0.0, &pool).unwrap();
-        let set = value(&[&good_qb], Strategy::Positional, &prospect, 0.0, &pool).unwrap();
+        let needy = value(&[&weak_qb], Strategy::Positional, &prospect, &pool).unwrap();
+        let set = value(&[&good_qb], Strategy::Positional, &prospect, &pool).unwrap();
         assert!(needy > set + 5.0, "{needy} vs {set}");
         // At the cap, he can't be taken.
         let full = [&good_qb, &weak_qb, &good_qb];
-        assert!(value(&full, Strategy::Positional, &prospect, 0.0, &pool).is_none());
+        assert!(value(&full, Strategy::Positional, &prospect, &pool).is_none());
     }
 }

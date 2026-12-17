@@ -47,7 +47,6 @@ pub const SAVE_VERSION: u32 = 2;
 const GENERATE: u64 = 0x6e6e_0000;
 const SCHEDULE: u64 = 0x5c4e_0000;
 const DRAFT: u64 = 0xd4af_0000;
-const SCOUTING: u64 = 0x5c07_0000_0000;
 const PRACTICE: u64 = 0x9ac7_0000;
 const GAMES: u64 = 0x6a3e_0000_0000;
 const COIN: u64 = 0xc014_0000;
@@ -348,22 +347,7 @@ impl Run {
     /// The best pick for the team on the clock, by its strategy.
     pub fn suggest(&self) -> Option<u32> {
         let t = self.draft.on_clock()?;
-        let mut rng = self.draft_rng();
-        draft::choose(
-            &self.roster(t),
-            self.teams[t].strategy,
-            &self.pool(),
-            |p| self.misjudged(t, p.id),
-            &mut rng,
-        )
-    }
-
-    /// How far off (OVR) team `t`'s scouts see prospect `id`: fixed for the
-    /// run, with the team's scouting spread (`draft::scouting`).
-    fn misjudged(&self, t: usize, id: u32) -> f32 {
-        let team = Pcg32::derive(self.seed, SCOUTING ^ t as u64).next_f32();
-        let mut rng = Pcg32::derive(self.seed, SCOUTING ^ ((t as u64 + 1) << 32) ^ u64::from(id));
-        draft::scouting(team) * rng.normal()
+        draft::choose(&self.roster(t), self.teams[t].strategy, &self.pool())
     }
 
     /// Finishes the draft, picking for the human team too.
@@ -381,14 +365,7 @@ impl Run {
     }
 
     fn cpu_pick(&mut self, t: usize) -> Option<Pick> {
-        let mut rng = self.draft_rng();
-        let choice = draft::choose(
-            &self.roster(t),
-            self.teams[t].strategy,
-            &self.pool(),
-            |p| self.misjudged(t, p.id),
-            &mut rng,
-        );
+        let choice = draft::choose(&self.roster(t), self.teams[t].strategy, &self.pool());
         match choice {
             Some(id) => Some(self.take(t, id)),
             None => {
