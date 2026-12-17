@@ -10,15 +10,22 @@
 //!   ([`Intensity::growth`], [`Intensity::fresh`] — the energy the team
 //!   starts its game with — and [`Intensity::injury`], a player's chance of
 //!   a practice injury that costs him the week's game).
-//! - **Install:** one game plan for the week's opponent. It adds
-//!   `INSTALL` × a factor from the opponent's tendencies (the scouting
-//!   report; `install_factor`, `INSTALL_RANGE`) to the attributes it
-//!   drills, for that game only.
+//! - **Game plan:** a week spent preparing for the opponent instead of
+//!   growing ([`TrainingPlan::game_plan`]). It costs a focus point (two
+//!   instead of three that week) and installs whichever install pays most
+//!   against this opponent ([`best_install`]): `INSTALL` × a factor from
+//!   his tendencies (the scouting report; `install_factor`,
+//!   `INSTALL_RANGE`) added to the attributes it drills, for that game
+//!   only. A factor under 1 is a smaller bonus, never a penalty. Picking
+//!   the install is no choice (the biggest bonus always wins), so it's
+//!   automatic; the choice is growth for the season against a better
+//!   Sunday, which tilts toward the game plan as the season runs out.
 //! - **Move unlocks:** a player whose ratings cross a move's threshold
 //!   (`ratings::Move`) learns it.
 //! - CPU teams plan their own week ([`cpu_plan`]): points on their weakest
-//!   starting groups' key attributes, normal intensity, and the install
-//!   the scouting report favors most. A plan stays until it's changed, so
+//!   starting groups' key attributes and normal intensity; a game plan
+//!   once the regular season is past `CPU_GAME_PLAN` of the way, or when
+//!   the best install's factor reaches `CPU_GAME_PLAN_FACTOR`. A plan stays until it's changed, so
 //!   the human team practices every week whether or not it visits the
 //!   plan.
 //! - The human team's week is written up ([`PracticeReport`]): who grew
@@ -40,6 +47,11 @@ const DIMINISH: f32 = 0.6;
 const WEEK_CAP: f32 = 0.025;
 const INSTALL: f32 = 0.04;
 const INSTALL_RANGE: (f32, f32) = (0.5, 1.5);
+/// The CPU game-plans from this far through the regular season (and in
+/// the playoffs), or against an opponent whose best install reaches
+/// `CPU_GAME_PLAN_FACTOR`.
+const CPU_GAME_PLAN: f32 = 0.5;
+const CPU_GAME_PLAN_FACTOR: f32 = 1.3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Intensity {
@@ -128,10 +140,20 @@ pub struct Focus {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TrainingPlan {
-    /// Up to `FOCUS_POINTS`; repeats stack.
+    /// Up to [`TrainingPlan::points`]; repeats stack.
     pub focus: Vec<Focus>,
     pub intensity: Intensity,
-    pub install: Option<Install>,
+    /// Spend a focus point on a game plan: the best install against each
+    /// week's opponent.
+    #[serde(default)]
+    pub game_plan: bool,
+}
+
+impl TrainingPlan {
+    /// Focus points this plan has: `FOCUS_POINTS`, less one for a game plan.
+    pub fn points(&self) -> usize {
+        FOCUS_POINTS - usize::from(self.game_plan)
+    }
 }
 
 /// How much an install is worth against this opponent: what he does a lot
@@ -146,6 +168,23 @@ pub fn install_factor(install: Install, opponent: &Tendencies) -> f32 {
         Install::PassRush => opponent.pass / d.pass,
     };
     f.clamp(INSTALL_RANGE.0, INSTALL_RANGE.1)
+}
+
+/// The install that pays most against `opponent` (ties to the first).
+pub fn best_install(opponent: &Tendencies) -> Install {
+    let mut best = Install::ALL[0];
+    for &i in &Install::ALL[1..] {
+        if install_factor(i, opponent) > install_factor(best, opponent) {
+            best = i;
+        }
+    }
+    best
+}
+
+/// The rating bonus each drilled attribute gets from `install` against
+/// `opponent` (0–1 scale).
+pub fn install_value(install: Install, opponent: &Tendencies) -> f32 {
+    INSTALL * install_factor(install, opponent)
 }
 
 /// The rating bonus an install gives for one game.
@@ -165,8 +204,11 @@ pub fn install_bonus(install: Option<Install>, opponent: &Tendencies) -> Ratings
 pub struct ScoutingReport {
     pub team: usize,
     pub tendencies: Tendencies,
-    /// Each install's factor against them.
-    pub installs: Vec<(Install, f32)>,
+    /// Each install's bonus to the attributes it drills against them
+    /// (0–1 scale), and the factor behind it.
+    pub installs: Vec<(Install, f32, f32)>,
+    /// The one a game plan would install.
+    pub best: Install,
     /// Their best players: (id, OVR).
     pub threats: Vec<(u32, u8)>,
 }
@@ -180,8 +222,15 @@ pub fn scouting_report(team: usize, tendencies: &Tendencies, roster: &[&Player])
         tendencies: *tendencies,
         installs: Install::ALL
             .iter()
-            .map(|&i| (i, install_factor(i, tendencies)))
+            .map(|&i| {
+                (
+                    i,
+                    install_value(i, tendencies),
+                    install_factor(i, tendencies),
+                )
+            })
             .collect(),
+        best: best_install(tendencies),
         threats,
     }
 }
@@ -189,7 +238,7 @@ pub fn scouting_report(team: usize, tendencies: &Tendencies, roster: &[&Player])
 /// A week of focus training. Returns the moves players unlocked.
 pub fn train(players: &mut [&mut Player], plan: &TrainingPlan) -> Vec<(u32, Move)> {
     let mut points: Vec<(Focus, usize)> = Vec::new();
-    for f in plan.focus.iter().take(FOCUS_POINTS) {
+    for f in plan.focus.iter().take(plan.points()) {
         match points.iter_mut().find(|(g, _)| g == f) {
             Some((_, n)) => *n += 1,
             None => points.push((*f, 1)),
@@ -278,8 +327,10 @@ pub fn practice_injuries(players: &[&Player], intensity: Intensity, rng: &mut Pc
 }
 
 /// The CPU's plan: focus its weakest starting groups' key attributes, and
-/// install what the scouting report favors.
-pub fn cpu_plan(roster: &[&Player], opponent: &Tendencies) -> TrainingPlan {
+/// a game plan late in the season (`progress`: the share of the regular
+/// season played, 1 in the playoffs) or against an opponent it pays well
+/// against.
+pub fn cpu_plan(roster: &[&Player], opponent: &Tendencies, progress: f32) -> TrainingPlan {
     let mut groups: Vec<(f32, Position)> = Position::ALL
         .iter()
         .filter(|&&p| !matches!(p, Position::K | Position::P))
@@ -301,7 +352,7 @@ pub fn cpu_plan(roster: &[&Player], opponent: &Tendencies) -> TrainingPlan {
         w.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         w[k.min(w.len() - 1)].0
     };
-    let focus = vec![
+    let mut focus = vec![
         Focus {
             position: groups[0].1,
             attr: key(groups[0].1, 0),
@@ -315,16 +366,15 @@ pub fn cpu_plan(roster: &[&Player], opponent: &Tendencies) -> TrainingPlan {
             attr: key(groups[1].1, 0),
         },
     ];
-    let install = Install::ALL.iter().copied().max_by(|a, b| {
-        install_factor(*a, opponent)
-            .total_cmp(&install_factor(*b, opponent))
-            .then((*b as u8).cmp(&(*a as u8)))
-    });
-    TrainingPlan {
-        focus,
+    let game_plan = progress >= CPU_GAME_PLAN
+        || install_factor(best_install(opponent), opponent) >= CPU_GAME_PLAN_FACTOR;
+    let plan = TrainingPlan {
+        focus: Vec::new(),
         intensity: Intensity::Normal,
-        install,
-    }
+        game_plan,
+    };
+    focus.truncate(plan.points());
+    TrainingPlan { focus, ..plan }
 }
 
 #[cfg(test)]
@@ -350,7 +400,7 @@ mod tests {
                     n
                 ],
                 intensity,
-                install: None,
+                game_plan: false,
             };
             train(&mut [&mut p], &plan);
             p.rating(Attr::Rte) - base.rating(Attr::Rte)
@@ -398,5 +448,37 @@ mod tests {
         let b = install_bonus(Some(Install::PassRush), &passing);
         assert!(b[Attr::Pmv as usize] > INSTALL);
         assert_eq!(b[Attr::Spd as usize], 0.0);
+        // A game plan installs the best one.
+        let best = install_factor(best_install(&passing), &passing);
+        assert!(
+            Install::ALL
+                .iter()
+                .all(|&i| install_factor(i, &passing) <= best)
+        );
+        // Even the weakest install is a bonus.
+        for i in Install::ALL {
+            assert!(install_value(i, &running) > 0.0);
+        }
+    }
+
+    #[test]
+    fn a_game_plan_costs_a_focus_point() {
+        let mut rng = Pcg32::new(4, 4);
+        let base = wr(&mut rng);
+        let route = |game_plan: bool| {
+            let mut p = base.clone();
+            let f = Focus {
+                position: Position::Wr,
+                attr: Attr::Rte,
+            };
+            let plan = TrainingPlan {
+                focus: vec![f; FOCUS_POINTS],
+                intensity: Intensity::Normal,
+                game_plan,
+            };
+            train(&mut [&mut p], &plan);
+            p.rating(Attr::Rte) - base.rating(Attr::Rte)
+        };
+        assert!(route(true) < route(false));
     }
 }

@@ -13,8 +13,8 @@
 //!   rush). Its spread depends on the move ([`RushMove::shape`]): a spin
 //!   wins or loses big.
 //! - The blocker's punch sets the starting `edge` (`PUNCH`). A second
-//!   blocker on the same defender (a double team, or a free lineman
-//!   helping) scales the defender's gains by `HELP_SCALE` and drags them by
+//!   blocker on the same defender (a double team: a free lineman sliding
+//!   to help, `play`'s slide protection, or one beside him) scales the defender's gains by `HELP_SCALE` and drags them by
 //!   `HELP_DRAG`; a back's chip knocks `CHIP` off once.
 //! - Pass rush moves: speed rush, bull rush, rip, swim, spin. A rusher
 //!   starts with one that suits him and where he lines up, and switches to
@@ -347,12 +347,16 @@ pub(crate) fn help(p: &mut Play) {
             }
         }
         if c.helper.is_none() {
-            c.helper = (0..11).find(|&o| {
+            // The blocker sliding to him first, then anyone free beside him.
+            let free = |o: usize| {
                 o != c.blocker
                     && p.engaged[o].is_none()
                     && matches!(p.job[o], Job::Block { target: None, .. })
                     && p.players.pos[o].distance(p.players.pos[d]) < 1.6
-            });
+            };
+            c.helper = (0..11)
+                .find(|&o| p.slide[o] == Some(d) && free(o))
+                .or_else(|| (0..11).find(|&o| free(o)));
         }
         p.contest[d] = Some(c);
     }

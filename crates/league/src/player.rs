@@ -32,7 +32,7 @@ pub struct Player {
     pub name: String,
     pub number: u8,
     pub position: Position,
-    /// Defensive line build (ends and tackles).
+    /// Line build: ends and tackles, or tackles, guards and centers.
     pub style: Option<Style>,
     /// Inches.
     pub height: f32,
@@ -120,11 +120,14 @@ impl Player {
         ratings::ovr(self.position, &self.ratings)
     }
 
-    /// The position as shown: DE and DT for the line.
+    /// The position as shown: DE and DT, OT, OG and C for the lines.
     pub fn position_label(&self) -> &'static str {
         match self.style {
             Some(Style::Edge) => "DE",
             Some(Style::Interior) => "DT",
+            Some(Style::Tackle) => "OT",
+            Some(Style::Guard) => "OG",
+            Some(Style::Center) => "C",
             None => self.position.label(),
         }
     }

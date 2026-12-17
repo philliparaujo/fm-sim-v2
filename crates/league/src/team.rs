@@ -27,7 +27,7 @@ use sim::rng::Pcg32;
 use crate::names;
 use crate::player::{Player, number_for};
 use crate::ratings::{self, Ratings, Style};
-use crate::training::TrainingPlan;
+use crate::training::{Install, TrainingPlan};
 
 /// Base roster: (position, players). 35 in all.
 pub const BASE: [(Position, usize); 11] = [
@@ -138,6 +138,9 @@ pub struct Team {
     pub aggression: f32,
     pub strategy: Strategy,
     pub training: TrainingPlan,
+    /// The install this week's practice prepared (a game plan), for its game.
+    #[serde(default)]
+    pub prepared: Option<Install>,
 }
 
 impl Team {
@@ -183,18 +186,29 @@ pub fn identities(n: usize, rng: &mut Pcg32) -> Vec<Team> {
                 aggression: (0.2 + rng.normal() * 0.12).clamp(0.0, 0.7),
                 strategy,
                 training: TrainingPlan::default(),
+                prepared: None,
             }
         })
         .collect()
 }
 
-/// Line style for the `k`th lineman generated (half ends, half tackles).
-fn style(position: Position, k: usize) -> Option<Style> {
-    (position == Position::Dl).then_some(if k.is_multiple_of(2) {
-        Style::Edge
-    } else {
-        Style::Interior
-    })
+/// Line style for the `k`th lineman generated: half ends and half tackles
+/// on defense; on offense tackle, guard, center, guard, tackle, over again
+/// (two tackles and two guards for every center).
+pub(crate) fn style(position: Position, k: usize) -> Option<Style> {
+    match position {
+        Position::Dl => Some(if k.is_multiple_of(2) {
+            Style::Edge
+        } else {
+            Style::Interior
+        }),
+        Position::Ol => Some(match k % 5 {
+            0 | 4 => Style::Tackle,
+            1 | 3 => Style::Guard,
+            _ => Style::Center,
+        }),
+        _ => None,
+    }
 }
 
 /// A player still being generated: quality and fixed noise, so the team

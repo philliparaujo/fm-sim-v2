@@ -2,7 +2,9 @@
   // The depth chart, in the film room: each position's order chalked on
   // the board, starters above the line. Move a player up or down to set
   // the order by hand (the rest follow by OVR); "Auto" goes back to OVR.
-  // The fullback (O4) and the returner are named here too.
+  // The fullback (O4) and the returner are named here too. The lines show
+  // each starter's spot (LT ... RT, DE/DT) and each player's build: the auto
+  // order puts builds in their spots, but anyone can play anywhere.
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import { after, POSITIONS, parse, type DepthView, type PlayerView, type Session } from "../lib/league";
 
@@ -37,7 +39,9 @@
   }
 
   const auto = (pos: string) => apply(session.league.setDepth(team, pos, "[]"));
-  const label = (pos: string, k: number) => (pos === "RB" && k === 1 ? "FB" : `${pos}${k + 1}`);
+  /** The spots the lines' starters play. */
+  const SPOTS: Record<string, string[]> = { OL: ["LT", "LG", "C", "RG", "RT"], DL: ["DE", "DT", "DT", "DE"] };
+  const label = (pos: string, k: number) => (pos === "RB" && k === 1 ? "FB" : (SPOTS[pos]?.[k] ?? `${pos}${k + 1}`));
 </script>
 
 <div class="depth">
@@ -64,7 +68,7 @@
             <li class="slot" class:out={(p?.out ?? 0) > 0}>
               <span class="role chalk">{k < (chart.starters[position] ?? 1) ? label(position, k) : ""}</span>
               <button class="who" onclick={() => (detail = id)}>
-                <span class="chalk">{p?.number ?? ""} {p?.name ?? `#${id}`}</span>
+                <span class="chalk">{p?.number ?? ""} {p?.name ?? `#${id}`}{#if p && SPOTS[position]}<small class="build"> {p.position}</small>{/if}</span>
                 <span class="chalk ovr">{p?.ovr ?? ""}</span>
                 {#if p && p.out > 0}<span class="hurt">OUT {p.out}</span>{/if}
               </button>
@@ -156,6 +160,10 @@
     text-align: left;
     border: none !important;
     padding: 0.2rem 0.3rem;
+  }
+  .build {
+    opacity: 0.6;
+    font-size: 0.75em;
   }
   .who .ovr {
     margin-left: auto;

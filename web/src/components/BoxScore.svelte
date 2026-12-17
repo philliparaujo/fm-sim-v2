@@ -1,7 +1,9 @@
 <script lang="ts">
   // A game's box score: the line score, the team stats side by side, and
-  // each side's passing, rushing, receiving, defense and kicking, with
-  // each player's OVR. Teams show in the colors they wore on the field.
+  // each side's players: a summary (the starting QB, the leading rusher and
+  // the two leading receivers), then passing, rushing, receiving, defense
+  // and kicking, with each player's OVR. Teams show in the colors they wore
+  // on the field.
   import { type PlayerLine, type Session, type TeamStats } from "../lib/league";
   import Ovr from "./Ovr.svelte";
 
@@ -114,10 +116,32 @@
       ],
     },
   ];
-  let section = $state(0);
+  /** The tab: -1 is the summary. */
+  let section = $state(-1);
+
   // Lines leave out their zeros: read a missing stat as 0.
   const lines = $derived(
     players.map((side) => side.map((l) => new Proxy(l, { get: (o, k) => (o as Record<string | symbol, number>)[k] ?? 0 }))),
+  );
+  type Lead = [string, PlayerLine, string];
+  /** Each side's starting QB, leading rusher and two leading receivers, with their lines. */
+  const summary = $derived(
+    lines.map((side): Lead[] => {
+      const top = (keep: (l: PlayerLine) => boolean, key: (l: PlayerLine) => number, count: number) =>
+        side.filter(keep).sort((a, b) => key(b) - key(a)).slice(0, count);
+      const out: Lead[] = [];
+      for (const l of top((l) => l.pass_attempts > 0, (l) => l.pass_attempts, 1)) {
+        const int = l.interceptions_thrown ? `, ${l.interceptions_thrown} INT` : "";
+        out.push(["Passing", l, `${l.completions}/${l.pass_attempts}, ${n(l.pass_yards)} yds, ${l.pass_tds} TD${int}`]);
+      }
+      for (const l of top((l) => l.rushes > 0, (l) => l.rush_yards, 1)) {
+        out.push(["Rushing", l, `${l.rushes} car, ${n(l.rush_yards)} yds (${(l.rush_yards / Math.max(1, l.rushes)).toFixed(1)}), ${l.rush_tds} TD`]);
+      }
+      for (const l of top((l) => l.receptions > 0, (l) => l.receiving_yards, 2)) {
+        out.push(["Receiving", l, `${l.receptions} rec (${l.targets} tgt), ${n(l.receiving_yards)} yds, ${l.receiving_tds} TD`]);
+      }
+      return out;
+    }),
   );
 </script>
 
@@ -151,10 +175,37 @@
   </table>
 
   <div class="tabs">
+    <button class:active={section === -1} onclick={() => (section = -1)}>Summary</button>
     {#each SECTIONS as s, k (s.title)}
       <button class:active={section === k} onclick={() => (section = k)}>{s.title}</button>
     {/each}
   </div>
+  {#if section === -1}
+    {#each [0, 1] as side (side)}
+      <table class="stats players summary">
+        <thead>
+          <tr>
+            <th colspan="2"><span class="chip" style:background={worn[side]}></span>{t[side].abbr} leaders</th>
+            <th>OVR</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each summary[side] as [what, l], k (k)}
+            {@const o = session.ovr(l.id)}
+            <tr>
+              <td class="muted">{what}</td>
+              <td>{session.name(l.id)} <span class="muted">{session.names[String(l.id)]?.[2] ?? ""}</span></td>
+              <td>{#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}</td>
+              <td class="line">{summary[side][k][2]}</td>
+            </tr>
+          {:else}
+            <tr><td class="muted">None</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    {/each}
+  {:else}
   {#each [0, 1] as side (side)}
     {@const s = SECTIONS[section]}
     {@const rows = lines[side].filter(s.keep).sort((a, b) => s.sort(b) - s.sort(a))}
@@ -180,6 +231,7 @@
       </tbody>
     </table>
   {/each}
+  {/if}
 </div>
 
 <style>
@@ -200,6 +252,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.25rem;
+  }
+  .summary td.line {
+    text-align: left;
+    white-space: nowrap;
   }
   .players td:first-child {
     max-width: 12rem;

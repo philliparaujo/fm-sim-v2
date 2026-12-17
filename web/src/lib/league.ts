@@ -76,13 +76,33 @@ export type PlayerView = {
   key: string[];
   ratings: Rating[];
   percentiles?: { ovr: number; ratings: { attr: string; pct: number }[] };
+  /** Each card group's grade and percentile on the ratings that count at his position (`key`: his OVR uses some). */
+  sections?: { group: string; key: boolean; grade: string; pct: number }[];
+  /** A ball carrier's unlockable moves: [rating, needed, his] for each requirement. */
+  moveList?: { name: string; has: boolean; about: string; needs: [string, number, number][] }[];
   season?: PlayerLine | null;
   postseason?: PlayerLine | null;
 };
 
 export type Pick = { round: number; overall: number; team: number; player: number };
 
-export type DraftView = { pool: PlayerView[]; picks: Pick[]; order: number[]; suggestion: number | null };
+/** A position's draft need: talent (starting slots below an average starter) plus depth (players short of `want`). */
+export type Need = {
+  position: string;
+  score: number;
+  talent: number;
+  depth: number;
+  have: number;
+  want: number;
+  cap: number;
+  /** The starters' OVRs, best first, of `starting` slots; each below `bar` (an average starter) is weak. */
+  starters: number[];
+  starting: number;
+  bar: number;
+  below: number;
+};
+
+export type DraftView = { pool: PlayerView[]; picks: Pick[]; order: number[]; rounds: number; suggestion: number | null; needs: Need[] };
 
 export type DepthView = {
   order: Record<string, number[]>;
@@ -98,13 +118,17 @@ export type DepthView = {
 export type Install = "RunOffense" | "PassOffense" | "RunDefense" | "PassDefense" | "PassRush";
 export type Intensity = "Light" | "Normal" | "Hard";
 export type Focus = { position: string; attr: string };
-export type TrainingPlan = { focus: Focus[]; intensity: Intensity; install: Install | null };
+export type TrainingPlan = { focus: Focus[]; intensity: Intensity; game_plan: boolean };
 export type Scouting = {
   team: number;
   tendencies: Tendencies;
-  installs: [Install, number][];
+  /** [install, bonus to each drilled rating (0–1 scale), factor]. */
+  installs: [Install, number, number][];
+  /** What a game plan installs against them. */
+  best: Install;
   threats: [number, number][];
 };
+export type TrainingView = { plan: TrainingPlan; points: number; prepared: Install | null; scouting: Scouting | null };
 
 export type Standing = {
   team: number;
@@ -346,6 +370,20 @@ export function topTraits(p: PlayerView, n = 3): Rating[] {
     .filter((r) => p.key.includes(r.attr))
     .sort((a, b) => rank(a.grade) - rank(b.grade) || b.rating - a.rating)
     .slice(0, n);
+}
+
+/**
+ * A rating's standing among every player at his position, for coloring it:
+ * "elite" (top 10%), "good" (top 25%), "weak" (bottom 25%), "poor" (bottom
+ * 10%), or "" in between.
+ */
+export function pctClass(pct: number | undefined): string {
+  if (pct === undefined) return "";
+  if (pct >= 90) return "elite";
+  if (pct >= 75) return "good";
+  if (pct <= 10) return "poor";
+  if (pct <= 25) return "weak";
+  return "";
 }
 
 /** Grade letter to a color, A green through F red. */

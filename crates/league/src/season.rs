@@ -222,14 +222,50 @@ impl Run {
     }
 
     pub fn load(json: &str) -> Result<Run, String> {
-        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let mut v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let version = v.get("version").and_then(serde_json::Value::as_u64);
         if version != Some(u64::from(SAVE_VERSION)) {
             return Err(format!(
                 "save version {version:?} isn't {SAVE_VERSION} (this build's)"
             ));
         }
-        serde_json::from_value(v).map_err(|e| e.to_string())
+        // A plan from before game plans named its install: it game-planned.
+        if let Some(teams) = v.get_mut("teams").and_then(|t| t.as_array_mut()) {
+            for t in teams {
+                if let Some(plan) = t.get_mut("training").and_then(|p| p.as_object_mut())
+                    && !plan.contains_key("game_plan")
+                {
+                    let on = plan.get("install").is_some_and(|i| !i.is_null());
+                    plan.insert("game_plan".into(), on.into());
+                }
+            }
+        }
+        let mut run: Run = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        run.give_linemen_builds();
+        Ok(run)
+    }
+
+    /// Saves from before offensive linemen had builds: each team's get them
+    /// in its line's order (tackle, guard, center, guard, tackle, ...), and
+    /// everyone else's in id order.
+    fn give_linemen_builds(&mut self) {
+        for t in 0..self.teams.len() {
+            let line = depth::order(&self.teams[t].depth, &self.roster(t), Position::Ol);
+            for (k, id) in line.into_iter().enumerate() {
+                if let Some(p) = self.player_mut(id)
+                    && p.style.is_none()
+                {
+                    p.style = team::style(Position::Ol, k);
+                }
+            }
+        }
+        let left = self
+            .players
+            .iter_mut()
+            .filter(|p| p.position == Position::Ol && p.style.is_none());
+        for (k, p) in left.enumerate() {
+            p.style = team::style(Position::Ol, k);
+        }
     }
 
     pub fn player(&self, id: u32) -> Option<&Player> {
@@ -404,7 +440,7 @@ impl Run {
                 && self.teams[h].training.focus.is_empty()
             {
                 let plan =
-                    training::cpu_plan(&self.roster(h), &sim::calling::Tendencies::default());
+                    training::cpu_plan(&self.roster(h), &sim::calling::Tendencies::default(), 0.0);
                 self.teams[h].training.focus = plan.focus;
             }
         }
@@ -456,8 +492,8 @@ impl Run {
     }
 
     pub fn set_training(&mut self, team: usize, plan: TrainingPlan) -> Result<(), String> {
-        if plan.focus.len() > training::FOCUS_POINTS {
-            return Err(format!("at most {} focus points", training::FOCUS_POINTS));
+        if plan.focus.len() > plan.points() {
+            return Err(format!("at most {} focus points", plan.points()));
         }
         self.teams.get_mut(team).ok_or("no such team")?.training = plan;
         Ok(())
@@ -487,12 +523,12 @@ impl Run {
         Ok(())
     }
 
-    /// The squad `team` would field this week (its install against
-    /// `opponent`'s tendencies).
+    /// The squad `team` would field this week (the install its practice
+    /// prepared, against `opponent`'s tendencies).
     pub fn squad(&self, team: usize, opponent: Option<usize>) -> Squad {
         let t = &self.teams[team];
         let bonus = match opponent {
-            Some(o) => training::install_bonus(t.training.install, &self.teams[o].tendencies),
+            Some(o) => training::install_bonus(t.prepared, &self.teams[o].tendencies),
             None => [0.0; crate::ratings::ATTRS],
         };
         depth::squad(&t.depth, &self.roster(team), &bonus)
@@ -567,13 +603,21 @@ impl Run {
         let playing: Vec<usize> = games.iter().flat_map(|&(h, a)| [h, a]).collect();
         let mut practice = Pcg32::derive(self.seed, PRACTICE ^ key_base);
         let mut report = None;
+        let progress = match round {
+            Some(_) => 1.0,
+            None => self.week as f32 / self.schedule.weeks().max(1) as f32,
+        };
         for &t in &playing {
             let opponent = self.opponent(t).expect("playing teams have opponents");
             if Some(t) != self.human {
-                let plan = training::cpu_plan(&self.roster(t), &self.teams[opponent].tendencies);
+                let plan =
+                    training::cpu_plan(&self.roster(t), &self.teams[opponent].tendencies, progress);
                 self.teams[t].training = plan;
             }
             let plan = self.teams[t].training.clone();
+            self.teams[t].prepared = plan
+                .game_plan
+                .then(|| training::best_install(&self.teams[opponent].tendencies));
             let ids = self.teams[t].roster.clone();
             let human = Some(t) == self.human;
             let before: Vec<(u32, crate::ratings::Ratings, u8)> = if human {

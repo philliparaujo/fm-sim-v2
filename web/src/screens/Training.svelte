@@ -1,8 +1,9 @@
 <script lang="ts">
   // The week's practice, in the film room: three focus points (a rating
   // for a position group, from the ratings its OVR uses; repeats stack),
-  // the intensity, and an install against the next opponent, with the
-  // scouting report that prices it. The plan stays until it's changed.
+  // the intensity, and the game plan: a focus point traded for the install
+  // that pays most against the next opponent (the scouting report prices
+  // each one). The plan stays until it's changed.
   // The playbook: the team's play-calling sliders (the same ones CPU teams
   // are drawn with), used whenever the game calls plays for it.
   import {
@@ -13,21 +14,21 @@
     installs,
     parse,
     ratings,
-    type Install,
     type Intensity,
     type Scouting,
     type Session,
     type Tendencies,
     type TrainingPlan,
+    type TrainingView,
   } from "../lib/league";
 
   type Props = { session: Session; rev: number; changed: () => Promise<void> };
   let { session, rev, changed }: Props = $props();
 
-  const FOCUS_POINTS = 3;
   const team = $derived(session.human);
-  const view = $derived(after(rev, () => parse<{ plan: TrainingPlan; scouting: Scouting | null }>(session.league.training(team))));
+  const view = $derived(after(rev, () => parse<TrainingView>(session.league.training(team))));
   const plan = $derived(view.plan);
+  const points = $derived(view.points);
   const scouting = $derived(view.scouting);
   const all = ratings();
   const byAttr = new Map(all.map((r) => [r.attr, r]));
@@ -54,10 +55,12 @@
   }
 
   const addFocus = () =>
-    save({ ...plan, focus: [...plan.focus, { position: POSITION_KEYS[newPos], attr: newAttr }].slice(0, FOCUS_POINTS) });
+    save({ ...plan, focus: [...plan.focus, { position: POSITION_KEYS[newPos], attr: newAttr }].slice(0, points) });
   const removeFocus = (k: number) => save({ ...plan, focus: plan.focus.filter((_, i) => i !== k) });
   const setIntensity = (intensity: Intensity) => save({ ...plan, intensity });
-  const setInstall = (install: Install | null) => save({ ...plan, install });
+  // A game plan takes a focus point: the last one goes.
+  const setGamePlan = (game_plan: boolean) =>
+    save({ ...plan, game_plan, focus: game_plan ? plan.focus.slice(0, points - 1) : plan.focus });
 
   const INTENSITY: [Intensity, string][] = [
     ["Light", "Less growth; fresher legs at kickoff; fewer practice injuries."],
@@ -107,7 +110,8 @@
   }
 
   const started = $derived(after(rev, () => parse<{ label: string } | null>(session.league.pendingWeek())));
-  const factor = (i: Install) => scouting?.installs.find(([x]) => x === i)?.[1];
+  const bonus = (i: string) => scouting?.installs.find(([x]) => x === i)?.[1] ?? 0;
+  const pts = (x: number) => `+${(x * 100).toFixed(1)}`;
 </script>
 
 <div class="training">
@@ -121,7 +125,7 @@
     {/if}
     <div class="grid">
       <section>
-        <h2 class="chalk">Focus ({plan.focus.length}/{FOCUS_POINTS})</h2>
+        <h2 class="chalk">Focus ({plan.focus.length}/{points})</h2>
         <p class="chalk note">
           Each point grows one rating for every player in a position group. The choices are the ratings that make up
           that position's OVR, most important first. Stack points for more (with diminishing returns).
@@ -134,7 +138,7 @@
             </li>
           {/each}
         </ul>
-        {#if plan.focus.length < FOCUS_POINTS}
+        {#if plan.focus.length < points}
           <div class="add">
             <select value={newPos} onchange={(e) => pickPosition(e.currentTarget.value)} aria-label="Position">
               {#each TRAINABLE as p (p)}<option value={p}>{p}</option>{/each}
@@ -157,20 +161,35 @@
       </section>
 
       <section>
-        <h2 class="chalk">Install</h2>
-        <p class="chalk note">Prepare for this opponent: a boost to the listed ratings in Sunday's game, bigger against what they do a lot of.</p>
+        <h2 class="chalk">Game plan</h2>
+        <p class="chalk note">
+          Spend one of the three focus points preparing for this opponent instead: the install that pays most against
+          them adds the bonus below to its ratings for every player, for this game only. Every install is a bonus (a
+          smaller one against what they rarely do), so the best one is picked for you each week. Growth lasts the
+          season; a game plan lasts a Sunday, so it's worth more as the season runs out.
+        </p>
         <label class="radio chalk">
-          <input type="radio" name="install" checked={plan.install === null} onchange={() => setInstall(null)} /> None
+          <input type="radio" name="gameplan" checked={!plan.game_plan} onchange={() => setGamePlan(false)} />
+          <b>No game plan</b> — all three focus points grow players.
         </label>
-        {#each installs() as i (i.install)}
-          {@const f = factor(i.install)}
-          <label class="radio chalk">
-            <input type="radio" name="install" checked={plan.install === i.install} onchange={() => setInstall(i.install)} />
-            <b>{i.label}</b>
-            {#if f !== undefined}<span class="factor" class:good={f > 1.05} class:bad={f < 0.95}>×{f.toFixed(2)}</span>{/if}
-            <small>({i.attrs.join(", ")})</small>
-          </label>
-        {/each}
+        <label class="radio chalk">
+          <input type="radio" name="gameplan" checked={plan.game_plan} onchange={() => setGamePlan(true)} />
+          <b>Game plan</b> — two focus points, plus the best install{#if scouting}: {installs().find((i) => i.install === scouting.best)?.label}{/if}.
+        </label>
+        {#if scouting}
+          <table class="installs chalk">
+            <tbody>
+              {#each installs() as i (i.install)}
+                <tr class:best={i.install === scouting.best}>
+                  <td>{i.label}{i.install === scouting.best ? " ★" : ""}</td>
+                  <td class="num">{pts(bonus(i.install))}</td>
+                  <td><small>{i.attrs.join(", ")}</small></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          <p class="chalk note">The bonus each install adds to its ratings (on the 0–100 scale) against {session.teams[scouting.team]?.name}. ★ is what a game plan installs.</p>
+        {/if}
 
         {#if scouting}
           {@const opp = session.teams[scouting.team]}
@@ -308,17 +327,19 @@
     padding: 0.2rem 0;
     font-size: 0.9rem;
   }
-  .radio small {
+  .installs {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+  }
+  .installs td {
+    padding: 0.1rem 0.4rem 0.1rem 0;
+  }
+  .installs small {
     opacity: 0.7;
   }
-  .factor {
-    margin-left: 0.3rem;
-  }
-  .factor.good {
-    color: #9be89b;
-  }
-  .factor.bad {
-    color: #ff9a8a;
+  .installs tr.best {
+    color: var(--gold);
   }
   .tend {
     display: grid;

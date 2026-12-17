@@ -374,7 +374,14 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
             // On a draw the free linemen just show pass, ready to climb.
             BlockKind::Pass if p.scheme == Some(RunScheme::Draw) => Goal::arrive(anchor),
             BlockKind::Pass => {
-                // Nobody coming: help on the nearest rusher in a block.
+                // Nobody coming: slide to the rusher the protection set
+                // him to help on, while he's still rushing.
+                if let Some(r) = p.slide[b]
+                    && matches!(p.job[r], Job::Rush { .. })
+                {
+                    return trench::pass_set(p, b, r, qb_spot(p));
+                }
+                // Otherwise help on the nearest rusher in a block.
                 let me = p.players.pos[b];
                 let help = DEFENSE
                     .filter(|&d| p.contest[d].is_some_and(|c| c.pass))

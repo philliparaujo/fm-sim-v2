@@ -217,7 +217,7 @@
 </div>
 
 {#if detail !== null}
-  <PlayerDetail league={session.league} id={detail} colors={t.colors} teamName={t.name} onclose={() => (detail = null)} />
+  <PlayerDetail league={session.league} id={detail} colors={t.colors} teamName={t.name} onclose={() => (detail = null)} list={players.map((p) => p.id)} onnav={(id) => (detail = id)} />
 {/if}
 
 <style>

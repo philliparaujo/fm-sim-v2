@@ -412,10 +412,27 @@ impl Move {
 
     /// Whether these ratings have earned it.
     pub fn earned(self, r: &Ratings) -> bool {
+        self.needs().all(|(a, min)| r[a as usize] >= min)
+    }
+
+    /// The ratings it takes: (attribute, at least).
+    pub fn needs(self) -> impl Iterator<Item = (Attr, f32)> {
         UNLOCKS
             .iter()
-            .filter(|(m, _, _)| *m == self)
-            .all(|&(_, a, min)| r[a as usize] >= min)
+            .filter(move |(m, _, _)| *m == self)
+            .map(|&(_, a, min)| (a, min))
+    }
+
+    /// What it does in a tackle duel (`sim::duel`).
+    pub fn about(self) -> &'static str {
+        match self {
+            Move::Spin => {
+                "Spins off a tackler who wraps up or goes for the big hit; a diving tackler takes him down. SPM sets how well it works."
+            }
+            Move::Hurdle => {
+                "Leaps a diving tackler; against anyone else it fails. HRD sets how well it works."
+            }
+        }
     }
 }
 
@@ -426,14 +443,67 @@ const UNLOCKS: [(Move, Attr, f32); 3] = [
     (Move::Hurdle, Attr::Jmp, 0.65),
 ];
 
-/// The defensive line's two builds: ends (lighter, quicker, finesse) and
-/// tackles (heavier, power). The depth chart lines them up end, tackle,
-/// tackle, end.
+/// A lineman's build. The defensive line has two: ends (lighter, quicker,
+/// finesse) and tackles (heavier, power), lined up end, tackle, tackle,
+/// end. The offensive line has three ([`OL_SHIFTS`]): tackles (taller,
+/// quicker feet, pass blockers), guards (heavier, stronger, run blockers)
+/// and centers (smaller, the line's eyes), lined up tackle, guard, center,
+/// guard, tackle. Any lineman can play any spot on his line; the build is
+/// what he's best at and where the depth chart puts him by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Style {
     Edge,
     Interior,
+    Tackle,
+    Guard,
+    Center,
 }
+
+/// Each offensive line build's generation means, as shifts from the
+/// line's: (attribute, shift). Over a line of two tackles, two guards and
+/// a center every shift sums to 0, so the average line is the one the sim
+/// was tuned on.
+pub const OL_SHIFTS: [(Style, &[(Attr, f32)]); 3] = [
+    (
+        Style::Tackle,
+        &[
+            (Attr::Agi, 0.05),
+            (Attr::Pbk, 0.04),
+            (Attr::Rbk, -0.03),
+            (Attr::Str, -0.03),
+            (Attr::Ftw, 0.05),
+            (Attr::Anc, -0.03),
+            (Attr::Ppa, -0.02),
+            (Attr::Lbk, -0.02),
+        ],
+    ),
+    (
+        Style::Guard,
+        &[
+            (Attr::Agi, -0.03),
+            (Attr::Pbk, -0.03),
+            (Attr::Rbk, 0.04),
+            (Attr::Str, 0.04),
+            (Attr::Ftw, -0.04),
+            (Attr::Anc, 0.05),
+            (Attr::Ppa, -0.02),
+            (Attr::Lbk, -0.01),
+        ],
+    ),
+    (
+        Style::Center,
+        &[
+            (Attr::Agi, -0.04),
+            (Attr::Pbk, -0.02),
+            (Attr::Rbk, -0.02),
+            (Attr::Str, -0.02),
+            (Attr::Ftw, -0.02),
+            (Attr::Anc, -0.04),
+            (Attr::Ppa, 0.08),
+            (Attr::Lbk, 0.06),
+        ],
+    ),
+];
 
 /// Generation mean of each attribute for a position (and line style).
 pub fn mean(position: Position, style: Option<Style>) -> Ratings {
@@ -502,6 +572,13 @@ pub fn mean(position: Position, style: Option<Style>) -> Ratings {
     let mut m = [0.5; ATTRS];
     m[..26].copy_from_slice(&core);
     m[Attr::Jkm as usize..FIRST_AROUND as usize].copy_from_slice(&moves);
+    if position == Ol
+        && let Some((_, shifts)) = OL_SHIFTS.iter().find(|(s, _)| Some(*s) == style)
+    {
+        for &(a, d) in *shifts {
+            m[a as usize] += d;
+        }
+    }
     m
 }
 
@@ -602,6 +679,41 @@ pub fn weights(position: Position) -> &'static [(Attr, f32)] {
         Position::K => &[(Kac, 3.0), (Kpw, 2.0), (Hng, 1.0)],
         Position::P => &[(Kpw, 3.0), (Kac, 2.0), (Hng, 2.0), (Pin, 1.0)],
     }
+}
+
+/// A card group, whether his OVR uses any of it, and the attributes (and
+/// weights) its grade is on.
+pub type GroupWeights = (Group, bool, Vec<(Attr, f32)>);
+
+/// The attributes behind each card group's grade at `position`, in group
+/// order: (group, whether his OVR uses any of it, [(attribute, weight)]).
+/// A group his OVR uses is graded on those attributes at their OVR
+/// weights; any other group on all its skills (not its styles) equally.
+pub fn group_weights(position: Position) -> Vec<GroupWeights> {
+    let used = weights(position);
+    let mut groups: Vec<Group> = Attr::ALL.iter().map(|a| a.group()).collect();
+    groups.sort();
+    groups.dedup();
+    groups
+        .into_iter()
+        .map(|g| {
+            let key: Vec<(Attr, f32)> = used
+                .iter()
+                .copied()
+                .filter(|(a, _)| a.group() == g)
+                .collect();
+            if key.is_empty() {
+                let all = Attr::ALL
+                    .iter()
+                    .filter(|a| a.group() == g && a.kind() == Kind::Skill)
+                    .map(|&a| (a, 1.0))
+                    .collect();
+                (g, false, all)
+            } else {
+                (g, true, key)
+            }
+        })
+        .collect()
 }
 
 /// How close a rating is to its attribute's ideal (1 at the ideal).
@@ -733,6 +845,9 @@ pub fn body_mean(position: Position, style: Option<Style>) -> (f32, f32) {
         (Rb, _) => (70.5, 214.0),
         (Wr, _) => (73.0, 200.0),
         (Te, _) => (76.5, 250.0),
+        (Ol, Some(Style::Tackle)) => (78.0, 312.0),
+        (Ol, Some(Style::Guard)) => (76.5, 318.0),
+        (Ol, Some(Style::Center)) => (75.5, 302.0),
         (Ol, _) => (77.0, 312.0),
         (Dl, Some(Style::Edge)) => (76.5, 260.0),
         (Dl, _) => (75.5, 307.0),

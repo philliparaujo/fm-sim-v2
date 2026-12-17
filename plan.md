@@ -361,6 +361,7 @@ How to read the setting column:
 ### 5.4 Trenches and run game
 - **Engagements** track leverage, depth toward the QB, balance and hand control.
 - **Rusher moves:** speed rush and dip, bull rush, swim/rip/club, spin, stunts. The rusher counters when the first move stalls.
+- **Slide protection:** a free pass blocker helps on the most dangerous rusher near him (the most rush skill over his blocker's pass blocking), so a great rusher draws the double team.
 - **Blocker skills:** set depth, punch timing, anchor, mirroring. Doubles and chips are explicit assignments.
 - **A win** means the rusher gets past the blocker's hip, with no teleporting.
 - **Pocket collapse** drives the QB to step up, drift, lose accuracy or scramble.
@@ -417,7 +418,7 @@ How to read the setting column:
 
 **Training (each week):**
 - A 3-point focus budget, with shrinking returns and a weekly cap per attribute.
-- **Game-plan prep:** one install, boosting the team against the opponent's tendencies (from a scouting report).
+- **Game plan:** one of the three focus points traded for the install that pays most against the opponent's tendencies (from a scouting report), for that game. The install is picked automatically, since the biggest bonus always wins; the choice is growth against a better Sunday.
 - **Practice intensity:** growth in exchange for fatigue and injury risk.
 - **Move unlocks** at grade thresholds.
 - CPU teams train automatically.
@@ -858,5 +859,22 @@ Phase 8 done (realism and balance); playtest sign-off pending.
   - One pass rusher still gets most of a team's sacks in league seasons (the leader averages 23 in 14 games). By role they're even now, so this is talent: the rush contest favors the better player steeply.
   - QB Draw (2.0 yd) and Zone Read keeps (2.0 yd) run below their real-life value.
 - The exhibition hash is now `02b58f5e63637d52` (native = WASM).
+
+Phase 8 playtest fixes, round 1.
+- **Draft screen:**
+  - "Top needs" (`draft::needs`): each position's starting talent and depth in one score. Every starting slot below an average starter (`STARTER_BAR`, 66) counts the gap at its weight in team strength, so a weak QB outweighs a weak linebacker; each player short of the recommended depth (`depth_target`: starters plus backups) counts `MISSING_BACKUP`. The top five are listed with why ("weak starter (56 OVR) · thin: 4 of 5"); clicking one filters the board.
+  - The roster counts read "have/recommended", red when short, white when enough, green when there's more than enough.
+  - The clock shows "Round 3 of 9, pick 5 (29 of 108 overall)".
+  - "Take the suggestion" names the position.
+  - A prospect's full card has arrows (and the arrow keys) to step through the board as filtered, and a Draft button. The roster screen's cards step through the roster the same way.
+- **Player card:** the bars are gone. Each rating's value and grade are colored by its percentile at his position (strong green for the top 10%, light green the top 25%, light red the bottom 25%, red the bottom 10%; styles aren't colored). Each group is its own panel with a grade and a percentile, on the ratings his OVR counts in it (`ratings::group_weights`), or on all its skills if it counts none. Key ratings come first.
+- **Moves explained:** a ball carrier's card lists the spin and the hurdle, which he has, what each takes ("needs SPM 55 (has 37)"), and what it does. Every carrier jukes, stiff-arms and trucks; without the spin or the hurdle he just never tries them.
+- **Installs become the game plan** (`training`): the install was a free bonus whose only decision was "pick the biggest number" (a factor under 1 was a smaller bonus, never a penalty). Now a game plan costs one of the three focus points and installs the best one automatically (`best_install`). The Training screen shows each install's bonus in rating points against this opponent. CPU teams game-plan from halfway through the season, in the playoffs, or when the best install's factor is at least 1.3. The install is fixed at practice (`Team::prepared`), so changing the plan after practice doesn't change Sunday.
+- **Offensive line builds** (`Style::Tackle`, `Guard`, `Center`; OT, OG and C on cards): tackles are taller with quicker feet and better pass blocking, guards heavier and stronger run blockers, centers smaller with better protection awareness and blocking in space (`ratings::OL_SHIFTS`, which sum to zero over a line, so the average line is unchanged). OVR is the same formula for all three. The auto depth chart starts the best five and lines them up LT, LG, C, RG, RT by build, a spot nobody is built for taking the best left (`depth::arrange`); set by hand, anyone plays anywhere. The depth chart labels the spots and shows each player's build. Saves from before get builds on load, in their line's order (`Run::give_linemen_builds`).
+- **Slide protection** (`play::slide_protection`, `SLIDE_RANGE`, `SLIDE_COST`): a pass blocker with nobody to block helps on the rusher near him likeliest to beat his man, rather than the nearest one, and `trench::help` gives him that double first. The league's sack leader went from 23.2 to 20.5 a season (48 runs); bands unchanged.
+- **Saves during a multi-week sim:** the run is saved after every week, so leaving mid-sim loses nothing (it used to save once at the end).
+- **Box score summary tab** (the default): each side's starting QB, leading rusher and two leading receivers with their lines.
+- Measured after: all seven bands pass on seeds 1 and 9; over 48 runs r(strength, win%) 0.45, champion's strength rank 3.8. The exhibition hash is now `903409d83a968838` (native = WASM).
+- **Found, not fixed:** backs get 40% of targets (TEs 26%, WRs 34%; the NFL is about 20/20/60). It predates this round and shows plainly in the new summary tab: QBs check down too readily. A retune of the progression would move the passing bands, so it's its own job.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

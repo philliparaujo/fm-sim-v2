@@ -31,7 +31,10 @@
 //! (`run_game`). On a pass the back whose concept has him check-release
 //! stays in to block instead when the front shows `STAY_IN_FRONT` or more
 //! defenders on the line in the box (`BOX_WIDTH`, `ON_THE_LINE`), and
-//! `STAY_IN` of the time anyway. Pressure is logged when an unblocked defender first gets
+//! `STAY_IN` of the time anyway. Linemen and backs with nobody to block
+//! slide toward the most dangerous rusher near them (`SLIDE_RANGE`,
+//! `SLIDE_COST`) and double him (`trench::help`), so a great rusher draws
+//! the help. Pressure is logged when an unblocked defender first gets
 //! within `PRESSURE_RANGE` of the passer.
 //!
 //! Tackles are duels (`duel`). A tackled runner and his tackler go down
@@ -163,6 +166,12 @@ const STAY_IN_FRONT: usize = 5;
 const ON_THE_LINE: f32 = 2.5;
 const BOX_WIDTH: f32 = 7.0;
 const STAY_IN: f32 = 0.15;
+/// Slide protection: a pass blocker with nobody to block slides to help on
+/// the rusher within `SLIDE_RANGE` yards across of him likeliest to beat
+/// his man (the most pass-rush skill over his blocker's pass blocking),
+/// less `SLIDE_COST` per yard across.
+const SLIDE_RANGE: f32 = 4.5;
+const SLIDE_COST: f32 = 0.05;
 /// Trick plays and QB runs (see the module header).
 const SCREEN_RELEASE: f32 = 0.9;
 const READ_CRASH_ODDS: f32 = 0.45;
@@ -501,6 +510,8 @@ pub struct Play {
     pub(crate) contest: Vec<Option<Contest>>,
     /// The block each defender last broke contact in, and when.
     broken: Vec<Option<(Contest, u32)>>,
+    /// The rusher each free pass blocker slides to help on.
+    pub(crate) slide: Vec<Option<usize>>,
     /// The line's eight gaps (y), left to right, measured at the snap.
     pub(crate) gaps: [f32; 8],
     /// Each defender's run fit: (gap index, contain).
@@ -695,6 +706,7 @@ impl Play {
             pending: vec![None; ON_FIELD],
             engaged: vec![None; ON_FIELD],
             contest: vec![None; ON_FIELD],
+            slide: vec![None; ON_FIELD],
             broken: vec![None; ON_FIELD],
             gaps: [0.0; 8],
             fit: vec![None; ON_FIELD],
@@ -1037,6 +1049,7 @@ impl Play {
                         .filter(|&d| matches!(self.job[d], Job::Rush { .. }))
                         .collect();
                     self.match_blocks(&blockers, &rushers, |_, _| 0.0);
+                    self.slide_protection(&blockers, &rushers);
                 }
                 if c.trick == PassTrick::Screen {
                     self.screen_at = Some(seconds_to_ticks(SCREEN_RELEASE));
@@ -1194,6 +1207,37 @@ impl Play {
                 start: seconds_to_ticks(kind.release_delay()),
             }
         };
+    }
+
+    /// Sends each free pass blocker to help on the most dangerous rusher
+    /// near him (`SLIDE_RANGE`, `SLIDE_COST`).
+    fn slide_protection(&mut self, blockers: &[usize], rushers: &[usize]) {
+        let blocked_by = |d: usize| {
+            blockers
+                .iter()
+                .copied()
+                .find(|&b| matches!(self.job[b], Job::Block { target: Some(t), .. } if t == d))
+        };
+        let threat: Vec<(usize, f32)> = rushers
+            .iter()
+            .map(|&d| {
+                let sk = &self.players.skills[d];
+                let held = blocked_by(d).map_or(0.0, |b| self.players.skills[b].pass_block);
+                (d, sk.power.max(sk.finesse) - held)
+            })
+            .collect();
+        for &b in blockers {
+            if !matches!(self.job[b], Job::Block { target: None, .. }) {
+                continue;
+            }
+            let y = self.players.pos[b].y;
+            self.slide[b] = threat
+                .iter()
+                .filter(|&&(d, _)| (self.players.pos[d].y - y).abs() <= SLIDE_RANGE)
+                .map(|&(d, t)| (d, t - SLIDE_COST * (self.players.pos[d].y - y).abs()))
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+                .map(|(d, _)| d);
+        }
     }
 
     /// Pairs blockers with defenders, closest (plus `penalty`) first, one each.

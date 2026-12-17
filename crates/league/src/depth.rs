@@ -1,9 +1,13 @@
 //! Depth charts: who starts and who's next, per position, and the sim
 //! [`Squad`] a game is played with.
 //!
-//! - Auto by default: each position by OVR. The defensive line is lined up
-//!   end, tackle, tackle, end (and backups the same way, so rotation swaps
-//!   an end for an end; `sim::wear`), ends and tackles each by OVR.
+//! - Auto by default: each position by OVR. The lines go by build
+//!   ([`line_pattern`]): the defensive line end, tackle, tackle, end (and
+//!   backups the same way, so rotation swaps an end for an end;
+//!   `sim::wear`), the offensive line's best five start, lined up LT, LG,
+//!   C, RG, RT by tackles, guards and centers (a spot nobody is built for
+//!   takes the best left), and the backups the same way. A build is a
+//!   default, not a rule: set by hand, anyone can play anywhere on his line.
 //! - Overrides: a position's order set by hand ([`DepthChart::manual`]);
 //!   players it doesn't list follow by OVR.
 //! - The FB slot (O4) is the second entry at RB: the second running back,
@@ -35,8 +39,25 @@ pub fn starting(position: Position) -> usize {
     crate::team::starters(position).len()
 }
 
-/// A position's order: manual entries first, then the rest by OVR (the
-/// line as end, tackle, tackle, end). Includes injured players.
+/// The builds a line's spots want, in depth-chart order (and again for the
+/// backups): end, tackle, tackle, end; tackle, guard, center, guard,
+/// tackle (LT, LG, C, RG, RT).
+pub fn line_pattern(position: Position) -> Option<&'static [Style]> {
+    match position {
+        Position::Dl => Some(&[Style::Edge, Style::Interior, Style::Interior, Style::Edge]),
+        Position::Ol => Some(&[
+            Style::Tackle,
+            Style::Guard,
+            Style::Center,
+            Style::Guard,
+            Style::Tackle,
+        ]),
+        _ => None,
+    }
+}
+
+/// A position's order: manual entries first, then the rest by OVR (each
+/// line by its spots' builds, [`line_pattern`]). Includes injured players.
 pub fn order(chart: &DepthChart, roster: &[&Player], position: Position) -> Vec<u32> {
     let mut group: Vec<&Player> = roster
         .iter()
@@ -59,31 +80,50 @@ pub fn order(chart: &DepthChart, roster: &[&Player], position: Position) -> Vec<
         .filter(|p| !manual.contains(&p.id))
         .collect();
     let mut out = manual;
-    if position == Position::Dl && out.is_empty() {
-        let ends: Vec<u32> = rest
-            .iter()
-            .filter(|p| p.style == Some(Style::Edge))
-            .map(|p| p.id)
-            .collect();
-        let tackles: Vec<u32> = rest
-            .iter()
-            .filter(|p| p.style != Some(Style::Edge))
-            .map(|p| p.id)
-            .collect();
-        let (mut e, mut t) = (ends.into_iter(), tackles.into_iter());
-        for k in 0..rest.len() {
-            let want_end = k.is_multiple_of(4) || k % 4 == 3;
-            let next = if want_end {
-                e.next().or_else(|| t.next())
-            } else {
-                t.next().or_else(|| e.next())
-            };
-            out.extend(next);
+    match line_pattern(position) {
+        Some(pattern) if out.is_empty() && position == Position::Ol => {
+            // The best five start, wherever they're built to play; then
+            // the starters and the backups each go in by build.
+            let n = starting(position).min(rest.len());
+            out.extend(arrange(&rest[..n], pattern));
+            out.extend(arrange(&rest[n..], pattern));
         }
-    } else {
-        out.extend(rest.iter().map(|p| p.id));
+        Some(pattern) if out.is_empty() => {
+            // Each spot takes the best player built for it, or the best
+            // left if nobody is.
+            let mut left = rest;
+            for &want in pattern.iter().cycle() {
+                if left.is_empty() {
+                    break;
+                }
+                let at = left.iter().position(|p| p.style == Some(want)).unwrap_or(0);
+                out.push(left.remove(at).id);
+            }
+        }
+        _ => out.extend(rest.iter().map(|p| p.id)),
     }
     out
+}
+
+/// `players` (best first) in `pattern`'s spots: each spot the best player
+/// built for it, then the spots nobody fits take who's left, best first.
+fn arrange(players: &[&Player], pattern: &[Style]) -> Vec<u32> {
+    let mut left: Vec<&Player> = players.to_vec();
+    let mut spots: Vec<Option<u32>> = vec![None; players.len()];
+    for (k, spot) in spots.iter_mut().enumerate() {
+        let want = pattern[k % pattern.len()];
+        if let Some(at) = left.iter().position(|p| p.style == Some(want)) {
+            *spot = Some(left.remove(at).id);
+        }
+    }
+    let mut rest = left.into_iter();
+    spots
+        .into_iter()
+        .map(|s| {
+            s.or_else(|| rest.next().map(|p| p.id))
+                .expect("one player per spot")
+        })
+        .collect()
 }
 
 /// How dangerous a returner is.
@@ -179,6 +219,36 @@ mod tests {
         assert_eq!(styles[1], Some(Style::Interior));
         assert_eq!(styles[2], Some(Style::Interior));
         assert_eq!(styles[3], Some(Style::Edge));
+    }
+
+    #[test]
+    fn the_best_five_linemen_start_each_at_his_build() {
+        let mut rng = Pcg32::new(3, 3);
+        let mut id = 0;
+        let mut man = |style: Style, q: f32| {
+            id += 1;
+            Player::generate(id, Position::Ol, Some(style), q, &mut rng)
+        };
+        // Two good tackles, a good guard, two good centers; a poor guard.
+        let line = [
+            man(Style::Tackle, 1.0),
+            man(Style::Tackle, 0.9),
+            man(Style::Guard, 1.0),
+            man(Style::Center, 1.1),
+            man(Style::Center, 0.8),
+            man(Style::Guard, -2.0),
+        ];
+        let r: Vec<&Player> = line.iter().collect();
+        let order = order(&DepthChart::default(), &r, Position::Ol);
+        let style = |id: u32| r.iter().find(|p| p.id == id).unwrap().style.unwrap();
+        // The poor guard sits; the second center plays guard.
+        assert_eq!(order[5], 6);
+        let spots: Vec<Style> = order[..5].iter().map(|&id| style(id)).collect();
+        assert_eq!(spots[0], Style::Tackle);
+        assert_eq!(spots[1], Style::Guard);
+        assert_eq!(spots[2], Style::Center);
+        assert_eq!(spots[3], Style::Center);
+        assert_eq!(spots[4], Style::Tackle);
     }
 
     #[test]

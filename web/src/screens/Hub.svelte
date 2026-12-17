@@ -11,6 +11,7 @@
   import {
     after,
     ink,
+    installs,
     opponentOf,
     parse,
     POSITION_KEYS,
@@ -24,7 +25,7 @@
     type Schedule,
     type Session,
     type Standing,
-    type TrainingPlan,
+    type TrainingView,
     type WeekHonors,
   } from "../lib/league";
   import { loadWatchPrefs, saveWatchPrefs, type WatchSpec } from "./Watch.svelte";
@@ -60,7 +61,15 @@
   $effect(() => saveWatchPrefs(prefs));
 
   // ---- Practice ----
-  const plan = $derived(after(rev, () => parse<{ plan: TrainingPlan }>(session.league.training(session.human)).plan));
+  const trainingView = $derived(after(rev, () => parse<TrainingView>(session.league.training(session.human))));
+  const plan = $derived(trainingView.plan);
+  const gamePlan = $derived.by(() => {
+    const sc = trainingView.scouting;
+    if (!plan.game_plan || !sc) return "none";
+    const i = installs().find((x) => x.install === sc.best);
+    const bonus = sc.installs.find(([x]) => x === sc.best)?.[1] ?? 0;
+    return `${i?.label ?? sc.best} (+${(bonus * 100).toFixed(1)})`;
+  });
   const ratingNames = new Map(ratings().map((r) => [r.attr, r.name]));
   const positionOf = Object.fromEntries(Object.entries(POSITION_KEYS).map(([label, key]) => [key, label]));
   const practiced = $derived(pending !== null);
@@ -118,7 +127,8 @@
   };
 
   // Several weeks at once run one week per task, so the page keeps
-  // painting (a whole season is several seconds of sim) and can stop early.
+  // painting (a whole season is several seconds of sim) and can stop early,
+  // and the run is saved after each week (leaving mid-way loses nothing).
   let progress = $state<{ label: string; done: number; total: number } | null>(null);
   let stopping = false;
   async function simMany(toEnd: boolean) {
@@ -140,9 +150,9 @@
         progress = { label: now.label, done: progress.done, total };
         await yieldToPaint();
         parse<unknown>(session.league.simWeek());
+        await changed();
         progress = { label: now.label, done: progress.done + 1, total: Math.max(total, progress.done + 1) };
       }
-      await changed();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       await changed();
@@ -352,7 +362,7 @@
                 {#each plan.focus as f, i (i)}{i > 0 ? ", " : " "}{positionOf[f.position] ?? f.position} {ratingNames.get(f.attr) ?? f.attr}{:else}
                   <span class="warn">none: nobody grows this week</span>{/each}
               </div>
-              <div><b>Intensity:</b> {plan.intensity} · <b>Install:</b> {plan.install ?? "none"}</div>
+              <div><b>Intensity:</b> {plan.intensity} · <b>Game plan:</b> {gamePlan}</div>
               <p class="muted small">Your plan carries over from week to week until you change it.</p>
             </div>
             <div class="row">

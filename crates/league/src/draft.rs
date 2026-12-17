@@ -21,6 +21,16 @@
 //!   reads the ratings himself has an edge over every CPU board. This is
 //!   the draft's difficulty, tuned once for everyone (P4).
 //! - Plus a little noise (`NOISE` σ) so boards differ.
+//!
+//! A team's needs ([`needs`], the draft screen's "top needs"): each
+//! position's starting talent and depth, in one score. Talent: every
+//! starting slot below `STARTER_BAR` (an average starter's OVR) counts the
+//! gap, times the slot's weight in team strength (`team::starters`), so a
+//! weak QB outweighs a weak linebacker; an empty slot counts as `EMPTY`.
+//! Depth: each player short of [`depth_target`] (the starters plus the
+//! backups a position wants) counts `MISSING_BACKUP` OVR points at the
+//! position's average slot weight. A position at its roster cap needs
+//! nothing (it can't take anyone).
 
 use serde::{Deserialize, Serialize};
 use sim::players::Position;
@@ -35,6 +45,10 @@ const DEPTH_FLOOR: f32 = 50.0;
 const URGENCY: f32 = 4.0;
 const NOISE: f32 = 1.5;
 const SPECIALIST: f32 = 0.7;
+/// An average starter's OVR: the bar a starting slot is measured against.
+pub const STARTER_BAR: f32 = 66.0;
+/// What a missing backup counts, in OVR points at a starting slot.
+const MISSING_BACKUP: f32 = 3.0;
 /// The range of team scouting spreads (OVR σ of the misjudgment).
 const SCOUT_BEST: f32 = 3.0;
 const SCOUT_WORST: f32 = 12.0;
@@ -52,6 +66,79 @@ fn depth_want(position: Position) -> usize {
         Position::Ol | Position::Dl => 3,
         Position::K | Position::P => 0,
     }
+}
+
+/// Players a position wants: its starters and their backups (one kicker,
+/// one punter).
+pub fn depth_target(position: Position) -> usize {
+    crate::depth::starting(position) + depth_want(position)
+}
+
+/// One position's need ([`needs`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Need {
+    pub position: Position,
+    /// Talent plus depth, in weighted OVR points: higher is needier.
+    pub score: f32,
+    pub talent: f32,
+    pub depth: f32,
+    /// Players at the position, and how many it wants.
+    pub have: usize,
+    pub want: usize,
+    pub cap: usize,
+    /// The starters' OVRs, best first (fewer than it starts if short).
+    pub starters: Vec<u8>,
+    /// How many starting slots are below an average starter (or empty).
+    pub below: usize,
+}
+
+/// Every position's need for `roster`, neediest first.
+pub fn needs(roster: &[&Player]) -> Vec<Need> {
+    let mut out: Vec<Need> = Position::ALL
+        .iter()
+        .map(|&position| {
+            let mut ovrs: Vec<u8> = roster
+                .iter()
+                .filter(|p| p.position == position)
+                .map(|p| p.ovr())
+                .collect();
+            ovrs.sort_unstable_by(|a, b| b.cmp(a));
+            let weights = team::starters(position);
+            let mut talent = 0.0;
+            let mut below = 0;
+            for (k, w) in weights.iter().enumerate() {
+                let ovr = ovrs.get(k).map_or(EMPTY, |&o| f32::from(o));
+                let gap = (STARTER_BAR - ovr).max(0.0);
+                if gap > 0.0 {
+                    below += 1;
+                }
+                talent += w * gap;
+            }
+            let want = depth_target(position);
+            let mean_weight = weights.iter().sum::<f32>() / weights.len() as f32;
+            let missing = want.saturating_sub(ovrs.len());
+            let depth = missing as f32 * MISSING_BACKUP * mean_weight;
+            let full = ovrs.len() >= team::cap(position);
+            let score = if full { 0.0 } else { talent + depth };
+            Need {
+                position,
+                score,
+                talent,
+                depth,
+                have: ovrs.len(),
+                want,
+                cap: team::cap(position),
+                starters: ovrs.iter().take(weights.len()).copied().collect(),
+                below,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(a.position.cmp(&b.position))
+    });
+    out
 }
 
 fn premium(position: Position) -> f32 {
@@ -209,6 +296,26 @@ mod tests {
         let r1 = &d.order[0..4];
         let r2: Vec<usize> = d.order[4..8].iter().rev().copied().collect();
         assert_eq!(r1, &r2[..]);
+    }
+
+    #[test]
+    fn needs_rank_empty_and_weak_starters_first() {
+        let mut rng = Pcg32::new(7, 7);
+        let weak_qb = Player::generate(1, Position::Qb, None, -2.0, &mut rng);
+        let good_wr = Player::generate(2, Position::Wr, None, 1.5, &mut rng);
+        let k = Player::generate(3, Position::K, None, 1.5, &mut rng);
+        let n = needs(&[&weak_qb, &good_wr, &k]);
+        let qb = n.iter().find(|x| x.position == Position::Qb).unwrap();
+        assert_eq!((qb.have, qb.want, qb.below), (1, 2, 1));
+        assert!(qb.talent > 0.0 && qb.depth > 0.0);
+        let wr = n.iter().find(|x| x.position == Position::Wr).unwrap();
+        assert!(
+            wr.talent < qb.talent,
+            "the good WR1 is no need; empty WR2 and WR3 are"
+        );
+        assert!(n.windows(2).all(|w| w[0].score >= w[1].score));
+        let kicker = n.iter().find(|x| x.position == Position::K).unwrap();
+        assert_eq!(kicker.score, 0.0);
     }
 
     #[test]

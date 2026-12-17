@@ -415,21 +415,90 @@ impl League {
             "ovr": ovr,
             "ratings": attrs.iter().map(|(a, pct)| json!({ "attr": a.abbr(), "pct": pct })).collect::<Vec<_>>(),
         });
+        // Each card group's grade and percentile, on the attributes that
+        // count for his position (`ratings::group_weights`).
+        let pct_of = |a: Attr| {
+            attrs
+                .iter()
+                .find(|(x, _)| *x == a)
+                .map_or(0.0, |(_, p)| f32::from(*p))
+        };
+        view["sections"] = ratings::group_weights(p.position)
+            .into_iter()
+            .map(|(g, key, w)| {
+                let total: f32 = w.iter().map(|(_, w)| w).sum::<f32>().max(1e-6);
+                let close: f32 = w
+                    .iter()
+                    .map(|&(a, w)| w * ratings::closeness(a, p.rating(a)))
+                    .sum::<f32>()
+                    / total;
+                let pct: f32 = w.iter().map(|&(a, w)| w * pct_of(a)).sum::<f32>() / total;
+                json!({ "group": g.label(), "key": key, "grade": ratings::letter(close), "pct": pct.round() })
+            })
+            .collect();
+        // Ball carriers' unlockable moves: which he has and what each takes.
+        let carrier = matches!(
+            p.position,
+            Position::Qb | Position::Rb | Position::Wr | Position::Te
+        );
+        view["moveList"] = if carrier {
+            ratings::Move::ALL
+                .iter()
+                .map(|&m| {
+                    json!({
+                        "name": m.label(),
+                        "has": p.moves.contains(&m),
+                        "about": m.about(),
+                        "needs": m.needs().map(|(a, min)| json!([a.abbr(), (min * 100.0).round(), (p.rating(a) * 1000.0).floor() / 10.0])).collect::<Vec<_>>(),
+                    })
+                })
+                .collect()
+        } else {
+            json!([])
+        };
         view["season"] = json!(self.run.season.get(&id));
         view["postseason"] = json!(self.run.postseason.get(&id));
         to_json(&view)
     }
 
-    /// JSON: the draft pool, best first, and the picks so far.
+    /// JSON: the draft pool, best first, the picks so far, the rounds,
+    /// and the human team's needs (every position, neediest first: score,
+    /// talent and depth parts, players and the number wanted, the roster
+    /// cap, starters' OVRs, the starting slots, the bar a starter is
+    /// measured against, and the slots below it).
     pub fn draft(&self) -> String {
         let by = rostered_ovrs(&self.run);
         let mut pool = self.run.pool();
         pool.sort_by_key(|p| (std::cmp::Reverse(p.ovr()), p.id));
+        let needs: Vec<Value> = self
+            .run
+            .human
+            .map(|h| league::draft::needs(&self.run.roster(h)))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n| {
+                json!({
+                    "position": n.position.label(),
+                    "score": n.score,
+                    "talent": n.talent,
+                    "depth": n.depth,
+                    "have": n.have,
+                    "want": n.want,
+                    "cap": n.cap,
+                    "starters": n.starters,
+                    "starting": depth::starting(n.position),
+                    "bar": league::draft::STARTER_BAR,
+                    "below": n.below,
+                })
+            })
+            .collect();
         to_json(&json!({
             "pool": pool.into_iter().map(|p| player_view(p, &by)).collect::<Vec<_>>(),
             "picks": self.run.draft.picks,
             "order": self.run.draft.order,
+            "rounds": league::draft::ROUNDS,
             "suggestion": self.run.suggest(),
+            "needs": needs,
         }))
     }
 
@@ -528,8 +597,6 @@ impl League {
         )
     }
 
-    /// Sets the week's training from JSON like
-    /// `{"focus":[{"position":"Wr","attr":"Rte"}],"intensity":"Hard","install":"PassRush"}`.
     /// Sets a team's playbook from JSON {tendencies, aggression}.
     #[wasm_bindgen(js_name = setPlaybook)]
     pub fn set_playbook(&mut self, team: usize, json: &str) -> String {
@@ -544,6 +611,8 @@ impl League {
         to_json(&r.err().map(|e| json!({ "error": e })))
     }
 
+    /// Sets the week's training from JSON like
+    /// `{"focus":[{"position":"Wr","attr":"Rte"}],"intensity":"Hard","game_plan":true}`.
     #[wasm_bindgen(js_name = setTraining)]
     pub fn set_training(&mut self, team: usize, plan: &str) -> String {
         let result = serde_json::from_str::<TrainingPlan>(plan)
@@ -552,12 +621,19 @@ impl League {
         to_json(&result.err().map(|e| json!({ "error": e })))
     }
 
-    /// JSON: the team's plan and the scouting report on its next opponent.
+    /// JSON: the team's plan, its focus points (fewer with a game plan),
+    /// the install this week's practice prepared, and the scouting report
+    /// on its next opponent.
     pub fn training(&self, team: usize) -> String {
         let Some(t) = self.run.teams.get(team) else {
             return error("no such team");
         };
-        to_json(&json!({ "plan": t.training, "scouting": self.run.scouting(team) }))
+        to_json(&json!({
+            "plan": t.training,
+            "points": t.training.points(),
+            "prepared": t.prepared,
+            "scouting": self.run.scouting(team),
+        }))
     }
 
     /// Turns injuries on or off (D16).
