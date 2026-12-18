@@ -925,7 +925,7 @@ impl Game {
 
     fn scrimmage_play(&mut self, offense: OffenseCall, defense: DefenseCall) -> Play {
         let (o, d) = (self.offense, self.defense());
-        let setup = PlaySetup::new(
+        let mut setup = PlaySetup::new(
             ENDZONE_DEPTH + self.downs.yard,
             self.downs.ball_y,
             offense,
@@ -933,6 +933,8 @@ impl Game {
             &self.lineups[o],
             &self.lineups[d],
         );
+        setup.down = self.downs.down;
+        setup.to_go = self.downs.distance;
         self.presnap = PreSnap::default();
         Play::new(setup, Pcg32::derive(self.seed, self.play_index))
     }

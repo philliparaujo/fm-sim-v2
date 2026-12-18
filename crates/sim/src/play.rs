@@ -27,6 +27,12 @@
 //!   caught it in the air) a hard hit can knock it loose, and his feet must
 //!   come down in bounds.
 //!
+//! Feature alignment: on `FEATURE_ALIGN` of normal pass plays the offense
+//! moves its best wide receivers to the concept's first `FEATURE_READS`
+//! wide-receiver reads (by depth rank: X, then Z, H, A), so WR1 runs the
+//! primary route wherever it is, the slot included. The rest fill the
+//! remaining spots in rank order. Other plays line up by the depth chart.
+//!
 //! Blocks are contests (`trench`), runs are blocked and fit by gap
 //! (`run_game`). On a pass the back whose concept has him check-release
 //! stays in to block instead when the front shows `STAY_IN_FRONT` or more
@@ -99,8 +105,8 @@ use crate::math::{Vec2, Vec3, side_sign};
 use crate::passing::{self, Attempt, ThrowPlan, Touch};
 use crate::personnel::{Role, Squad};
 use crate::playbook::{
-    DefenseCall, Gap, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, RUN_CONCEPTS, Route,
-    RouteKind, RunCarrier, RunConcept, RunScheme,
+    DefenseCall, Gap, OffenseCall, OffensePlay, PASS_CONCEPTS, PassConcept, PassTrick,
+    RUN_CONCEPTS, Read, Route, RouteKind, RunCarrier, RunConcept, RunScheme,
 };
 use crate::players::{DEFENSE, OFFENSE, ON_FIELD, Players, Position, Side};
 use crate::qb;
@@ -171,6 +177,10 @@ const BOX_WIDTH: f32 = 7.0;
 const STAY_IN: f32 = 0.5;
 const STAY_IN_DEEP: f32 = 0.7;
 const MAX_PROTECT_DEPTH: f32 = 12.0;
+/// Odds a normal pass play lines its best wide receivers up on the
+/// concept's first wide-receiver reads, and how many of those reads.
+const FEATURE_ALIGN: f32 = 0.7;
+const FEATURE_READS: usize = 2;
 /// Slide protection: a pass blocker with nobody to block slides to help on
 /// the rusher within `SLIDE_RANGE` yards across of him likeliest to beat
 /// his man (the most pass-rush skill over his blocker's pass blocking),
@@ -289,6 +299,10 @@ pub struct PlaySetup {
     /// A kick play: the receiving team is the offense (see `kicking`), and
     /// `los_x` is the tee or the kicking team's line of scrimmage.
     pub kick: Option<KickKind>,
+    /// The down and the yards to the line to gain (1st and 10 unless the
+    /// game says otherwise): the QB weighs throws by them.
+    pub down: u8,
+    pub to_go: f32,
 }
 
 impl PlaySetup {
@@ -313,6 +327,8 @@ impl PlaySetup {
             defense,
             profiles,
             kick: None,
+            down: 1,
+            to_go: 10.0,
         }
     }
 
@@ -334,6 +350,8 @@ impl PlaySetup {
             defense,
             profiles: kicking::profiles(kind, receiving, kicking),
             kick: Some(kind),
+            down: 1,
+            to_go: 10.0,
         }
     }
 }
@@ -605,6 +623,52 @@ pub struct Play {
     pub(crate) trick_from: u32,
 }
 
+/// Lines the best wide receivers up on the concept's first wide-receiver
+/// reads (see the module header): swaps profiles among the WR slots.
+fn feature_receivers(
+    profiles: &mut [Profile; ON_FIELD],
+    roles: &[Role; 11],
+    read: &OffenseRead,
+    c: &PassConcept,
+) {
+    let rank = |r: Role| match r {
+        Role::X => Some(0),
+        Role::Z => Some(1),
+        Role::H => Some(2),
+        Role::A => Some(3),
+        _ => None,
+    };
+    let mut wrs: Vec<usize> = (0..11).filter(|&i| rank(roles[i]).is_some()).collect();
+    wrs.sort_by_key(|&i| rank(roles[i]));
+    let strong = read.strong_index();
+    let mut order: Vec<usize> = Vec::new();
+    for r in c.progression {
+        let slot = match *r {
+            Read::Strong(n) => read.sides[strong].get(usize::from(n)).copied(),
+            Read::Weak(n) => read.sides[1 - strong].get(usize::from(n)).copied(),
+            Read::Back => None,
+        };
+        if let Some(s) = slot
+            && rank(roles[s]).is_some()
+            && !order.contains(&s)
+        {
+            order.push(s);
+            if order.len() == FEATURE_READS {
+                break;
+            }
+        }
+    }
+    for &s in &wrs {
+        if !order.contains(&s) {
+            order.push(s);
+        }
+    }
+    let ranked: Vec<Profile> = wrs.iter().map(|&i| profiles[i]).collect();
+    for (profile, &slot) in ranked.into_iter().zip(&order) {
+        profiles[slot] = profile;
+    }
+}
+
 /// Whether the offense lines up mirrored, strong to its left: mostly to
 /// the wide side of the field (`STRONG_TO_FIELD`).
 fn strong_left(ball_y: f32, rng: &mut Pcg32) -> bool {
@@ -621,7 +685,7 @@ fn strong_left(ball_y: f32, rng: &mut Pcg32) -> bool {
 }
 
 impl Play {
-    pub fn new(setup: PlaySetup, mut rng: Pcg32) -> Self {
+    pub fn new(mut setup: PlaySetup, mut rng: Pcg32) -> Self {
         if let Some(kind) = setup.kick {
             return Self::new_kick(setup, kind, rng);
         }
@@ -638,6 +702,14 @@ impl Play {
             &mut rng,
         );
 
+        let read = OffenseRead::new(&off_roles, &off_spots, los_x, ball_y);
+        if let OffensePlay::Pass { concept } = setup.offense.play {
+            let c = &PASS_CONCEPTS[concept];
+            if c.trick == PassTrick::None && rng.chance(FEATURE_ALIGN) {
+                feature_receivers(&mut setup.profiles, &off_roles, &read, c);
+            }
+        }
+
         let mut roles = [Role::C; ON_FIELD];
         roles[..11].copy_from_slice(&off_roles);
         roles[11..].copy_from_slice(&defense.roles);
@@ -653,7 +725,6 @@ impl Play {
         play.assign_defense(&defense.jobs);
         play.gaps = run_game::gaps(&play);
         run_game::assign_fits(&mut play);
-        let read = OffenseRead::new(&off_roles, &off_spots, los_x, ball_y);
         play.assign_offense(&read);
         if matches!(
             play.setup.offense.play,

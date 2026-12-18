@@ -22,9 +22,16 @@
 //!   away from 0.5 (so a back, a poor route runner, needs more room). A
 //!   receiver who is clearly covered gets a quick glance; others get
 //!   `READ_TIME`.
+//! - Down and distance: past his first read (the play's design), a throw
+//!   that would be caught short of the line to gain counts `STICKS` yards
+//!   less open per yard short (up to `STICKS_SHORT` yards), times
+//!   `STICKS_DOWN` for the down: a little on 1st, fully on 3rd and 4th. So
+//!   on 3rd and 8 he'd rather fit one in at the sticks than dump it to a
+//!   wide-open back at 2 yards. Screens are exempt.
 //! - Hot: if a rusher comes free early, he goes straight to his quickest
 //!   route and takes what's there.
-//! - When he's late, he throws the best of all his reads. About to be hit, he
+//! - When he's late, he throws the best of all his reads (down and
+//!   distance counted). About to be hit, he
 //!   throws the best of those in front of where he's looking
 //!   (`PANIC_VIEW_COS`): no time to turn and find the checkdown. If nothing
 //!   is catchable, he throws it away.
@@ -47,7 +54,7 @@ use crate::events::EventKind;
 use crate::math::Vec2;
 use crate::passing::{self, ThrowPlan};
 use crate::play::{Job, Play};
-use crate::playbook::{OffensePlay, PASS_CONCEPTS};
+use crate::playbook::{OffensePlay, PASS_CONCEPTS, PassTrick};
 use crate::players::DEFENSE;
 use crate::units::DT;
 
@@ -135,6 +142,10 @@ pub(crate) const DEEP_NEED: f32 = 0.13;
 /// receiver's `route` skill above 0.5, and how much more room he wants
 /// below it.
 const TRUST: f32 = 0.6;
+/// Down and distance (see the module header).
+const STICKS: f32 = 0.1;
+const STICKS_SHORT: f32 = 8.0;
+const STICKS_DOWN: [f32; 4] = [0.25, 0.5, 1.0, 1.0];
 /// Seconds to hit that count as pressured, and as about to be hit.
 const UNDER_FIRE: f32 = 0.8;
 /// The average player's; each has his own (`Skills::panic`).
@@ -247,11 +258,18 @@ pub(crate) fn think(p: &mut Play) {
 
     let r = p.progression[p.read_index];
     p.eyes = Some(r);
+    let screen = concept.trick == PassTrick::Screen;
     // A trick passer throws to whoever is open now: the fake was the timing.
     if t >= open_at(p, r) - sk.anticipate || p.trick_passer {
         let plan = plan_for(p, r);
         if let Some(plan) = plan
-            && plan.open + trust(p, r) >= need + deep(&plan, sk.deep_need)
+            && plan.open + trust(p, r)
+                - if screen || r == p.progression[0] {
+                    0.0
+                } else {
+                    sticks(p, &plan)
+                }
+                >= need + deep(&plan, sk.deep_need)
         {
             p.start_throw(Some(plan.target));
             return;
@@ -265,7 +283,10 @@ pub(crate) fn think(p: &mut Play) {
     }
 
     if hit < sk.panic || t > late {
-        let deep = |plan: &ThrowPlan| deep(plan, sk.deep_need) - trust(p, plan.target);
+        let deep = |plan: &ThrowPlan| {
+            deep(plan, sk.deep_need) - trust(p, plan.target)
+                + if screen { 0.0 } else { sticks(p, plan) }
+        };
         let looking = (p.players.pos[r] - me).normalized_or_zero();
         // A back throwing the halfback pass is rolling out facing the field.
         let in_view = |o: usize| {
@@ -292,6 +313,15 @@ pub(crate) fn think(p: &mut Play) {
 /// How much tighter a window he'll throw `r` (see `TRUST`).
 fn trust(p: &Play, r: usize) -> f32 {
     TRUST * (p.players.skills[r].route - 0.5)
+}
+
+/// How much less open a throw counts for landing short of the line to
+/// gain (see `STICKS`).
+fn sticks(p: &Play, plan: &ThrowPlan) -> f32 {
+    let gained = plan.catch.x - p.los_x();
+    let short = (p.setup.to_go - gained).clamp(0.0, STICKS_SHORT);
+    let down = usize::from(p.setup.down.clamp(1, 4) - 1);
+    STICKS * short * STICKS_DOWN[down]
 }
 
 /// The extra room a throw needs for its length, at `per_yard` past
