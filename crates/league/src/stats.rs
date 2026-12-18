@@ -57,38 +57,89 @@ pub fn add_game(season: &mut SeasonStats, lines: &[PlayerLine]) {
     }
 }
 
+/// Fantasy-style points per stat (PPR), for an offensive player's line:
+/// (stat, points). The screens read these too (`wasm::pointsInfo`).
+pub const OFFENSE_POINTS: [(&str, f32); 9] = [
+    ("pass_yards", 0.04),
+    ("pass_tds", 4.0),
+    ("interceptions_thrown", -2.0),
+    ("rush_yards", 0.1),
+    ("rush_tds", 6.0),
+    ("receiving_yards", 0.1),
+    ("receiving_tds", 6.0),
+    ("receptions", 0.5),
+    ("fumbles_lost", -2.0),
+];
+
+/// A defender's points: splash plays over volume.
+pub const DEFENSE_POINTS: [(&str, f32); 9] = [
+    ("tackles", 1.0),
+    ("tackles_for_loss", 1.0),
+    ("sacks", 4.0),
+    ("pressures", 0.5),
+    ("interceptions", 5.0),
+    ("passes_defended", 2.0),
+    ("forced_fumbles", 3.0),
+    ("fumble_recoveries", 2.0),
+    ("defensive_tds", 6.0),
+];
+
+/// A kicker's points: 3 a field goal and 1 an extra point made, −2 a
+/// field goal missed (so +5 a make and −2 an attempt).
+pub const KICKER_POINTS: [(&str, f32); 3] =
+    [("fg_made", 5.0), ("fg_attempts", -2.0), ("xp_made", 1.0)];
+
+/// A stat of a line by its name in the points tables.
+fn stat(l: &PlayerLine, name: &str) -> f32 {
+    match name {
+        "pass_yards" => l.pass_yards,
+        "pass_tds" => l.pass_tds as f32,
+        "interceptions_thrown" => l.interceptions_thrown as f32,
+        "rush_yards" => l.rush_yards,
+        "rush_tds" => l.rush_tds as f32,
+        "receiving_yards" => l.receiving_yards,
+        "receiving_tds" => l.receiving_tds as f32,
+        "receptions" => l.receptions as f32,
+        "fumbles_lost" => l.fumbles_lost as f32,
+        "tackles" => l.tackles as f32,
+        "tackles_for_loss" => l.tackles_for_loss as f32,
+        "sacks" => l.sacks as f32,
+        "pressures" => l.pressures as f32,
+        "interceptions" => l.interceptions as f32,
+        "passes_defended" => l.passes_defended as f32,
+        "forced_fumbles" => l.forced_fumbles as f32,
+        "fumble_recoveries" => l.fumble_recoveries as f32,
+        "defensive_tds" => l.defensive_tds as f32,
+        "fg_made" => l.fg_made as f32,
+        "fg_attempts" => l.fg_attempts as f32,
+        "xp_made" => l.xp_made as f32,
+        _ => unreachable!("no stat {name} in the points tables"),
+    }
+}
+
+fn points(table: &[(&str, f32)], l: &PlayerLine) -> f32 {
+    table.iter().map(|&(k, w)| w * stat(l, k)).sum()
+}
+
 /// Fantasy-style offensive production.
 pub fn offense_score(l: &PlayerLine) -> f32 {
-    l.pass_yards / 25.0 + 4.0 * l.pass_tds as f32 - 2.0 * l.interceptions_thrown as f32
-        + l.rush_yards / 10.0
-        + 6.0 * l.rush_tds as f32
-        + l.receiving_yards / 10.0
-        + 6.0 * l.receiving_tds as f32
-        + 0.5 * l.receptions as f32
-        - 2.0 * l.fumbles_lost as f32
+    points(&OFFENSE_POINTS, l)
 }
 
 pub fn defense_score(l: &PlayerLine) -> f32 {
-    l.tackles as f32
-        + l.tackles_for_loss as f32
-        + 4.0 * l.sacks as f32
-        + 0.5 * l.pressures as f32
-        + 5.0 * l.interceptions as f32
-        + 2.0 * l.passes_defended as f32
-        + 3.0 * l.forced_fumbles as f32
-        + 2.0 * l.fumble_recoveries as f32
-        + 6.0 * l.defensive_tds as f32
+    points(&DEFENSE_POINTS, l)
 }
 
-/// How good a game was, for players of the week: production at his
-/// side of the ball (kickers: their points).
+/// How good a game (or a season) was: points for production at his side
+/// of the ball (kickers: their kicks; punters none). Players of the week
+/// and the stats tables' points.
 pub fn week_score(position: Position, l: &PlayerLine) -> f32 {
     if is_offense(position) {
         offense_score(l)
     } else if is_defense(position) {
         defense_score(l)
     } else if position == Position::K {
-        3.0 * l.fg_made as f32 + l.xp_made as f32 - 2.0 * (l.fg_attempts - l.fg_made) as f32
+        points(&KICKER_POINTS, l)
     } else {
         0.0
     }
@@ -383,6 +434,14 @@ pub fn rating_percentiles(p: &Player, everyone: &[Player]) -> (Vec<(Attr, u8)>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_points_stat_is_a_line_stat() {
+        let l = PlayerLine::default();
+        for p in Position::ALL {
+            assert_eq!(week_score(p, &l), 0.0);
+        }
+    }
 
     #[test]
     fn percentiles_and_leaders() {

@@ -9,7 +9,9 @@
 //! - **Intensity:** growth against fatigue and injury
 //!   ([`Intensity::growth`], [`Intensity::fresh`] — the energy the team
 //!   starts its game with — and [`Intensity::injury`], a player's chance of
-//!   a practice injury that costs him the week's game).
+//!   a practice injury that costs him the week's game). With injuries and
+//!   fatigue both off it would only add growth, so the run trains at
+//!   normal intensity (`season::Run::start_week`).
 //! - **Game plan:** a week spent preparing for the opponent instead of
 //!   growing ([`TrainingPlan::game_plan`]). It costs a focus point (two
 //!   instead of three that week) and installs whichever install pays most

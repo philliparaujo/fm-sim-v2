@@ -2,7 +2,8 @@
   // A small player card for the formation view: position and number on
   // his team's color, his name, his OVR badge and his three best traits
   // (key ratings by grade). `small` is a backup's one-line chip under the
-  // starter.
+  // starter. An injured player gets a red frame and an OUT badge, so the
+  // holes in a lineup show at a glance.
   import { gradeColor, ink, topTraits, type PlayerView } from "../lib/league";
   import Ovr from "./Ovr.svelte";
 
@@ -33,6 +34,7 @@
   {#if small}
     <span class="num">#{player.number}</span>
     <span class="name">{short}</span>
+    {#if player.out > 0}<span class="out-chip">OUT</span>{/if}
     <Ovr ovr={player.ovr} pct={player.pct} size="0.8rem" />
   {:else}
     <span class="band"><b>{slot ?? player.position}</b><span class="num">#{player.number}</span></span>
@@ -43,7 +45,7 @@
     <span class="traits">
       {#each topTraits(player) as r (r.attr)}<span title={r.name}><b style:color={gradeColor(r.grade)}>{r.grade}</b>{r.attr}</span>{/each}
     </span>
-    {#if player.out > 0}<span class="hurt">OUT {player.out}</span>{:else if player.rookie}<span class="rookie">R</span>{/if}
+    {#if player.out > 0}<span class="hurt">OUT · {player.out} wk</span>{:else if player.rookie}<span class="rookie">R</span>{/if}
   {/if}
 </button>
 
@@ -66,8 +68,17 @@
     transform: translateY(-1px);
   }
   .mini.out {
-    filter: grayscale(0.7);
-    opacity: 0.8;
+    border-color: #e03a2c;
+    box-shadow:
+      0 0 0 1px #e03a2c,
+      0 0 10px rgba(224, 58, 44, 0.55);
+  }
+  .mini.out .band {
+    background: repeating-linear-gradient(135deg, var(--c1) 0 6px, #e03a2c 6px 9px);
+  }
+  .mini.out .name {
+    text-decoration: line-through;
+    text-decoration-color: rgba(198, 47, 34, 0.7);
   }
   .band {
     display: flex;
@@ -122,7 +133,20 @@
     font-weight: 700;
   }
   .hurt {
-    color: #c62f22;
+    top: auto;
+    bottom: 0.2rem;
+    padding: 0 0.25rem;
+    border-radius: 2px;
+    background: #e03a2c;
+    color: #fff;
+  }
+  .out-chip {
+    padding: 0 0.2rem;
+    border-radius: 2px;
+    background: #e03a2c;
+    color: #fff;
+    font-size: 0.55rem;
+    font-weight: 700;
   }
   .rookie {
     color: #2a6bb0;

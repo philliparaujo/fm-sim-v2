@@ -2,17 +2,20 @@
   // The week: your matchup (with both teams' OVRs), practice first (the
   // plan, then what it did), how to play the game (Q2's watch modes and
   // P3's coach mode), and around it your team's leaders, the schedule
-  // ahead, last week's players of the week, the division and the news. At
+  // ahead, last week's players and plays of the week, and the division. At
   // the end of the run: the champion, the awards, and your entry in the
   // hall of fame (P5).
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
+  import TeamTag from "../components/TeamTag.svelte";
   import { addHall } from "../lib/store";
   import {
     after,
     ink,
     installs,
+    namedSummary,
     opponentOf,
+    points,
     upcoming,
     parse,
     POSITION_KEYS,
@@ -25,6 +28,7 @@
     type GameResult,
     type PendingWeek,
     type PlayerLine,
+    type SavedPlay,
     type Schedule,
     type Session,
     type Standing,
@@ -41,9 +45,10 @@
     onweek: (results: GameResult[]) => Promise<void>;
     onroster: () => void;
     ontraining: () => void;
+    onplays: (i: number) => void;
     onexit: () => void;
   };
-  let { session, rev, changed, onwatch, onweek, onroster, ontraining, onexit }: Props = $props();
+  let { session, rev, changed, onwatch, onweek, onroster, ontraining, onplays, onexit }: Props = $props();
   let detail = $state<number | null>(null);
 
   let prefs = $state(loadWatchPrefs());
@@ -112,6 +117,10 @@
     }),
   );
   const weekly = $derived(after(rev, () => parse<WeekHonors | null>(session.league.playersOfWeek())));
+  const weekPlays = $derived(after(rev, () => parse<SavedPlay[]>(session.league.plays()).filter((p) => p.latest)));
+  /** Intensity does something only with injuries or fatigue on. */
+  const intensityMatters = $derived(st.injuries || st.fatigue);
+  const ptsOf = (id: number, l: PlayerLine) => points(l, session.names[String(id)]?.[2] ?? "").toFixed(1);
   const schedule = $derived(after(rev, () => parse<Schedule>(session.league.schedule())));
   const ahead = $derived(
     st.stage === "Regular"
@@ -298,8 +307,8 @@
                 <span class="bc label">{label}</span>
                 {#if n}
                   <span class="who">
-                    <span class="chip" style:background={session.teams[n[3]].colors[0]}></span>
-                    <b>{n[0]}</b> <span class="muted">{n[2]}, {session.teams[n[3]].abbr}</span>
+                    <TeamTag team={session.teams[n[3]]} />
+                    <b>{n[0]}</b> <span class="muted">{n[2]}</span>
                     <Ovr ovr={n[4]} pct={n[5]} size="0.75rem" />
                   </span>
                   {#if l}<span class="muted line">{statLine(l)}</span>{/if}
@@ -332,7 +341,7 @@
             <tbody>
               {#each standings as s, k (s.team)}
                 <tr class:me={s.team === session.human}>
-                  <td><span class="muted">{k + 1}.</span> {session.teams[s.team].name}{st.champion === s.team ? " 🏆" : ""}</td>
+                  <td><span class="muted">{k + 1}.</span> <TeamTag team={session.teams[s.team]} name />{st.champion === s.team ? " 🏆" : ""}</td>
                   <td>{record([s.wins, s.losses, s.ties])}</td>
                   <td><Ovr ovr={session.teams[s.team].ovr.overall} size="0.7rem" /></td>
                   <td>{s.points_for}</td>
@@ -375,8 +384,7 @@
                 {#each plan.focus as f, i (i)}{i > 0 ? ", " : " "}{positionOf[f.position] ?? f.position} {ratingNames.get(f.attr) ?? f.attr}{:else}
                   <span class="warn">none: nobody grows this week</span>{/each}
               </div>
-              <div><b>Intensity:</b> {plan.intensity} · <b>Game plan:</b> {gamePlan}</div>
-              <p class="muted small">Your plan carries over from week to week until you change it.</p>
+              <div>{#if intensityMatters}<b>Intensity:</b> {plan.intensity} · {/if}<b>Game plan:</b> {gamePlan}</div>
             </div>
             <div class="row">
               <button class="primary" disabled={busy} onclick={practice}>Run practice</button>
@@ -414,18 +422,10 @@
           <h2 class="bc"><span class="step">2</span> The game</h2>
           {#if !practiced}<p class="muted small">After practice.</p>{/if}
           <div class="modes">
-            <button class="mode" disabled={!practiced} onclick={() => play("full")}>
-              <b class="bc">Watch the game</b><small>Every snap, live. Coach mode if it's on.</small>
-            </button>
-            <button class="mode" disabled={!practiced} onclick={() => play("key")}>
-              <b class="bc">Key moments</b><small>The game runs; you see the plays that matter (rules below).</small>
-            </button>
-            <button class="mode" disabled={!practiced} onclick={() => play("highlights")}>
-              <b class="bc">Sim + highlights</b><small>The result, then the highlight reel.</small>
-            </button>
-            <button class="mode" disabled={busy || !practiced} onclick={simWeek}>
-              <b class="bc">Sim it</b><small>Straight to the scores.</small>
-            </button>
+            <button class="mode" disabled={!practiced} onclick={() => play("full")} title="Every snap, live (coach mode if it's on)"><b class="bc">Watch the game</b></button>
+            <button class="mode" disabled={!practiced} onclick={() => play("key")} title="The plays that matter (the rules below)"><b class="bc">Key moments</b></button>
+            <button class="mode" disabled={!practiced} onclick={() => play("highlights")} title="The result, then the highlight reel"><b class="bc">Sim + highlights</b></button>
+            <button class="mode" disabled={busy || !practiced} onclick={simWeek} title="Straight to the scores"><b class="bc">Sim it</b></button>
           </div>
 
           <details class="options">
@@ -442,10 +442,6 @@
                 {/each}
               </div>
             {/if}
-            <p class="muted small">
-              With coach mode on you decide timeouts late in a half, 4th downs and tries, and pick plays where you chose to.
-              It applies when you watch the full game or the key moments.
-            </p>
             <b class="small">Key moments shown</b>
             <div class="row checks">
               {#each RULES as [k, label] (k)}
@@ -472,18 +468,16 @@
 
         {#if ahead.length}
           <section class="felt-panel">
-            <h2 class="bc">Schedule <span class="muted small">{ahead.length} {ahead.length === 1 ? "game" : "games"} left, then the playoffs (top {st.playoffTeams || 4})</span></h2>
+            <h2 class="bc">Schedule</h2>
             <div class="sched">
               {#each ahead.slice(0, 6) as g (g.week)}
                 {@const home = g.home === session.human}
                 {@const opp = session.teams[home ? g.away : g.home]}
                 <div class="game" class:now={g.week === st.week}>
-                  <span class="muted">Wk {g.week + 1}</span>
-                  <span>{home ? "vs" : "at"}</span>
-                  <span class="chip" style:background={opp.colors[0]}></span>
-                  <b>{opp.abbr}</b>
+                  <span class="muted wk">Wk {g.week + 1}</span>
+                  <span class="vs">{home ? "vs" : "at"}</span>
+                  <TeamTag team={opp} />
                   <span class="muted">{recordOf(opp.id)}</span>
-                  <Ovr ovr={opp.ovr.overall} size="0.75rem" />
                   {#if session.divisional(session.human, opp.id)}<span class="div-tag" title="Division game">DIV</span>{/if}
                 </div>
               {/each}
@@ -496,10 +490,13 @@
           <section class="felt-panel">
             <h2 class="bc">Players of the week <span class="muted small">{weekly.label}</span></h2>
             {#each weekly.league as [award, id, l] (award)}
+              {@const n = session.names[String(id)]}
               <div class="pow">
                 <span class="award bc">{award}</span>
+                {#if n}<TeamTag team={session.teams[n[3]]} />{/if}
                 <button class="link" onclick={() => (detail = id)}>{session.name(id)}</button>
-                <span class="muted">{tagOf(id)}</span>
+                <span class="muted">{n?.[2] ?? ""}</span>
+                <span class="fp" title="Fantasy-style points"><b>{ptsOf(id, l)}</b> pts</span>
                 <div class="muted line">{statLine(l)}</div>
               </div>
             {/each}
@@ -507,10 +504,10 @@
               <summary>Every team's player of the game</summary>
               {#each weekly.teams as [team, id, l] (team)}
                 <div class="pow team" class:me={team === session.human}>
-                  <span class="chip" style:background={session.teams[team].colors[0]}></span>
-                  <b>{session.teams[team].abbr}</b>
+                  <TeamTag team={session.teams[team]} />
                   <button class="link" onclick={() => (detail = id)}>{session.name(id)}</button>
                   <span class="muted">{session.names[String(id)]?.[2]}</span>
+                  <span class="fp"><b>{ptsOf(id, l)}</b> pts</span>
                   <div class="muted line">{statLine(l)}</div>
                 </div>
               {/each}
@@ -518,26 +515,39 @@
           </section>
         {/if}
 
+        {#if weekPlays.length}
+          <section class="felt-panel">
+            <h2 class="bc">Plays of the week <span class="muted small">{weekPlays[0].label}</span></h2>
+            {#each weekPlays as p, k (p.i)}
+              <button class="wplay" onclick={() => onplays(p.i)}>
+                <span class="rank bc">{k + 1}</span>
+                <TeamTag team={session.teams[p.team]} />
+                <span class="what"><b>{p.reason}</b> <span class="muted">Q{p.record.period} {p.record.clock}</span><br /><small>{namedSummary(session, p.record.summary, p.roles)}</small></span>
+                <span class="go">▶</span>
+              </button>
+            {/each}
+          </section>
+        {/if}
+
         <section class="felt-panel">
           <h2 class="bc">Division</h2>
           <table class="stats">
-            <thead><tr><th>Team</th><th>W-L</th><th>OVR</th><th>PF</th><th>PA</th></tr></thead>
+            <thead><tr><th>Team</th><th>W-L</th><th>OVR</th><th>PF</th><th>PA</th><th>Diff</th><th>Strk</th></tr></thead>
             <tbody>
               {#each division as s (s.team)}
+                {@const team = session.teams[s.team]}
                 <tr class:me={s.team === session.human}>
-                  <td>{session.teams[s.team].name}</td>
+                  <td><TeamTag {team} name /></td>
                   <td>{record([s.wins, s.losses, s.ties])}</td>
-                  <td>{session.teams[s.team].ovr.overall}</td>
+                  <td><Ovr ovr={team.ovr.overall} size="0.75rem" /></td>
                   <td>{s.points_for}</td>
                   <td>{s.points_against}</td>
+                  <td class:pos={s.points_for > s.points_against} class:neg={s.points_for < s.points_against}>{s.points_for - s.points_against > 0 ? "+" : ""}{s.points_for - s.points_against}</td>
+                  <td>{s.streak || "–"}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
-        </section>
-        <section class="felt-panel news">
-          <h2 class="bc">News</h2>
-          {#each st.news as n, k (k)}<div class="item">{n}</div>{:else}<div class="muted">Nothing yet.</div>{/each}
         </section>
       </div>
     </div>
@@ -556,6 +566,7 @@
               {@const o = session.ovr(l.id)}
               <td>
                 <button class="link" onclick={() => (detail = l.id)}>{session.name(l.id)}</button>
+                <span class="muted">{session.names[String(l.id)]?.[2] ?? ""}</span>
                 {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}
                 <div class="muted line">{statLine(l)}</div>
               </td>
@@ -583,9 +594,9 @@
         {@const h = session.teams[home]}
         {@const a = session.teams[away]}
         <div class="around-game">
-          <span class="chip" style:background={a.colors[0]}></span><b>{a.abbr}</b> <span class="muted">{recordOf(away)}</span>
+          <TeamTag team={a} /> <span class="muted">{recordOf(away)}</span>
           <span class="muted">at</span>
-          <span class="chip" style:background={h.colors[0]}></span><b>{h.abbr}</b> <span class="muted">{recordOf(home)}</span>
+          <TeamTag team={h} /> <span class="muted">{recordOf(home)}</span>
           {#if st.stage === "Regular" && session.divisional(home, away)}<span class="div-tag" title="Division game">DIV</span>{/if}
           <span class="watch-buttons">
             <button disabled={locked || busy} onclick={() => watchOther(k, "full")}>Watch</button>
@@ -677,19 +688,13 @@
   }
   .mode {
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.2rem;
+    justify-content: center;
     padding: 0.6rem 0.7rem;
-    text-align: left;
     background: rgba(0, 0, 0, 0.35);
   }
   .mode b {
     font-size: 1.1rem;
     color: var(--gold);
-  }
-  .mode small {
-    color: var(--muted);
   }
   .row {
     display: flex;
@@ -718,14 +723,43 @@
     color: var(--gold);
     font-weight: 700;
   }
-  .news {
-    max-height: 26rem;
-    overflow: auto;
+  td.pos {
+    color: #7fe0a0;
   }
-  .item {
+  td.neg {
+    color: #f08a7a;
+  }
+  .wplay {
+    display: grid;
+    grid-template-columns: 1.1rem auto 1fr auto;
+    gap: 0.45rem;
+    align-items: center;
+    width: 100%;
+    margin-bottom: 0.25rem;
+    padding: 0.3rem 0.45rem;
+    text-align: left;
+    background: rgba(0, 0, 0, 0.22);
     font-size: 0.85rem;
-    padding: 0.25rem 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .wplay .rank,
+  .wplay .go {
+    color: var(--gold);
+  }
+  .wplay small {
+    color: var(--muted);
+  }
+  .fp {
+    margin-left: 0.3rem;
+    font-size: 0.8rem;
+  }
+  .fp b {
+    color: var(--gold);
+  }
+  .wk {
+    min-width: 2.6rem;
+  }
+  .vs {
+    min-width: 1.2rem;
   }
   .summary {
     display: grid;
@@ -914,12 +948,6 @@
   }
   .game.now {
     color: var(--gold);
-  }
-  .chip {
-    display: inline-block;
-    width: 0.7rem;
-    height: 0.7rem;
-    border-radius: 2px;
   }
   .pow {
     padding: 0.25rem 0;

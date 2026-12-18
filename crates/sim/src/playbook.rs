@@ -32,7 +32,7 @@
 //! [`OffenseCall::uniform`] and [`DefenseCall::uniform`] are Uniform mode
 //! (random among legal calls); Smart and Tendency modes live in `calling`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::formation::{FORMATIONS, Formation};
 use crate::math::Vec2;
@@ -1018,7 +1018,7 @@ pub const RUN_CONCEPTS: &[RunConcept] = &[
     },
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Coverage {
     /// Man everywhere, no deep help, everyone else blitzes.
     Cover0,
@@ -1067,7 +1067,7 @@ impl Coverage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OffensePlay {
     Pass {
         concept: usize,
@@ -1082,7 +1082,7 @@ pub enum OffensePlay {
     Spike,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OffenseCall {
     pub formation: usize,
     pub play: OffensePlay,
@@ -1142,7 +1142,7 @@ impl OffenseCall {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefenseCall {
     pub package: DefPackage,
     pub coverage: Coverage,

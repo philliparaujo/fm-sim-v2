@@ -26,6 +26,40 @@ pub struct DraftSlot {
     pub team: usize,
 }
 
+/// Every position a player can be moved to, as shown (the lines by
+/// build).
+pub const POSITION_LABELS: [&str; 14] = [
+    "QB", "RB", "WR", "TE", "OT", "OG", "C", "DE", "DT", "LB", "CB", "S", "K", "P",
+];
+
+/// A shown position's position and line build ("OG": OL, a guard).
+pub fn parse_label(label: &str) -> Option<(Position, Option<Style>)> {
+    Some(match label {
+        "OT" => (Position::Ol, Some(Style::Tackle)),
+        "OG" => (Position::Ol, Some(Style::Guard)),
+        "C" => (Position::Ol, Some(Style::Center)),
+        "DE" => (Position::Dl, Some(Style::Edge)),
+        "DT" => (Position::Dl, Some(Style::Interior)),
+        "OL" | "DL" => return None,
+        _ => (
+            Position::ALL.into_iter().find(|p| p.label() == label)?,
+            None,
+        ),
+    })
+}
+
+/// A position as shown: DE and DT, OT, OG and C for the lines.
+pub fn label_of(position: Position, style: Option<Style>) -> &'static str {
+    match style {
+        Some(Style::Edge) => "DE",
+        Some(Style::Interior) => "DT",
+        Some(Style::Tackle) => "OT",
+        Some(Style::Guard) => "OG",
+        Some(Style::Center) => "C",
+        None => position.label(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Player {
     pub id: u32,
@@ -122,14 +156,7 @@ impl Player {
 
     /// The position as shown: DE and DT, OT, OG and C for the lines.
     pub fn position_label(&self) -> &'static str {
-        match self.style {
-            Some(Style::Edge) => "DE",
-            Some(Style::Interior) => "DT",
-            Some(Style::Tackle) => "OT",
-            Some(Style::Guard) => "OG",
-            Some(Style::Center) => "C",
-            None => self.position.label(),
-        }
+        label_of(self.position, self.style)
     }
 
     /// "J. Smith".

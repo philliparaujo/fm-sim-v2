@@ -14,7 +14,7 @@
 //! that happens in it, so any play replays on its own from its setup and
 //! index.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ball::BallState;
 use crate::body::body;
@@ -67,7 +67,7 @@ enum Stage {
 }
 
 /// The scoreboard as of the snap of the current play.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Board {
     pub score: [u16; 2],
     pub period: u8,
@@ -629,7 +629,7 @@ fn new_game(seed: u64, config: GameConfig) -> Game {
     Game::new(seed, squads, config)
 }
 
-fn board(game: &Game, play: &Play) -> Board {
+pub(crate) fn board(game: &Game, play: &Play) -> Board {
     let kick = game.current_kick();
     let first_down_x = match kick {
         Some(_) => TOTAL_LENGTH,

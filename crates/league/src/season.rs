@@ -32,6 +32,7 @@ use sim::personnel::Squad;
 use sim::player_stats::PlayerLine;
 use sim::players::Position;
 use sim::rng::{Pcg32, splitmix64};
+use sim::saved::SavedPlay;
 use sim::wear::{Injury, Wear};
 
 use crate::config::LeagueConfig;
@@ -155,7 +156,30 @@ pub struct Run {
     /// A week whose training is done and whose games aren't.
     #[serde(default)]
     pub pending: Option<Pending>,
+    /// Saved plays to watch again: the last week's best (`WEEK_PLAYS`)
+    /// and the season's (`SEASON_PLAYS`), best first.
+    #[serde(default)]
+    pub plays: Vec<WeekPlay>,
 }
+
+/// One of the week's best plays ([`Run::plays`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WeekPlay {
+    pub week: usize,
+    pub round: Option<u8>,
+    /// "Week 3", "Semifinals".
+    pub label: String,
+    pub home: usize,
+    pub away: usize,
+    /// The team with the ball (on a kick, the kicking team).
+    pub team: usize,
+    pub play: SavedPlay,
+}
+
+/// The plays of the week kept from each week (`Run::plays`).
+pub const WEEK_PLAYS: usize = 5;
+/// The plays of the season kept.
+pub const SEASON_PLAYS: usize = 10;
 
 /// A started week ([`Run::start_week`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -246,6 +270,7 @@ impl Run {
             awards: None,
             news: Vec::new(),
             pending: None,
+            plays: Vec::new(),
         }
     }
 
@@ -485,6 +510,31 @@ impl Run {
         Ok(())
     }
 
+    /// Moves one of `team`'s players to another position (and line build,
+    /// `player::parse_label`). His ratings stay, so his OVR is his ratings
+    /// judged by the new position. He comes off every hand-set depth order
+    /// (the new position's order takes him by OVR), and off the fullback
+    /// spot if he's no longer a back or a tight end.
+    pub fn set_position(&mut self, team: usize, id: u32, label: &str) -> Result<(), String> {
+        let (position, style) =
+            crate::player::parse_label(label).ok_or_else(|| format!("no position {label}"))?;
+        if !self.teams.get(team).is_some_and(|t| t.roster.contains(&id)) {
+            return Err("that player isn't on the roster".into());
+        }
+        let p = self.player_mut(id).expect("roster ids exist");
+        p.position = position;
+        p.style = style;
+        let depth = &mut self.teams[team].depth;
+        for order in depth.manual.values_mut() {
+            order.retain(|&x| x != id);
+        }
+        depth.manual.retain(|_, order| !order.is_empty());
+        if depth.fullback == Some(id) && !matches!(position, Position::Rb | Position::Te) {
+            depth.fullback = None;
+        }
+        Ok(())
+    }
+
     pub fn set_fullback(&mut self, team: usize, player: Option<u32>) -> Result<(), String> {
         if let Some(id) = player {
             let ok = self.teams.get(team).is_some_and(|t| t.roster.contains(&id))
@@ -632,7 +682,12 @@ impl Run {
                     training::cpu_plan(&self.roster(t), &self.teams[opponent].tendencies, progress);
                 self.teams[t].training = plan;
             }
-            let plan = self.teams[t].training.clone();
+            let mut plan = self.teams[t].training.clone();
+            // With injuries and fatigue off, intensity would only add
+            // growth: every team practices at normal intensity.
+            if !self.injuries && !self.fatigue {
+                plan.intensity = training::Intensity::Normal;
+            }
             self.teams[t].prepared = plan
                 .game_plan
                 .then(|| training::best_install(&self.teams[opponent].tendencies));
@@ -751,15 +806,27 @@ impl Run {
         let human = self.human_game_index(&games);
         let mut watched = watched;
         let mut indices = Vec::new();
+        let mut best: Vec<WeekPlay> = Vec::new();
         for (k, &(home, away)) in games.iter().enumerate() {
             let key = key_base + k as u64;
-            let result = match watched.take_if(|_| Some(k) == human) {
-                Some(b) => self.result(home, away, round, self.game_seed(key), b),
-                None => self.play(home, away, round, key),
+            let b = match watched.take_if(|_| Some(k) == human) {
+                Some(b) => b,
+                None => self.box_score(home, away, round, key),
             };
+            let seed = self.game_seed(key);
+            best.extend(b.saved.iter().map(|s| WeekPlay {
+                week: self.week,
+                round,
+                label: label.clone(),
+                home,
+                away,
+                team: [home, away][s.record.team.min(1)],
+                play: s.clone(),
+            }));
             indices.push(self.results.len());
-            self.results.push(result);
+            self.results.push(self.result(home, away, round, seed, b));
         }
+        self.keep_plays(best);
         for id in sitting {
             if let Some(p) = self.player_mut(id) {
                 p.out = p.out.saturating_sub(1);
@@ -826,8 +893,7 @@ impl Run {
             .filter(|g| g.week == last.week && g.round == last.round)
             .collect();
         let label = match last.round {
-            Some(r) if r + 1 == self.rounds() => "Final".to_string(),
-            Some(_) => "Semifinals".to_string(),
+            Some(r) => round_label(r, self.rounds()),
             None => format!("Week {}", last.week + 1),
         };
         struct Scored {
@@ -912,15 +978,48 @@ impl Run {
                 injuries: self.injuries,
                 fresh: [h.training.intensity.fresh(), a.training.intensity.fresh()],
             },
+            highlights: true,
         };
         (squads, config)
     }
 
-    fn play(&self, home: usize, away: usize, round: Option<u8>, key: u64) -> GameResult {
+    fn box_score(&self, home: usize, away: usize, round: Option<u8>, key: u64) -> BoxScore {
         let (squads, config) = self.matchup(home, away, round.is_some());
-        let seed = self.game_seed(key);
-        let b = Game::new(seed, squads, config).play_out();
-        self.result(home, away, round, seed, b)
+        Game::new(self.game_seed(key), squads, config).play_out()
+    }
+
+    /// Adds a week's plays: its best `WEEK_PLAYS` stay as the plays of the
+    /// week, and the season's best `SEASON_PLAYS` stay too.
+    fn keep_plays(&mut self, mut week: Vec<WeekPlay>) {
+        let by_rating = |a: &WeekPlay, b: &WeekPlay| b.play.rating.total_cmp(&a.play.rating);
+        week.sort_by(by_rating);
+        week.truncate(WEEK_PLAYS);
+        let mut all: Vec<WeekPlay> = self.plays.drain(..).chain(week.iter().cloned()).collect();
+        all.sort_by(by_rating);
+        let mut kept: Vec<WeekPlay> = all.iter().take(SEASON_PLAYS).cloned().collect();
+        for p in week {
+            if !kept.contains(&p) {
+                kept.push(p);
+            }
+        }
+        kept.sort_by(by_rating);
+        self.plays = kept;
+    }
+
+    /// The plays of the last week played (best first).
+    pub fn week_plays(&self) -> Vec<&WeekPlay> {
+        let Some(last) = self.results.last() else {
+            return Vec::new();
+        };
+        self.plays
+            .iter()
+            .filter(|p| p.week == last.week && p.round == last.round)
+            .collect()
+    }
+
+    /// The season's best plays so far (best first).
+    pub fn season_plays(&self) -> Vec<&WeekPlay> {
+        self.plays.iter().take(SEASON_PLAYS).collect()
     }
 
     fn result(
@@ -1297,6 +1396,71 @@ mod tests {
         let watched = game.play_out();
         b.finish_week(Some(watched)).unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn the_best_plays_are_kept_and_replay() {
+        let mut run = Run::new(15, Some(1));
+        run.auto_draft();
+        for _ in 0..3 {
+            run.sim_week().unwrap();
+            let week = run.week_plays();
+            assert!(
+                !week.is_empty() && week.len() <= WEEK_PLAYS,
+                "{} this week",
+                week.len()
+            );
+            assert!(week.iter().all(|p| p.week + 1 == run.week));
+        }
+        assert!(run.plays.len() <= SEASON_PLAYS + WEEK_PLAYS);
+        assert!(
+            run.plays
+                .windows(2)
+                .all(|w| w[0].play.rating >= w[1].play.rating)
+        );
+        let back = Run::load(&run.save()).unwrap();
+        for p in &back.plays {
+            let mut replay = p.play.replay().expect("decodes");
+            assert_eq!(
+                replay.play.run().yards,
+                p.play.record.yards,
+                "{}",
+                p.play.record.summary
+            );
+            assert!(p.team == p.home || p.team == p.away);
+        }
+    }
+
+    #[test]
+    fn a_player_moves_to_another_position() {
+        let mut run = Run::new(16, Some(0));
+        run.auto_draft();
+        let wr = run
+            .roster(0)
+            .iter()
+            .find(|p| p.position == Position::Wr)
+            .unwrap()
+            .id;
+        run.set_depth(0, Position::Wr, vec![wr]).unwrap();
+        run.set_position(0, wr, "RB").unwrap();
+        let p = run.player(wr).unwrap();
+        assert_eq!((p.position, p.position_label()), (Position::Rb, "RB"));
+        assert!(
+            !run.teams[0].depth.manual.contains_key(&Position::Wr),
+            "off the WR order"
+        );
+        assert!(depth::order(&run.teams[0].depth, &run.roster(0), Position::Rb).contains(&wr));
+        let ot = run
+            .roster(0)
+            .iter()
+            .find(|p| p.position_label() == "OT")
+            .unwrap()
+            .id;
+        run.set_position(0, ot, "OG").unwrap();
+        assert_eq!(run.player(ot).unwrap().position_label(), "OG");
+        assert!(run.set_position(0, ot, "OL").is_err());
+        let theirs = run.roster(1)[0].id;
+        assert!(run.set_position(0, theirs, "QB").is_err());
     }
 
     #[test]

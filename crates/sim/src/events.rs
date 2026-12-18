@@ -3,7 +3,7 @@
 //!
 //! Player references are on-field indices (offense `0..11`, defense `11..22`).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::kicking::{KickKind, KickOutcome};
 
@@ -199,7 +199,7 @@ pub enum EventKind {
     Spike,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayKind {
     Pass,
     Run,
@@ -209,7 +209,7 @@ pub enum PlayKind {
     Spike,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Tackle,
     OutOfBounds,

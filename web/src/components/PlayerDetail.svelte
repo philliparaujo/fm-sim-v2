@@ -1,12 +1,15 @@
 <script lang="ts">
-  // A player's full card: his season line, his ball-carrier moves, and
-  // every rating by group. Each group has a grade (on the ratings his
-  // position's OVR uses there, or all of them if it uses none) and each
-  // rating its value, grade and percentile among every player at his
-  // position, colored when it stands out either way (`pctClass`). With a
-  // `list`, arrows (and the arrow keys) step through it without closing.
+  // A player's card. Up top his jersey (team colors, his number), name,
+  // build and OVR. Then what matters for the job: a radar of the ratings
+  // his position's OVR uses (each spoke his percentile among every player
+  // at the position), the same ratings as bars with their grades, and his
+  // strengths and weaknesses (key ratings in the top or bottom quarter).
+  // Then his season, his ball-carrier moves, his OVR at the other
+  // positions (with `onposition`, on your own team, a click moves him
+  // there), and every rating by group, folded away. With a `list`, arrows
+  // (and the arrow keys) step through it without closing.
   import type { Snippet } from "svelte";
-  import { heightLabel, ink, parse, pctClass, ratings, type League, type PlayerView } from "../lib/league";
+  import { gradeColor, heightLabel, ink, parse, pctClass, ratings, type League, type PlayerView, type Rating } from "../lib/league";
   import Ovr from "./Ovr.svelte";
 
   type Props = {
@@ -20,18 +23,22 @@
     onnav?: (id: number) => void;
     /** Buttons for the footer (e.g. "Draft"). */
     actions?: Snippet<[PlayerView]>;
+    /** Given, the position chips move him (your team), then this runs. */
+    onposition?: () => void;
   };
-  let { league, id, colors = ["#3b4a40", "#d8d2bd"], teamName = "", onclose, list = [], onnav, actions }: Props = $props();
+  let { league, id, colors = ["#3b4a40", "#d8d2bd"], teamName = "", onclose, list = [], onnav, actions, onposition }: Props = $props();
 
-  const p = $derived(parse<PlayerView>(league.player(id)));
+  let moved = $state(0);
+  const p = $derived.by(() => {
+    void moved;
+    return parse<PlayerView>(league.player(id));
+  });
   const about = new Map(ratings().map((r) => [r.abbr, r.about]));
   const pct = $derived(new Map((p.percentiles?.ratings ?? []).map((r) => [r.attr, r.pct])));
   const sections = $derived(new Map((p.sections ?? []).map((s) => [s.group, s])));
-  let keyOnly = $state(true);
   const groups = $derived.by(() => {
-    const m = new Map<string, PlayerView["ratings"]>();
+    const m = new Map<string, Rating[]>();
     for (const r of p.ratings) {
-      if (keyOnly && !p.key.includes(r.attr)) continue;
       const rows = m.get(r.group) ?? [];
       rows.push(r);
       m.set(r.group, rows);
@@ -40,6 +47,58 @@
     for (const rows of m.values()) rows.sort((a, b) => Number(p.key.includes(b.attr)) - Number(p.key.includes(a.attr)));
     return [...m.entries()];
   });
+  /** The ratings his OVR uses, in the order the position lists them. */
+  const keys = $derived(p.key.map((k) => p.ratings.find((r) => r.attr === k)).filter((r): r is Rating => r !== undefined && !r.style));
+  const strengths = $derived(
+    keys
+      .filter((r) => (pct.get(r.attr) ?? 50) >= 75)
+      .sort((a, b) => (pct.get(b.attr) ?? 0) - (pct.get(a.attr) ?? 0))
+      .slice(0, 3),
+  );
+  const weaknesses = $derived(
+    keys
+      .filter((r) => (pct.get(r.attr) ?? 50) <= 25)
+      .sort((a, b) => (pct.get(a.attr) ?? 0) - (pct.get(b.attr) ?? 0))
+      .slice(0, 3),
+  );
+
+  // ---- The radar ----
+  const R = 78;
+  const C = 100;
+  const spokes = $derived(keys.slice(0, 10));
+  const angle = (k: number) => -Math.PI / 2 + (2 * Math.PI * k) / Math.max(spokes.length, 1);
+  const point = (k: number, frac: number): [number, number] => [C + R * frac * Math.cos(angle(k)), C + R * frac * Math.sin(angle(k))];
+  const ring = (frac: number) =>
+    spokes
+      .map((_, k) => point(k, frac))
+      .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
+      .join(" ");
+  const shape = $derived(
+    spokes
+      .map((r, k) => point(k, Math.max(0.04, (pct.get(r.attr) ?? 50) / 100)))
+      .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
+      .join(" "),
+  );
+
+  // ---- Other positions ----
+  const elsewhere = $derived.by(() => {
+    if (p.group === "K" || p.group === "P") return [];
+    void moved;
+    const all = parse<[string, number][]>(league.positionOvrs(id));
+    return all.filter(([l]) => l !== "K" && l !== "P");
+  });
+  let moveError = $state("");
+  function moveTo(label: string) {
+    if (!onposition || p.team === null || label === p.position) return;
+    const r = parse<{ error: string } | null>(league.setPosition(p.team, id, label));
+    if (r?.error) {
+      moveError = r.error;
+      return;
+    }
+    moveError = "";
+    moved++;
+    onposition();
+  }
 
   const at = $derived(list.indexOf(id));
   const step = (by: number) => {
@@ -93,18 +152,34 @@
       {#if list.length > 1 && at >= 0}
         <button class="nav" disabled={at === 0} onclick={() => step(-1)} aria-label="Previous player" title="Previous (←)">‹</button>
       {/if}
-      {#if p.number}<span class="number">#{p.number}</span>{/if}
+      <svg class="jersey" viewBox="0 0 100 92" aria-hidden="true">
+        <path
+          d="M30 4 L42 4 Q50 13 58 4 L70 4 L96 18 L88 40 L76 35 L76 88 L24 88 L24 35 L12 40 L4 18 Z"
+          fill={colors[0]}
+          stroke={colors[1]}
+          stroke-width="3"
+          stroke-linejoin="round"
+        />
+        <path d="M24 35 L12 40 L4 18 L9 15.5 L16 34 Z" fill={colors[1]} opacity="0.85" />
+        <path d="M76 35 L88 40 L96 18 L91 15.5 L84 34 Z" fill={colors[1]} opacity="0.85" />
+        <path d="M42 4 Q50 13 58 4" fill="none" stroke={colors[1]} stroke-width="4" />
+        <text x="50" y="66" text-anchor="middle" class="jnum" fill={colors[1]} stroke={ink(colors[1]) === "#fff" ? "#0006" : "#fff6"} stroke-width="1">
+          {p.number || ""}
+        </text>
+        <text x="50" y="82" text-anchor="middle" class="jpos" fill={colors[1]}>{p.position}</text>
+      </svg>
       <div class="who">
         <div class="name bc">{p.name}</div>
         <div class="meta">
           {p.position} · {heightLabel(p.height)}, {Math.round(p.weight)} lb{teamName ? ` · ${teamName}` : ""}
-          {#if p.drafted}· drafted round {p.drafted.round}, pick {p.drafted.pick}{/if}
+          {#if p.drafted}· rd {p.drafted.round}, pick {p.drafted.pick}{/if}
           {#if p.rookie}· rookie{/if}
         </div>
+        {#if p.out > 0}<div class="hurt">INJURED · out {p.out} more week{p.out > 1 ? "s" : ""}</div>{/if}
       </div>
       <div class="ovr bc">
         <Ovr ovr={p.ovr} pct={p.pct} size="2rem" />
-        <small>OVR · better than {p.pct}% of {p.group}s</small>
+        <small>better than {p.pct}% of {p.group}s</small>
       </div>
       {#if list.length > 1 && at >= 0}
         <span class="count">{at + 1} / {list.length}</span>
@@ -113,88 +188,272 @@
       <button class="close" onclick={onclose} aria-label="Close">✕</button>
     </header>
     <div class="body">
-      {#if p.out > 0}<p class="hurt">Injured: out {p.out} more week{p.out > 1 ? "s" : ""}.</p>{/if}
       {#if actions}<div class="actions">{@render actions(p)}</div>{/if}
+      <div class="top">
+        {#if spokes.length >= 3}
+          <svg class="radar" viewBox="0 0 200 200" role="img" aria-label="Percentiles at his position">
+            {#each [0.25, 0.5, 0.75, 1] as f (f)}<polygon points={ring(f)} class="ring" class:mid={f === 0.5} />{/each}
+            {#each spokes as _, k (k)}
+              {@const [x, y] = point(k, 1)}
+              <line x1={C} y1={C} x2={x} y2={y} class="spoke" />
+            {/each}
+            <polygon points={shape} class="shape" style:fill={colors[0]} style:stroke={colors[0]} />
+            {#each spokes as r, k (r.attr)}
+              {@const [x, y] = point(k, 1.2)}
+              <text {x} y={y + 3} text-anchor="middle" class="spoke-label">{r.attr}</text>
+            {/each}
+          </svg>
+        {/if}
+        <div class="keys">
+          <h3>Key ratings <small>rating · grade · pct at {p.group}</small></h3>
+          {#each keys as r (r.attr)}
+            {@const pc = pct.get(r.attr)}
+            <div class="bar-row" title={about.get(r.attr) ?? r.name}>
+              <span class="label">{r.name}</span>
+              <span class="bar"><span class="fill" style:width="{Math.max(2, Math.min(100, r.rating))}%" style:background={gradeColor(r.grade)}></span></span>
+              <span class="value num">{r.rating}</span>
+              <b class="grade" style:color={gradeColor(r.grade)}>{r.grade}</b>
+              <span class="pct num {pctClass(pc)}">{pc === undefined ? "" : Math.round(pc)}</span>
+            </div>
+          {/each}
+          {#if strengths.length || weaknesses.length}
+            <div class="sw">
+              {#if strengths.length}<div><b class="plus">Strengths</b> {strengths.map((r) => r.name).join(", ")}</div>{/if}
+              {#if weaknesses.length}<div><b class="minus">Weaknesses</b> {weaknesses.map((r) => r.name).join(", ")}</div>{/if}
+            </div>
+          {/if}
+        </div>
+      </div>
+
       {#if line.length}
-        <table class="stats line">
-          <thead><tr><th></th>{#each line as [, label] (label)}<th>{label}</th>{/each}</tr></thead>
-          <tbody>
-            <tr>
-              <td class="muted">Season</td>
-              {#each line as [k] (k)}<td>{Math.round(p.season?.[k] ?? 0)}</td>{/each}
-            </tr>
-          </tbody>
-        </table>
+        <div class="season">
+          <b class="bc">Season</b>
+          {#each line as [k, label] (k)}<span><b>{Math.round(p.season?.[k] ?? 0)}</b> {label}</span>{/each}
+        </div>
       {/if}
+
       {#if p.moveList?.length}
         <div class="moves">
-          <b>Ball-carrier moves.</b>
-          <span class="muted">Every ball carrier jukes, stiff-arms and runs through tacklers; these two he has to unlock, and until he does he never tries them.</span>
+          <b class="bc">Moves</b>
           {#each p.moveList as m (m.name)}
-            <div class="move" class:has={m.has}>
-              <span class="mark">{m.has ? "✓" : "🔒"}</span>
-              <b>{m.name}</b>
-              <span class="req">
-                {#if m.has}unlocked{:else}needs {m.needs
+            <span
+              class="move"
+              class:has={m.has}
+              title="{m.about}{m.has
+                ? ''
+                : ` Needs ${m.needs
                     .filter(([, min, his]) => his < min)
                     .map(([a, min, his]) => `${a} ${min} (has ${Math.round(his) >= min ? his.toFixed(1) : Math.round(his)})`)
-                    .join(", ")}{/if}
-              </span>
-              <span class="muted about">{m.about}</span>
-            </div>
+                    .join(', ')}.`}">{m.has ? "✓" : "🔒"} {m.name}</span
+            >
           {/each}
         </div>
       {/if}
-      <div class="controls">
-        <label class="toggle"><input type="checkbox" bind:checked={keyOnly} /> Key ratings for his position only</label>
-        <span class="legend">
-          At his position: <i class="elite">top 10%</i> <i class="good">top 25%</i> <i class="weak">bottom 25%</i> <i class="poor">bottom 10%</i>
-        </span>
-      </div>
-      <div class="groups">
-        {#each groups as [group, rows] (group)}
-          {@const sec = sections.get(group)}
-          <section>
-            <h3>
-              <span>{group}</span>
-              {#if sec}
-                <span class="sec {pctClass(sec.pct)}" title={sec.key ? "Graded on the ratings his OVR uses here" : "Graded on all of this group's ratings (his OVR uses none of them)"}>
-                  <b>{sec.grade}</b> <small>{ord(sec.pct)} pct</small>
-                </span>
-              {/if}
-            </h3>
-            {#each rows as r (r.attr)}
-              {@const pc = pct.get(r.attr)}
-              <div class="rating" class:key={p.key.includes(r.attr)} title={about.get(r.attr) ?? ""}>
-                <span class="abbr">{r.attr}</span>
-                <span class="label">{r.name}{r.style ? " (style)" : ""}</span>
-                <span class="chip {r.style ? '' : pctClass(pc)}">
-                  <span class="value num">{r.rating}</span>
-                  <b class="grade">{r.grade}</b>
-                </span>
-                <span class="pct num">{pc === undefined ? "" : `${Math.round(pc)}%`}</span>
-              </div>
-            {/each}
-          </section>
-        {/each}
-      </div>
-      <p class="muted small">
-        Grades compare each rating with the ideal for the job (a style rating's ideal is in the middle, so it isn't
-        colored). % is his percentile among every player at his position. A group's grade uses the ratings his OVR counts
-        in it. Hover a rating for what it does.{#if list.length > 1} ← and → step through the list.{/if}
-      </p>
+
+      {#if elsewhere.length}
+        <div class="positions">
+          <b class="bc">{onposition ? "Move to" : "OVR by position"}</b>
+          {#each elsewhere as [label, ovr] (label)}
+            {#if onposition}
+              <button class="pos-chip" class:here={label === p.position} disabled={label === p.position} onclick={() => moveTo(label)} title={label === p.position ? "His position" : `Move him to ${label}`}>
+                {label} <Ovr {ovr} size="0.75rem" />
+              </button>
+            {:else}
+              <span class="pos-chip" class:here={label === p.position}>{label} <Ovr {ovr} size="0.75rem" /></span>
+            {/if}
+          {/each}
+          {#if moveError}<span class="hurt">{moveError}</span>{/if}
+        </div>
+      {/if}
+
+      <details class="all">
+        <summary>All ratings</summary>
+        <div class="legend">
+          Percentile at his position: <i class="elite">top 10%</i> <i class="good">top 25%</i> <i class="weak">bottom 25%</i> <i class="poor">bottom 10%</i>
+        </div>
+        <div class="groups">
+          {#each groups as [group, rows] (group)}
+            {@const sec = sections.get(group)}
+            <section>
+              <h3>
+                <span>{group}</span>
+                {#if sec}
+                  <span class="sec {pctClass(sec.pct)}" title={sec.key ? "Graded on the ratings his OVR uses here" : "Graded on all of this group's ratings"}>
+                    <b>{sec.grade}</b> <small>{ord(sec.pct)} pct</small>
+                  </span>
+                {/if}
+              </h3>
+              {#each rows as r (r.attr)}
+                {@const pc = pct.get(r.attr)}
+                <div class="rating" class:key={p.key.includes(r.attr)} title={about.get(r.attr) ?? ""}>
+                  <span class="abbr">{r.attr}</span>
+                  <span class="label">{r.name}{r.style ? " (style)" : ""}</span>
+                  <span class="chip {r.style ? '' : pctClass(pc)}">
+                    <span class="value num">{r.rating}</span>
+                    <b class="grade">{r.grade}</b>
+                  </span>
+                  <span class="pct num">{pc === undefined ? "" : `${Math.round(pc)}%`}</span>
+                </div>
+              {/each}
+            </section>
+          {/each}
+        </div>
+      </details>
     </div>
   </div>
 </div>
 
 <style>
-  table.line {
-    width: auto;
+  .jersey {
+    width: 4.2rem;
+    flex: none;
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4));
   }
-  table.line th,
-  table.line td {
-    padding: 0.15rem 0.6rem;
+  .jnum {
+    font-family: var(--bc);
+    font-size: 34px;
+    font-weight: 800;
+  }
+  .jpos {
+    font-family: var(--bc);
+    font-size: 11px;
+    letter-spacing: 1px;
+  }
+  .top {
+    display: grid;
+    grid-template-columns: minmax(12rem, 15rem) 1fr;
+    gap: 0.8rem;
+    align-items: center;
+  }
+  .radar {
+    width: 100%;
+    overflow: visible;
+  }
+  .ring {
+    fill: none;
+    stroke: #d6cdb3;
+    stroke-width: 0.8;
+  }
+  .ring.mid {
+    stroke: #b9ae8f;
+    stroke-dasharray: 3 2;
+  }
+  .spoke {
+    stroke: #ddd5bf;
+    stroke-width: 0.8;
+  }
+  .shape {
+    fill-opacity: 0.4;
+    stroke-width: 2;
+    stroke-linejoin: round;
+  }
+  .spoke-label {
+    font-family: var(--bc);
+    font-size: 10px;
+    fill: #555;
+  }
+  .keys h3 small {
+    font-family: system-ui, sans-serif;
+    font-size: 0.65rem;
+    text-transform: none;
+    color: #888;
+  }
+  .bar-row {
+    display: grid;
+    grid-template-columns: minmax(7rem, 10rem) 1fr 1.8rem 1.6rem 1.8rem;
+    gap: 0.4rem;
+    align-items: center;
+    font-size: 0.8rem;
+    padding: 0.05rem 0;
+  }
+  .bar {
+    height: 0.55rem;
+    border-radius: 3px;
+    background: #e5dec9;
+    overflow: hidden;
+  }
+  .fill {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+  }
+  .bar-row .value {
     text-align: right;
+  }
+  .bar-row .grade {
+    font-family: var(--bc);
+    filter: brightness(0.75);
+  }
+  .bar-row .pct {
+    text-align: center;
+    border-radius: 3px;
+    font-size: 0.72rem;
+  }
+  .sw {
+    margin-top: 0.45rem;
+    font-size: 0.8rem;
+  }
+  .plus {
+    color: #1d8048;
+  }
+  .minus {
+    color: #b3202c;
+  }
+  .season,
+  .moves,
+  .positions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.7rem;
+    margin-top: 0.55rem;
+    padding: 0.35rem 0.6rem;
+    background: #ebe4d0;
+    border-radius: 6px;
+    font-size: 0.82rem;
+  }
+  .season > .bc,
+  .moves > .bc,
+  .positions > .bc {
+    color: #555;
+    min-width: 4.5rem;
+  }
+  .move {
+    color: #777;
+    cursor: help;
+  }
+  .move.has {
+    color: #1e7a45;
+    font-weight: 700;
+  }
+  .pos-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.1rem 0.35rem;
+    font-size: 0.75rem;
+    font-family: var(--bc);
+    color: #333;
+    background: #fbf8ef;
+    border: 1px solid #d6cdb3;
+    border-radius: 4px;
+  }
+  button.pos-chip:hover:not(:disabled) {
+    border-color: #333;
+  }
+  .pos-chip.here {
+    background: #333;
+    color: #fff;
+    opacity: 1;
+  }
+  .all {
+    margin-top: 0.6rem;
+  }
+  .all summary {
+    cursor: pointer;
+    font-family: var(--bc);
+    text-transform: uppercase;
+    color: #555;
   }
   .scrim {
     position: fixed;
@@ -283,49 +542,23 @@
     margin-bottom: 0.6rem;
   }
   .hurt {
-    color: #b3202c;
+    display: inline-block;
+    margin-top: 0.2rem;
+    padding: 0 0.35rem;
+    border-radius: 3px;
+    background: #e03a2c;
+    color: #fff;
+    font-size: 0.75rem;
     font-weight: 700;
-  }
-  .moves {
-    margin: 0.6rem 0;
-    padding: 0.5rem 0.7rem;
-    background: #ebe4d0;
-    border-radius: 6px;
-    font-size: 0.82rem;
-  }
-  .move {
-    display: grid;
-    grid-template-columns: 1.4rem 6rem 1fr;
-    gap: 0.1rem 0.4rem;
-    margin-top: 0.35rem;
-    align-items: baseline;
-  }
-  .move .about {
-    grid-column: 3;
-  }
-  .move:not(.has) b {
-    color: #777;
-  }
-  .move .req {
-    color: #555;
-  }
-  .move.has .req {
-    color: #1e7a45;
-    font-weight: 700;
-  }
-  .controls {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0.4rem 1rem;
-    align-items: center;
-    margin: 0.6rem 0;
-    font-size: 0.82rem;
   }
   .legend i {
     font-style: normal;
     padding: 0 0.3rem;
     border-radius: 3px;
+  }
+  .legend {
+    margin: 0.4rem 0;
+    font-size: 0.78rem;
   }
   .groups {
     display: grid;
@@ -418,10 +651,6 @@
     background: #c0392b;
     color: #fff;
   }
-  .small {
-    font-size: 0.75rem;
-    color: #666;
-  }
   @media (max-width: 640px) {
     header {
       flex-wrap: wrap;
@@ -429,6 +658,13 @@
     }
     .count {
       display: none;
+    }
+    .top {
+      grid-template-columns: 1fr;
+    }
+    .radar {
+      max-width: 14rem;
+      justify-self: center;
     }
   }
 </style>

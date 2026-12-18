@@ -2,10 +2,10 @@
 // `League` hands out, and a `Session` that owns the run, caches the views
 // that only change between weeks, and saves after every change.
 
-import { Broadcast, League, focusInfo, installInfo, ratingInfo, tierInfo } from "../wasm/fm_sim";
+import { Broadcast, Clip, League, focusInfo, installInfo, pointsInfo, ratingInfo, tierInfo } from "../wasm/fm_sim";
 import { saveRun, type RunSlot } from "./store";
 
-export { Broadcast, League };
+export { Broadcast, Clip, League };
 
 export type Stage = "Draft" | "Regular" | "Playoffs" | "Done";
 
@@ -199,6 +199,24 @@ export type PendingWeek = {
 
 /** The last week's best: league-wide [award, id, line], and each team's [team, id, line]. */
 export type WeekHonors = { label: string; league: [string, number, PlayerLine][]; teams: [number, number, PlayerLine][] };
+
+/** One of the league's saved plays (`League.plays`). */
+export type SavedPlay = {
+  i: number;
+  week: number;
+  round: number | null;
+  label: string;
+  home: number;
+  away: number;
+  /** The team with the ball. */
+  team: number;
+  /** One of the last week's best. */
+  latest: boolean;
+  rating: number;
+  reason: string;
+  record: PlayRecord;
+  roles: [string, number][];
+};
 
 /** One line of the play-by-play (`sim::game::PlayRecord`). */
 export type PlayRecord = {
@@ -512,4 +530,54 @@ export function matchColors(home: Team, away: Team): [string, string] {
   const h = home.colors[0];
   const a = dist(h, away.colors[0]) > 110 ? away.colors[0] : away.colors[1];
   return [h, a];
+}
+
+/** The position group of a shown position ("OG" → "OL", "DE" → "DL"). */
+export function groupOf(label: string): string {
+  return ({ OT: "OL", OG: "OL", C: "OL", DE: "DL", DT: "DL" } as Record<string, string>)[label] ?? label;
+}
+
+type PointsInfo = { offense: [string, number][]; defense: [string, number][]; kicker: [string, number][] };
+let pointsCache: PointsInfo | null = null;
+
+/**
+ * Fantasy-style points for a line (`league::stats::week_score`, the same
+ * weights): offense for offensive players, defense for defenders, kicks for
+ * kickers; punters none.
+ */
+export function points(l: PlayerLine, position: string): number {
+  pointsCache ??= parse<PointsInfo>(pointsInfo());
+  const g = groupOf(position);
+  const table = ["QB", "RB", "WR", "TE", "OL"].includes(g)
+    ? pointsCache.offense
+    : ["DL", "LB", "CB", "S"].includes(g)
+      ? pointsCache.defense
+      : g === "K"
+        ? pointsCache.kicker
+        : [];
+  return table.reduce((sum, [k, w]) => sum + w * (l[k] ?? 0), 0);
+}
+
+/** Every team's starters right now (the top of each depth order). */
+export function starters(s: Session): Set<number> {
+  const out = new Set<number>();
+  for (const t of s.teams) {
+    const d = parse<DepthView>(s.league.depthChart(t.id));
+    for (const [pos, ids] of Object.entries(d.order)) for (const id of ids.slice(0, d.starters[pos] ?? 1)) out.add(id);
+  }
+  return out;
+}
+
+/** A name with a role swapped in ("WR2" → "J. Smith"), from [role, id] pairs. */
+export function namedSummary(s: Session, text: string, roles: [string, number][]): string {
+  let out = text;
+  for (const [label, id] of [...roles].sort((a, z) => z[0].length - a[0].length)) {
+    const full = s.names[String(id)]?.[0];
+    if (!full) continue;
+    const parts = full.split(" ");
+    const name = parts.length > 1 ? `${parts[0][0]}. ${parts.slice(1).join(" ")}` : full;
+    const pattern = label.length < 2 ? `(?<=\\b(?:to|by) )${label}\\b` : `\\b${label}\\b`;
+    out = out.replace(new RegExp(pattern, "g"), name);
+  }
+  return out;
 }

@@ -7,6 +7,8 @@
 //!   JSON views out, plain arguments or JSON in, and a versioned save.
 //! - [`Broadcast`]: the human team's game of the week, in a watch mode
 //!   (`sim::broadcast`), handed back to the league when it's over.
+//! - [`Clip`]: one of the league's saved plays (`League::plays`), to watch
+//!   again.
 
 use league::Run;
 use league::depth;
@@ -24,6 +26,7 @@ use sim::personnel::Squad;
 use sim::players::Position;
 use sim::rng::Pcg32;
 use sim::units::{ENDZONE_DEPTH, FIELD_WIDTH, GRAVITY, HASH_INSET, TICK_HZ, TOTAL_LENGTH};
+use sim::world::Replay;
 use sim::world::{
     FLAG_CARRIER, FLAG_DOWN, FLAG_ENGAGED, FLAG_READ, FLAG_STUNNED, FLAG_TRACKING, SNAPSHOT_HEADER,
     SNAPSHOT_STRIDE,
@@ -237,6 +240,17 @@ pub fn install_info() -> String {
         })
         .collect();
     to_json(&all)
+}
+
+/// JSON: fantasy-style points per stat, {offense, defense, kicker}: each
+/// [[stat, points]] (`league::stats`), for points on the screens.
+#[wasm_bindgen(js_name = pointsInfo)]
+pub fn points_info() -> String {
+    to_json(&json!({
+        "offense": stats::OFFENSE_POINTS,
+        "defense": stats::DEFENSE_POINTS,
+        "kicker": stats::KICKER_POINTS,
+    }))
 }
 
 /// A league run: draft, depth charts, training, weekly sims, standings,
@@ -597,6 +611,36 @@ impl League {
         to_json(&result.map_err(|e| json!({ "error": e })).err())
     }
 
+    /// Moves one of `team`'s players to another position: "QB" ... "P",
+    /// the lines by build ("OT", "OG", "C", "DE", "DT").
+    #[wasm_bindgen(js_name = setPosition)]
+    pub fn set_position(&mut self, team: usize, player: u32, label: &str) -> String {
+        to_json(
+            &self
+                .run
+                .set_position(team, player, label)
+                .err()
+                .map(|e| json!({ "error": e })),
+        )
+    }
+
+    /// JSON: a player's OVR at every position he could move to:
+    /// [[label, OVR]] (his ratings judged by each).
+    #[wasm_bindgen(js_name = positionOvrs)]
+    pub fn position_ovrs(&self, player: u32) -> String {
+        let Some(p) = self.run.player(player) else {
+            return error("no such player");
+        };
+        let all: Vec<Value> = league::player::POSITION_LABELS
+            .iter()
+            .filter_map(|&l| {
+                let (position, _) = league::player::parse_label(l)?;
+                Some(json!([l, ratings::ovr(position, &p.ratings)]))
+            })
+            .collect();
+        to_json(&all)
+    }
+
     /// Names the fullback (−1 for the default: the next tight end).
     #[wasm_bindgen(js_name = setFullback)]
     pub fn set_fullback(&mut self, team: usize, player: i64) -> String {
@@ -925,18 +969,73 @@ impl League {
         to_json(&s)
     }
 
-    /// JSON: the top `n` in each stat category: {label: [[id, value]]}.
+    /// JSON: the top `n` in each stat category, in the categories' order:
+    /// [[label, [[id, value]]]].
     pub fn leaders(&self, n: usize) -> String {
-        let l: serde_json::Map<String, Value> = Category::ALL
+        let l: Vec<Value> = Category::ALL
             .iter()
-            .map(|&c| {
-                (
-                    c.label().to_string(),
-                    json!(stats::leaders(&self.run.season, c, n)),
-                )
-            })
+            .map(|&c| json!([c.label(), stats::leaders(&self.run.season, c, n)]))
             .collect();
         to_json(&l)
+    }
+
+    /// JSON: the saved plays, best first: [{i, week, round, label, home,
+    /// away, team, latest (one of the last week's), rating, reason, record,
+    /// roles}], `roles` pairing each on-field role with its player's id.
+    pub fn plays(&self) -> String {
+        let latest = self.run.week_plays();
+        let all: Vec<Value> = self
+            .run
+            .plays
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let roles: Vec<Value> = p
+                    .play
+                    .replay()
+                    .map(|r| {
+                        (0..r.play.roles.len())
+                            .map(|k| json!([r.play.roles[k].label(), r.play.setup.profiles[k].id]))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                json!({
+                    "i": i,
+                    "week": p.week,
+                    "round": p.round,
+                    "label": p.label,
+                    "home": p.home,
+                    "away": p.away,
+                    "team": p.team,
+                    "latest": latest.iter().any(|x| std::ptr::eq(*x, p)),
+                    "rating": p.play.rating,
+                    "reason": p.play.reason,
+                    "record": p.play.record,
+                    "roles": roles,
+                })
+            })
+            .collect();
+        to_json(&all)
+    }
+
+    /// Saved play `i` of `plays()`, to watch.
+    pub fn clip(&self, i: usize) -> Result<Clip, JsError> {
+        let p = self
+            .run
+            .plays
+            .get(i)
+            .ok_or_else(|| JsError::new("no such play"))?;
+        let replay = p
+            .play
+            .replay()
+            .ok_or_else(|| JsError::new("that play didn't save"))?;
+        Ok(Clip {
+            start: replay.clone(),
+            replay,
+            home: p.home,
+            away: p.away,
+            buf: Vec::new(),
+        })
     }
 
     /// JSON: the season's awards, once it's over (else `null`).
@@ -1093,5 +1192,58 @@ impl Broadcast {
     #[wasm_bindgen(js_name = boxScore)]
     pub fn box_score(&self) -> String {
         to_json(&self.inner.box_score())
+    }
+}
+
+/// A saved play to watch again (`League::clip`): it runs from the snap to
+/// the end of the play, and can start over.
+#[wasm_bindgen]
+pub struct Clip {
+    replay: Replay,
+    start: Replay,
+    home: usize,
+    away: usize,
+    buf: Vec<f32>,
+}
+
+#[wasm_bindgen]
+impl Clip {
+    pub fn step(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            if !self.replay.is_done() {
+                self.replay.step();
+            }
+        }
+    }
+
+    pub fn snapshot(&mut self) -> Vec<f32> {
+        self.replay.write_snapshot(&mut self.buf);
+        self.buf.clone()
+    }
+
+    #[wasm_bindgen(js_name = playInfo)]
+    pub fn play_info(&self) -> String {
+        to_json(&self.replay.play_info())
+    }
+
+    #[wasm_bindgen(js_name = playLog)]
+    pub fn play_log(&self) -> String {
+        to_json(&self.replay.play_log())
+    }
+
+    /// The play has run and settled.
+    #[wasm_bindgen(js_name = isDone)]
+    pub fn is_done(&self) -> bool {
+        self.replay.is_done()
+    }
+
+    /// Back to the snap.
+    pub fn restart(&mut self) {
+        self.replay = self.start.clone();
+    }
+
+    /// League team ids: [home, away].
+    pub fn teams(&self) -> Vec<u32> {
+        vec![self.home as u32, self.away as u32]
     }
 }

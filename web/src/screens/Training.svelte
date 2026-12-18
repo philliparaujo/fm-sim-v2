@@ -3,7 +3,10 @@
   // for a position group, from the ratings its OVR uses; repeats stack),
   // the intensity, and the game plan: a focus point traded for the install
   // that pays most against the next opponent (the scouting report prices
-  // each one). The plan stays until it's changed.
+  // each one). The plan stays until it's changed. Intensity only shows
+  // with injuries or fatigue on: it trades growth for those, so without
+  // them the week is always Normal (`Run::start_week`). The board keeps
+  // its words short; the longer explanations are on hover.
   // The playbook: the team's play-calling sliders (the same ones CPU teams
   // are drawn with), used whenever the game calls plays for it.
   import {
@@ -109,6 +112,8 @@
     }
   }
 
+  const st = $derived(after(rev, () => session.state));
+  const intensityMatters = $derived(st.injuries || st.fatigue);
   const started = $derived(after(rev, () => parse<{ label: string } | null>(session.league.pendingWeek())));
   const bonus = (i: string) => scouting?.installs.find(([x]) => x === i)?.[1] ?? 0;
   const pts = (x: number) => `+${(x * 100).toFixed(1)}`;
@@ -119,17 +124,15 @@
     <h1 class="chalk">This week's practice</h1>
     {#if error}<p class="error">{error}</p>{/if}
     {#if started}
-      <p class="chalk note">{started.label}'s practice is done: changes here apply from next week.</p>
+      <p class="chalk note">{started.label}'s practice is done: changes apply from next week.</p>
     {:else}
-      <p class="chalk note">This plan runs every week until you change it: practice happens before each game, on the Week tab.</p>
+      <p class="chalk note">Runs every week until you change it.</p>
     {/if}
     <div class="grid">
       <section>
-        <h2 class="chalk">Focus ({plan.focus.length}/{points})</h2>
-        <p class="chalk note">
-          Each point grows one rating for every player in a position group. The choices are the ratings that make up
-          that position's OVR, most important first. Stack points for more (with diminishing returns).
-        </p>
+        <h2 class="chalk" title="Each point grows one rating for every player in a position group: the ratings that make up its OVR, most important first. Points stack, with diminishing returns.">
+          Focus ({plan.focus.length}/{points})
+        </h2>
         <ul>
           {#each plan.focus as f, k (k)}
             <li class="chalk">
@@ -148,33 +151,36 @@
             </select>
             <button class="primary" onclick={addFocus}>Add</button>
           </div>
-          <p class="chalk note">{byAttr.get(newAttr)?.about}</p>
         {/if}
 
-        <h2 class="chalk">Intensity</h2>
-        {#each INTENSITY as [i, about] (i)}
-          <label class="radio chalk">
-            <input type="radio" name="intensity" checked={plan.intensity === i} onchange={() => setIntensity(i)} />
-            <b>{i}</b> — {about}
-          </label>
-        {/each}
+        {#if intensityMatters}
+          <h2 class="chalk">Intensity</h2>
+          <div class="seg">
+            {#each INTENSITY as [i, about] (i)}
+              <label class="chalk" title={about} class:on={plan.intensity === i}>
+                <input type="radio" name="intensity" checked={plan.intensity === i} onchange={() => setIntensity(i)} />
+                {i}
+              </label>
+            {/each}
+          </div>
+          <p class="chalk note">{INTENSITY.find(([i]) => i === plan.intensity)?.[1]}</p>
+        {/if}
       </section>
 
       <section>
-        <h2 class="chalk">Game plan</h2>
-        <p class="chalk note">
-          Spend one of the three focus points preparing for this opponent instead: the install that pays most against
-          them adds the bonus below to its ratings for every player, for this game only. Every install is a bonus (a
-          smaller one against what they rarely do), so the best one is picked for you each week. Growth lasts the
-          season; a game plan lasts a Sunday, so it's worth more as the season runs out.
-        </p>
+        <h2
+          class="chalk"
+          title="Trade a focus point for the install that pays most against this opponent: its bonus goes on those ratings for every player, for this game only. Growth lasts the season; a game plan lasts a Sunday."
+        >
+          Game plan
+        </h2>
         <label class="radio chalk">
           <input type="radio" name="gameplan" checked={!plan.game_plan} onchange={() => setGamePlan(false)} />
-          <b>No game plan</b> — all three focus points grow players.
+          <b>None</b> — {points} focus points
         </label>
         <label class="radio chalk">
           <input type="radio" name="gameplan" checked={plan.game_plan} onchange={() => setGamePlan(true)} />
-          <b>Game plan</b> — two focus points, plus the best install{#if scouting}: {installs().find((i) => i.install === scouting.best)?.label}{/if}.
+          <b>Game plan</b> — {points - 1} focus points + {#if scouting}{installs().find((i) => i.install === scouting.best)?.label}{:else}the best install{/if}
         </label>
         {#if scouting}
           <table class="installs chalk">
@@ -188,7 +194,7 @@
               {/each}
             </tbody>
           </table>
-          <p class="chalk note">The bonus each install adds to its ratings (on the 0–100 scale) against {session.teams[scouting.team]?.name}. ★ is what a game plan installs.</p>
+          <p class="chalk note">Rating bonus vs {session.teams[scouting.team]?.abbr}. ★ is installed.</p>
         {/if}
 
         {#if scouting}
@@ -211,15 +217,15 @@
       </section>
 
       <section>
-        <h2 class="chalk">Playbook</h2>
-        <p class="chalk note">How your team calls plays whenever the game calls them for you (and the play it suggests in coach mode). The tick is the league average.</p>
+        <h2 class="chalk" title="How your team calls plays whenever the game calls them for you (and the play coach mode suggests).">Playbook</h2>
+        <p class="chalk note">Gold tick: league average.</p>
         {#each [["Offense", OFFENSE_SLIDERS], ["Defense and game", DEFENSE_SLIDERS]] as [title, list] (title)}
           <h3 class="chalk">{title}</h3>
           {#each list as Slider[] as [k, name, lo, hi, about] (k)}
             {@const x = value(k)}
-            <label class="slider chalk" title={about}>
-              <span class="name">{name} <span class="num">{Math.round(x * 100)}%</span></span>
-              <span class="ends"><small>{lo}</small><small>{hi}</small></span>
+            <label class="slider chalk" title="{name}: {about}">
+              <span class="name">{name}</span>
+              <small class="lo">{lo}</small>
               <span class="track">
                 <input
                   type="range"
@@ -232,7 +238,8 @@
                 />
                 <i class="avg" style:left="{average(k) * 100}%"></i>
               </span>
-              <small class="about">{about}</small>
+              <small class="hi">{hi}</small>
+              <span class="num">{Math.round(x * 100)}%</span>
             </label>
           {/each}
         {/each}
@@ -252,11 +259,11 @@
     font-size: 1.7rem;
   }
   h2 {
-    margin: 1rem 0 0.3rem;
+    margin: 0.8rem 0 0.3rem;
     font-size: 1.25rem;
   }
   h3 {
-    margin: 0.8rem 0 0.2rem;
+    margin: 0.5rem 0 0.15rem;
   }
   .grid {
     display: grid;
@@ -265,18 +272,23 @@
   }
   .slider {
     display: grid;
-    gap: 0.1rem;
-    margin: 0.35rem 0 0.6rem;
-    font-size: 0.9rem;
+    grid-template-columns: 4.2rem 1fr 4.2rem 2.4rem;
+    gap: 0 0.4rem;
+    align-items: center;
+    margin: 0.15rem 0;
+    font-size: 0.85rem;
   }
   .slider .name {
-    display: flex;
-    justify-content: space-between;
+    grid-column: 1 / -1;
+    font-size: 0.82rem;
+    opacity: 0.9;
   }
-  .slider .ends {
-    display: flex;
-    justify-content: space-between;
-    opacity: 0.7;
+  .slider .lo {
+    text-align: right;
+    opacity: 0.75;
+  }
+  .slider .hi {
+    opacity: 0.75;
   }
   .slider .track {
     position: relative;
@@ -292,9 +304,25 @@
     background: var(--gold);
     pointer-events: none;
   }
-  .slider .about {
-    opacity: 0.6;
-    font-size: 0.75rem;
+  .seg {
+    display: flex;
+    gap: 0.3rem;
+  }
+  .seg label {
+    padding: 0.15rem 0.6rem;
+    border: 1px solid rgba(241, 244, 238, 0.4);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .seg label.on {
+    border-color: var(--gold);
+    color: var(--gold);
+  }
+  .seg input {
+    display: none;
+  }
+  h2[title] {
+    cursor: help;
   }
   ul {
     list-style: none;

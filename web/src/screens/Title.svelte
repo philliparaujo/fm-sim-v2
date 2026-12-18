@@ -72,6 +72,12 @@
     await refresh();
   }
 
+  async function removeAll() {
+    if (!confirm(`Delete all ${runs.length} saved runs? This can't be undone.`)) return;
+    for (const r of runs) await deleteRun(r.id);
+    await refresh();
+  }
+
   async function forget(id: number | undefined) {
     if (id === undefined || !confirm("Remove this season from the hall of fame?")) return;
     await removeHall(id);
@@ -159,7 +165,10 @@
 
     <div class="side">
       <section class="felt-panel">
-        <h2 class="bc">Continue</h2>
+        <h2 class="bc hall-head">
+          Continue
+          {#if runs.length}<button class="clear" onclick={removeAll}>Clear all</button>{/if}
+        </h2>
         {#each runs as r (r.id)}
           <div class="run">
             <i style:background="linear-gradient(135deg, {r.colors[0]} 50%, {r.colors[1]} 50%)"></i>

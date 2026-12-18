@@ -4,7 +4,9 @@
   // the order by hand (the rest follow by OVR); "Auto" goes back to OVR.
   // The fullback (O4) and the returner are named here too. The lines show
   // each starter's spot (LT ... RT, DE/DT) and each player's build: the auto
-  // order puts builds in their spots, but anyone can play anywhere.
+  // order puts builds in their spots, but anyone can play anywhere. Open a
+  // player to move him to another position (a WR to RB, an OT to OG): his
+  // card shows his OVR at each.
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import { after, POSITIONS, parse, type DepthView, type PlayerView, type Session } from "../lib/league";
 
@@ -97,14 +99,14 @@
           <option value={-1}>Auto{chart.namedReturner === null && chart.returner !== null ? ` (${players.get(chart.returner)?.name ?? ""})` : ""}</option>
           {#each [...players.values()] as p (p.id)}<option value={p.id}>{p.position} {p.name} ({p.ovr})</option>{/each}
         </select>
-        <p class="chalk note">* a position set by hand. Injured players sit; the next one up plays.</p>
+        <p class="chalk note">Injured players sit; the next one up plays. Open a player to move him to another position.</p>
       </div>
     </div>
   </div>
 </div>
 
 {#if detail !== null}
-  <PlayerDetail league={session.league} id={detail} colors={session.team.colors} teamName={session.team.name} onclose={() => (detail = null)} />
+  <PlayerDetail league={session.league} id={detail} colors={session.team.colors} teamName={session.team.name} onclose={() => (detail = null)} onposition={() => void changed()} />
 {/if}
 
 <style>

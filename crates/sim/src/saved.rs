@@ -1,0 +1,434 @@
+//! Plays saved to watch again later (the league's plays of the week).
+//!
+//! A play replays exactly from what `Play::new` was given: the setup
+//! before the play was built (`Play::new` adjusts it), the game's seed and
+//! the play's index (its random stream). [`SavedPlay`] keeps those, the
+//! scoreboard at the snap and the play's record. The 22 player profiles
+//! are stored compactly: each profile's numbers as little-endian f32s in
+//! base64, about 12 KB a play.
+//!
+//! What makes a play worth saving is [`rating`]: yards gained, points
+//! scored, takeaways and sacks, the moves and broken tackles that beat a
+//! defender, all scaled up when the game is close late. A game keeps its
+//! best `KEEP` plays rated at least `MIN_RATING` (`Game::saved`, when the
+//! game's `highlights` config is on).
+//!
+//! Tuning knobs: the rating's weights (`PER_YARD`, `TOUCHDOWN`, `SCORE`,
+//! `TAKEAWAY`, `SACK`, `ESCAPE`), its late-game factors (`CLOSE`,
+//! `CLOSE_MARGIN`, `LEAD_CHANGE`, `TWO_MINUTE`), `MIN_RATING` and `KEEP`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::events::{Event, EventKind, Outcome, PlayKind};
+use crate::game::{PlayRecord, TWO_MINUTES, TWO_POINT_LABEL};
+use crate::highlights::Rules;
+use crate::kicking::KickKind;
+use crate::play::{Play, PlaySetup};
+use crate::playbook::{DefenseCall, OffenseCall};
+use crate::players::{ON_FIELD, Physical};
+use crate::rng::Pcg32;
+use crate::skills::{Profile, Skills};
+use crate::world::{Board, Replay};
+
+const PER_YARD: f32 = 0.5;
+const TOUCHDOWN: f32 = 20.0;
+/// A field goal or a safety.
+const SCORE: f32 = 6.0;
+const TAKEAWAY: f32 = 18.0;
+const SACK: f32 = 8.0;
+/// Each move or broken tackle that beat a defender.
+const ESCAPE: f32 = 5.0;
+/// The 4th quarter or overtime with the margin at the snap within
+/// `CLOSE_MARGIN`.
+const CLOSE: f32 = 1.5;
+const CLOSE_MARGIN: i32 = 8;
+/// A play that ties the game or puts the team ahead, late and close.
+const LEAD_CHANGE: f32 = 1.4;
+/// The last two minutes of the 4th quarter or overtime, close.
+const TWO_MINUTE: f32 = 1.25;
+pub const MIN_RATING: f32 = 15.0;
+pub const KEEP: usize = 3;
+
+/// How good `r` was to watch (0 for kneels, spikes and tries).
+pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
+    let try_play = r.situation == "Try" || r.situation == TWO_POINT_LABEL;
+    if try_play || matches!(r.kind, PlayKind::Kneel | PlayKind::Spike) {
+        return 0.0;
+    }
+    let points = |t: usize| i32::from(r.score[t]) - i32::from(r.before[t]);
+    let mut v = 0.0;
+    if matches!(r.kind, PlayKind::Pass | PlayKind::Run) && !r.turnover {
+        v += PER_YARD * r.yards.max(0.0);
+    }
+    for t in 0..2 {
+        v += match points(t) {
+            p if p >= 6 => TOUCHDOWN,
+            p if p > 0 => SCORE,
+            _ => 0.0,
+        };
+    }
+    if r.turnover {
+        v += TAKEAWAY;
+    }
+    if r.outcome == Outcome::Sack {
+        v += SACK;
+    }
+    let escapes = events
+        .iter()
+        .filter(|e| matches!(e.kind, EventKind::Duel { result, .. } if result == "escaped" || result == "broke free"))
+        .count();
+    v += ESCAPE * escapes as f32;
+    let late = r.period >= 4;
+    let margin = i32::from(r.before[0]) - i32::from(r.before[1]);
+    if late && margin.abs() <= CLOSE_MARGIN {
+        v *= CLOSE;
+        let after = i32::from(r.score[0]) - i32::from(r.score[1]);
+        // Tied up, or the lead changed hands (or a tie broken).
+        if (after == 0 && margin != 0) || after.signum() != margin.signum() && after != 0 {
+            v *= LEAD_CHANGE;
+        }
+        if r.seconds <= TWO_MINUTES {
+            v *= TWO_MINUTE;
+        }
+    }
+    v
+}
+
+/// A play to watch again: everything to rebuild it, and what happened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedPlay {
+    pub seed: u64,
+    pub index: u64,
+    pub setup: SavedSetup,
+    pub board: Board,
+    pub record: PlayRecord,
+    pub rating: f32,
+    /// Why it stood out ("Touchdown", "Interception", "Big play").
+    pub reason: String,
+}
+
+impl SavedPlay {
+    pub fn new(
+        seed: u64,
+        index: u64,
+        setup: &PlaySetup,
+        board: Board,
+        record: PlayRecord,
+        rating: f32,
+    ) -> Self {
+        let reason = Rules::highlights()
+            .reason(&record)
+            .unwrap_or("Big play")
+            .to_string();
+        Self {
+            seed,
+            index,
+            setup: SavedSetup::new(setup),
+            board,
+            record,
+            rating,
+            reason,
+        }
+    }
+
+    /// The play from its snap, to watch (`None` if the saved setup doesn't
+    /// decode).
+    pub fn replay(&self) -> Option<Replay> {
+        let setup = self.setup.restore()?;
+        let play = Play::new(setup, Pcg32::derive(self.seed, self.index));
+        Some(Replay::new(play, self.board.clone(), self.index))
+    }
+}
+
+/// Keeps `play` among `kept` if it's one of the best `KEEP`, best first.
+pub fn keep(kept: &mut Vec<SavedPlay>, play: SavedPlay) {
+    if play.rating < MIN_RATING {
+        return;
+    }
+    let at = kept.partition_point(|k| k.rating >= play.rating);
+    if at < KEEP {
+        kept.insert(at, play);
+        kept.truncate(KEEP);
+    }
+}
+
+/// A [`PlaySetup`] with its profiles packed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedSetup {
+    los_x: f32,
+    ball_y: f32,
+    offense: OffenseCall,
+    defense: DefenseCall,
+    kick: Option<KickKind>,
+    down: u8,
+    to_go: f32,
+    ids: Vec<u32>,
+    /// Every profile's numbers (`write_flat`), little-endian f32s in base64.
+    profiles: String,
+}
+
+impl SavedSetup {
+    pub fn new(s: &PlaySetup) -> Self {
+        let mut flat = Vec::with_capacity(ON_FIELD * PROFILE_FLAT);
+        for p in &s.profiles {
+            p.write_flat(&mut flat);
+        }
+        let bytes: Vec<u8> = flat.iter().flat_map(|x| x.to_le_bytes()).collect();
+        Self {
+            los_x: s.los_x,
+            ball_y: s.ball_y,
+            offense: s.offense,
+            defense: s.defense,
+            kick: s.kick,
+            down: s.down,
+            to_go: s.to_go,
+            ids: s.profiles.iter().map(|p| p.id).collect(),
+            profiles: base64(&bytes),
+        }
+    }
+
+    pub fn restore(&self) -> Option<PlaySetup> {
+        let bytes = unbase64(&self.profiles)?;
+        if bytes.len() != ON_FIELD * PROFILE_FLAT * 4 || self.ids.len() != ON_FIELD {
+            return None;
+        }
+        let mut nums = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b));
+        let mut profiles = [Profile::default(); ON_FIELD];
+        for (p, &id) in profiles.iter_mut().zip(&self.ids) {
+            *p = Profile::read_flat(id, &mut nums)?;
+        }
+        Some(PlaySetup {
+            los_x: self.los_x,
+            ball_y: self.ball_y,
+            offense: self.offense,
+            defense: self.defense,
+            profiles,
+            kick: self.kick,
+            down: self.down,
+            to_go: self.to_go,
+        })
+    }
+}
+
+/// `write_flat` and `read_flat` for a struct of f32s: its fields in order.
+/// A field left out of the list doesn't compile (`read_flat` builds the
+/// whole struct).
+macro_rules! flat {
+    ($ty:ident { $($f:ident),* $(,)? }) => {
+        impl $ty {
+            pub const FLAT: usize = [$(stringify!($f)),*].len();
+
+            pub fn write_flat(&self, out: &mut Vec<f32>) {
+                $(out.push(self.$f);)*
+            }
+
+            pub fn read_flat(v: &mut impl Iterator<Item = f32>) -> Option<Self> {
+                Some(Self { $($f: v.next()?,)* })
+            }
+        }
+    };
+}
+
+flat!(Physical {
+    speed,
+    accel,
+    cut,
+    mass,
+    strength
+});
+flat!(Skills {
+    arm,
+    accuracy,
+    hands,
+    reach,
+    height,
+    leap,
+    reaction,
+    mirror,
+    route,
+    power,
+    finesse,
+    pass_block,
+    run_block,
+    shed,
+    vision,
+    diagnose,
+    scramble,
+    juke,
+    spin,
+    stiff_arm,
+    truck,
+    hurdle,
+    flair,
+    tackle,
+    hit,
+    ball_security,
+    kick_power,
+    kick_accuracy,
+    throw_motion,
+    feel,
+    blind,
+    anticipate,
+    read_time,
+    open_bar,
+    deep_need,
+    panic,
+    extend,
+    late,
+    on_the_move,
+    poise,
+    deep_spread,
+    touch,
+    release,
+    fingertips,
+    diving,
+    leaping,
+    traffic,
+    secure,
+    fast_penalty,
+    track,
+    stride,
+    throttle,
+    leg_drive,
+    fall_lean,
+    pickup,
+    chip,
+    muff,
+    fair_catch,
+    punch,
+    anchor,
+    mirror_lead,
+    help_range,
+    drive,
+    fire,
+    lead,
+    long_snap,
+    bend,
+    counter,
+    double,
+    hold,
+    bat,
+    pursuit,
+    squeeze,
+    eyes,
+    draw_read,
+    jam,
+    close,
+    pick,
+    over_shoulder,
+    strip,
+    dive_reach,
+    retry,
+    engaged_grab,
+    kick_hang,
+    punt_loft,
+    pin,
+});
+
+const PROFILE_FLAT: usize = Physical::FLAT + Skills::FLAT + 4;
+
+impl Profile {
+    fn write_flat(&self, out: &mut Vec<f32>) {
+        self.phys.write_flat(out);
+        self.skills.write_flat(out);
+        out.extend([self.drain, self.fragility, self.recovery, self.severity]);
+    }
+
+    fn read_flat(id: u32, v: &mut impl Iterator<Item = f32>) -> Option<Self> {
+        Some(Self {
+            id,
+            phys: Physical::read_flat(v)?,
+            skills: Skills::read_flat(v)?,
+            drain: v.next()?,
+            fragility: v.next()?,
+            recovery: v.next()?,
+            severity: v.next()?,
+        })
+    }
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for k in 0..4 {
+            if k <= c.len() {
+                out.push(B64[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| B64.iter().position(|&x| x == c).map(|v| v as u32);
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for q in s.as_bytes().chunks(4) {
+        if q.len() != 4 {
+            return None;
+        }
+        let pad = q.iter().filter(|&&c| c == b'=').count();
+        let mut n = 0;
+        for &c in &q[..4 - pad] {
+            n = (n << 6) | value(c)?;
+        }
+        n <<= 6 * pad as u32;
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..3 - pad]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::{Game, GameConfig};
+    use crate::personnel::Squad;
+
+    #[test]
+    fn base64_round_trips() {
+        for n in 0..10u8 {
+            let bytes: Vec<u8> = (0..n).map(|i| i.wrapping_mul(97).wrapping_add(n)).collect();
+            assert_eq!(unbase64(&base64(&bytes)).as_deref(), Some(&bytes[..]));
+        }
+    }
+
+    #[test]
+    fn a_saved_play_replays_exactly() {
+        let mut rng = Pcg32::derive(31, u64::MAX);
+        let squads = [Squad::placeholder(&mut rng), Squad::placeholder(&mut rng)];
+        let config = GameConfig {
+            highlights: true,
+            ..GameConfig::smart()
+        };
+        let b = Game::new(31, squads, config).play_out();
+        assert!(
+            !b.saved.is_empty() && b.saved.len() <= KEEP,
+            "{} saved",
+            b.saved.len()
+        );
+        assert!(b.saved.windows(2).all(|w| w[0].rating >= w[1].rating));
+        for s in &b.saved {
+            let json = serde_json::to_string(s).unwrap();
+            let back: SavedPlay = serde_json::from_str(&json).unwrap();
+            let mut replay = back.replay().expect("decodes");
+            assert_eq!(
+                replay.play.run().yards,
+                s.record.yards,
+                "{}",
+                s.record.summary
+            );
+            assert!(json.len() < 16_000, "{} bytes", json.len());
+        }
+    }
+}

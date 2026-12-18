@@ -49,7 +49,7 @@
 //! - Return blockers pair off with the cover men when the return starts,
 //!   nearest first (`pair_blocks`).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ball::{BallState, REST_HEIGHT, landing_point, launch_velocity};
 use crate::events::{EventKind, KickResult, Outcome, PlayResult};
@@ -121,7 +121,7 @@ const PEEL: f32 = 0.8;
 /// A kick returner fields the ball coming forward, from this many yards deep.
 const RUN_UP: f32 = 3.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KickKind {
     Kickoff,
     Onside,

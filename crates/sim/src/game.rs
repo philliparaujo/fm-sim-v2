@@ -69,6 +69,7 @@ use crate::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay};
 use crate::player_stats::{self, OnField, PlayerLine};
 use crate::players::{ON_FIELD, Position};
 use crate::rng::Pcg32;
+use crate::saved::{self, SavedPlay};
 use crate::units::{DT, ENDZONE_DEPTH, FIELD_LENGTH, FIELD_WIDTH, HASH_INSET};
 use crate::wear::{self, Injury, TeamWear, Wear};
 
@@ -111,7 +112,7 @@ const MID: f32 = FIELD_WIDTH / 2.0;
 pub const TWO_POINT_LABEL: &str = "2-point try";
 
 /// The down, distance and spot.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Downs {
     pub down: u8,
     pub distance: f32,
@@ -254,6 +255,8 @@ pub struct GameConfig {
     pub coach: Option<Coach>,
     /// Fatigue and injuries (off by default).
     pub wear: Wear,
+    /// Keep the game's best plays to watch again (`Game::saved`).
+    pub highlights: bool,
 }
 
 impl GameConfig {
@@ -270,6 +273,7 @@ impl GameConfig {
             aggression: [0.2; 2],
             coach: None,
             wear: Wear::OFF,
+            highlights: false,
         }
     }
 }
@@ -438,7 +442,7 @@ impl TeamStats {
 }
 
 /// One line of the play-by-play.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayRecord {
     pub index: u64,
     pub period: u8,
@@ -474,6 +478,9 @@ pub struct BoxScore {
     /// Each team's players who took a snap.
     pub players: [Vec<PlayerLine>; 2],
     pub injuries: Vec<Injury>,
+    /// The game's best plays, to watch again (with `config.highlights`).
+    #[serde(skip)]
+    pub saved: Vec<SavedPlay>,
 }
 
 #[derive(Clone, Debug)]
@@ -511,6 +518,10 @@ pub struct Game {
     planned: Option<Planned>,
     /// The play in progress's label and situation, for the log.
     current: (String, String),
+    /// The play in progress's index and setup as built, to save it.
+    snap: Option<(u64, PlaySetup)>,
+    /// The best plays so far, best first (with `config.highlights`).
+    pub saved: Vec<SavedPlay>,
 }
 
 impl Game {
@@ -572,6 +583,8 @@ impl Game {
             pending: None,
             planned: None,
             current: (String::new(), String::new()),
+            snap: None,
+            saved: Vec::new(),
         }
     }
 
@@ -675,6 +688,7 @@ impl Game {
                     .collect()
             }),
             injuries: self.injuries.clone(),
+            saved: self.saved.clone(),
         }
     }
 
@@ -774,7 +788,7 @@ impl Game {
             &self.lineups[k],
         );
         self.presnap = PreSnap::default();
-        Play::new(setup, Pcg32::derive(self.seed, self.play_index))
+        self.build(setup)
     }
 
     fn try_play(&mut self) -> Option<Play> {
@@ -947,7 +961,7 @@ impl Game {
         setup.down = self.downs.down;
         setup.to_go = self.downs.distance;
         self.presnap = PreSnap::default();
-        Play::new(setup, Pcg32::derive(self.seed, self.play_index))
+        self.build(setup)
     }
 
     fn call_situation(&self) -> CallSituation {
@@ -1249,10 +1263,19 @@ impl Game {
     // ---- After the play ----
 
     /// Applies a finished play: score, clock, possession, stats.
+    /// A play from its setup, on the play's own random stream.
+    fn build(&mut self, setup: PlaySetup) -> Play {
+        if self.config.highlights {
+            self.snap = Some((self.play_index, setup.clone()));
+        }
+        Play::new(setup, Pcg32::derive(self.seed, self.play_index))
+    }
+
     pub fn finish_play(&mut self, play: &Play) {
         let Some(r) = play.result.clone() else {
             return;
         };
+        let board = self.snap.is_some().then(|| crate::world::board(self, play));
         let on = self.on_field(play);
         let kick = self.current_kick();
         let Some(planned) = self.planned.take() else {
@@ -1336,6 +1359,14 @@ impl Game {
             yards: r.yards,
             turnover: matches!(r.outcome, Outcome::Interception | Outcome::FumbleLost),
         });
+        if let (Some((index, setup)), Some(board)) = (self.snap.take(), board) {
+            let record = self.log.last().expect("just logged").clone();
+            let rating = saved::rating(&record, &play.events);
+            if rating >= saved::MIN_RATING {
+                let s = SavedPlay::new(self.seed, index, &setup, board, record, rating);
+                saved::keep(&mut self.saved, s);
+            }
+        }
         self.play_index += 1;
     }
 

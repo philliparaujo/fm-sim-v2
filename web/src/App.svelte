@@ -13,13 +13,27 @@
   import Draft from "./screens/Draft.svelte";
   import Hub from "./screens/Hub.svelte";
   import LeagueScreen from "./screens/League.svelte";
+  import Plays from "./screens/Plays.svelte";
   import Results from "./screens/Results.svelte";
   import Roster from "./screens/Roster.svelte";
   import Title from "./screens/Title.svelte";
   import Training from "./screens/Training.svelte";
   import Watch, { type WatchSpec } from "./screens/Watch.svelte";
 
-  type Screen = "title" | "draft" | "hub" | "roster" | "depth" | "training" | "league" | "watch" | "results";
+  type Screen =
+    | "title"
+    | "draft"
+    | "hub"
+    | "roster"
+    | "depth"
+    | "training"
+    | "standings"
+    | "schedule"
+    | "stats"
+    | "awards"
+    | "plays"
+    | "watch"
+    | "results";
 
   let ready = $state(false);
   let failed = $state("");
@@ -28,6 +42,9 @@
   /** Bumped after every change to the run, so screens re-read it. */
   let rev = $state(0);
   let watchSpec = $state<WatchSpec | null>(null);
+  /** The saved play to start the plays screen on, and where it was opened from. */
+  let playStart = $state(0);
+  let playsFrom = $state<Screen>("hub");
   let weekResults = $state.raw<GameResult[]>([]);
   let saving = $state(false);
 
@@ -65,15 +82,21 @@
     screen = "watch";
   }
 
+  function plays(i: number) {
+    playStart = i;
+    playsFrom = screen;
+    screen = "plays";
+  }
+
   async function weekDone(results: GameResult[]) {
     weekResults = results;
     await changed();
     screen = "results";
   }
 
-  // Menu music everywhere but in a game.
+  // Menu music everywhere but in a game (or a replayed play).
   $effect(() => {
-    sound.music(screen !== "watch");
+    sound.music(screen !== "watch" && screen !== "plays");
   });
 
   onMount(() => {
@@ -94,27 +117,30 @@
     ["roster", "Roster"],
     ["depth", "Depth chart"],
     ["training", "Training"],
-    ["league", "League"],
+    ["standings", "Standings"],
+    ["schedule", "Schedule"],
+    ["stats", "Stats"],
+    ["draft", "Draft"],
+    ["awards", "Awards"],
+  ];
+  const DRAFT_TABS: [Screen, string][] = [
+    ["draft", "Draft"],
+    ["roster", "Roster"],
+    ["schedule", "Schedule"],
   ];
 </script>
 
 <div class="app">
-  {#if session && screen !== "title" && screen !== "watch"}
+  {#if session && screen !== "title" && screen !== "watch" && screen !== "plays"}
     {#key rev}
       {@const team = session.team}
       <nav style:--c1={team.colors[0]} style:--c2={team.colors[1]}>
         <button class="brand bc" onclick={exit} title="Back to the title screen">FM SIM</button>
         <span class="team bc"><i></i>{team.abbr} <span class="muted">{record(team.record)}</span></span>
         <div class="tabs">
-          {#if session.state.stage === "Draft"}
-            <button class:active={screen === "draft"} onclick={() => go("draft")}>Draft</button>
-            <button class:active={screen === "roster"} onclick={() => go("roster")}>Roster</button>
-            <button class:active={screen === "league"} onclick={() => go("league")}>League</button>
-          {:else}
-            {#each TABS as [s, label] (s)}
-              <button class:active={screen === s} onclick={() => go(s)}>{label}</button>
-            {/each}
-          {/if}
+          {#each session.state.stage === "Draft" ? DRAFT_TABS : TABS as [s, label] (s)}
+            <button class:active={screen === s} onclick={() => go(s)}>{label}</button>
+          {/each}
         </div>
         <span class="saved muted">{saving ? "Saving…" : "Saved"}</span>
         <AudioControls />
@@ -131,15 +157,17 @@
     {:else if screen === "draft"}
       <Draft {session} {rev} {changed} ondone={() => go("hub")} />
     {:else if screen === "hub"}
-      <Hub {session} {rev} {changed} onwatch={watch} onweek={weekDone} onroster={() => go("roster")} ontraining={() => go("training")} onexit={exit} />
+      <Hub {session} {rev} {changed} onwatch={watch} onweek={weekDone} onroster={() => go("roster")} ontraining={() => go("training")} onplays={plays} onexit={exit} />
     {:else if screen === "roster"}
-      <Roster {session} {rev} />
+      <Roster {session} {rev} {changed} />
     {:else if screen === "depth"}
       <Depth {session} {rev} {changed} />
     {:else if screen === "training"}
       <Training {session} {rev} {changed} />
-    {:else if screen === "league"}
-      <LeagueScreen {session} {rev} />
+    {:else if screen === "standings" || screen === "schedule" || screen === "stats" || screen === "awards"}
+      <LeagueScreen {session} {rev} tab={screen} onplays={plays} />
+    {:else if screen === "plays"}
+      <Plays {session} {rev} start={playStart} onback={() => go(playsFrom)} />
     {:else if screen === "watch" && watchSpec}
       <Watch {session} spec={watchSpec} ondone={weekDone} onquit={() => go("hub")} />
     {:else if screen === "results"}
@@ -158,8 +186,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.4rem 0.8rem;
-    padding: 0.4rem 0.7rem;
+    gap: 0.3rem 0.8rem;
+    padding: 0.25rem 0.7rem;
     background: #0f1511;
     border-bottom: 3px solid var(--c1);
   }

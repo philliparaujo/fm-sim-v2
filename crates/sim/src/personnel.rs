@@ -19,7 +19,7 @@
 //!   are filled from the back of the depth chart ([`Squad::reserves`]), so
 //!   backups cover kicks; only the returner is picked ([`Squad::returner`]).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::players::Position;
 use crate::rng::Pcg32;
@@ -219,7 +219,7 @@ impl OffPersonnel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DefPackage {
     /// 4-3: four linemen, three linebackers, two corners, two safeties.
     Base,

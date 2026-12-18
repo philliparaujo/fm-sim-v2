@@ -1,7 +1,8 @@
 <script lang="ts">
   // A player as a card on the table (R2: no portrait): position, number,
   // name and OVR (a tier-colored badge) on his team's colors, and his key
-  // ratings as grades.
+  // ratings as grades. `compact` drops the fixed height (the draft board
+  // fits more cards to a screen).
   import { gradeColor, ink, type PlayerView } from "../lib/league";
   import Ovr from "./Ovr.svelte";
 
@@ -11,10 +12,11 @@
     /** Shown in the footer instead of the key ratings count. */
     note?: string;
     selected?: boolean;
+    compact?: boolean;
     onclick?: () => void;
     children?: import("svelte").Snippet;
   };
-  let { player, colors = ["#3b4a40", "#d8d2bd"], note, selected = false, onclick, children }: Props = $props();
+  let { player, colors = ["#3b4a40", "#d8d2bd"], note, selected = false, compact = false, onclick, children }: Props = $props();
 
   const keyRatings = $derived(
     player.key
@@ -27,6 +29,7 @@
 <div
   class="card"
   class:selected
+  class:compact
   class:out={player.out > 0}
   style:--c1={colors[0]}
   style:--c2={colors[1]}
@@ -50,12 +53,14 @@
       </span>
     {/each}
   </div>
-  <div class="foot">
-    {#if player.rookie && player.team !== null}<span class="tag">Rookie</span>{/if}
-    {#each player.moves as m (m)}<span class="tag move">{m}</span>{/each}
-    {#if player.out > 0}<span class="tag hurt">Out {player.out} wk</span>{/if}
-    {#if note}<span class="note">{note}</span>{/if}
-  </div>
+  {#if (player.rookie && player.team !== null) || player.moves.length || player.out > 0 || note}
+    <div class="foot">
+      {#if player.rookie && player.team !== null}<span class="tag">Rookie</span>{/if}
+      {#each player.moves as m (m)}<span class="tag move">{m}</span>{/each}
+      {#if player.out > 0}<span class="tag hurt">Out {player.out} wk</span>{/if}
+      {#if note}<span class="note">{note}</span>{/if}
+    </div>
+  {/if}
   {@render children?.()}
 </div>
 
@@ -91,7 +96,17 @@
     outline-offset: 2px;
   }
   .card.out {
-    filter: grayscale(0.6);
+    border-color: #e03a2c;
+  }
+  .card.compact {
+    min-height: 0;
+    gap: 0.15rem;
+    padding: 0.35rem 0.5rem 0.35rem;
+    background: linear-gradient(180deg, var(--c1) 0 2rem, #f4efe1 2rem);
+  }
+  .compact .name {
+    margin-top: 0.1rem;
+    font-size: 0.9rem;
   }
   .top {
     display: flex;

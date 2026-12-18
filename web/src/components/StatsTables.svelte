@@ -1,11 +1,13 @@
 <script lang="ts">
   // Full season stats: every player's line in sortable tables by category
   // (passing, rushing, receiving, defense, kicking, returns), filtered by
-  // team and position, regular season or playoffs; and team stats for and
-  // against. Click a player for his card.
+  // team, position and starters, regular season or playoffs, with each
+  // player's fantasy-style points (`points`); team stats for and against;
+  // and the leaders in each category. Click a player for his card.
   import Ovr from "./Ovr.svelte";
   import PlayerDetail from "./PlayerDetail.svelte";
-  import { after, ink, parse, record, type PlayerLine, type Session, type Standing, type TeamStats } from "../lib/league";
+  import TeamTag from "./TeamTag.svelte";
+  import { after, parse, points as fantasy, record, starters, type PlayerLine, type Session, type Standing, type TeamStats } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
@@ -127,7 +129,8 @@
     },
   ];
 
-  let view = $state<"players" | "teams">("players");
+  let view = $state<"players" | "teams" | "leaders">("players");
+  let startersOnly = $state(false);
   let cat = $state("passing");
   let team = $state(-1);
   let position = $state("");
@@ -137,10 +140,11 @@
   let detail = $state<number | null>(null);
 
   const lines = $derived(after(rev, () => parse<PlayerLine[]>(session.league.seasonLines(postseason))));
+  const starting = $derived(after(rev, () => starters(session)));
   const current = $derived(CATS.find((c) => c.key === cat) ?? CATS[0]);
   const positions = $derived([...new Set(lines.filter(current.has).map((l) => session.names[String(l.id)]?.[2]).filter(Boolean))].sort() as string[]);
 
-  type Row = { l: PlayerLine; name: string; pos: string; team: number; ovr: number; pct: number };
+  type Row = { l: PlayerLine; name: string; pos: string; team: number; ovr: number; pct: number; pts: number };
   const rows = $derived.by(() => {
     const out: Row[] = [];
     for (const l of lines) {
@@ -148,12 +152,13 @@
       if (!n || !current.has(l)) continue;
       if (team >= 0 && n[3] !== team) continue;
       if (position && n[2] !== position) continue;
-      out.push({ l, name: n[0], pos: n[2], team: n[3], ovr: n[4], pct: n[5] });
+      if (startersOnly && !starting.has(l.id)) continue;
+      out.push({ l, name: n[0], pos: n[2], team: n[3], ovr: n[4], pct: n[5], pts: fantasy(l, n[2]) });
     }
     const s = sort ?? { key: current.sort, desc: true };
     const c = current.cols.find((x) => x.key === s.key);
     const key = (r: Row): number | string =>
-      s.key === "name" ? r.name : s.key === "ovr" ? r.ovr : s.key === "games" ? r.l.games : c ? c.get(r.l) : 0;
+      s.key === "name" ? r.name : s.key === "ovr" ? r.ovr : s.key === "games" ? r.l.games : s.key === "pts" ? r.pts : c ? c.get(r.l) : 0;
     out.sort((a, b) => {
       const [x, y] = [key(a), key(b)];
       const d = typeof x === "string" ? x.localeCompare(String(y)) : x - (y as number);
@@ -215,6 +220,25 @@
     const mine = c.get(t);
     return 1 + session.teams.filter((x) => (c.low ? c.get(x.id) < mine : c.get(x.id) > mine)).length;
   }
+  // ---- Leaders ----
+  /** [label, [[id, value]]], in the league's order, then points. */
+  const leaders = $derived.by(() => {
+    void rev;
+    if (view !== "leaders") return [];
+    const list = parse<[string, [number, number][]][]>(session.league.leaders(5));
+    const top = (keep: (g: string) => boolean): [number, number][] =>
+      parse<PlayerLine[]>(session.league.seasonLines(false))
+        .map((l) => [l.id, fantasy(l, session.names[String(l.id)]?.[2] ?? "")] as [number, number])
+        .filter(([id, v]) => v > 0 && keep(session.names[String(id)]?.[2] ?? ""))
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5);
+    const offense = (g: string) => ["QB", "RB", "WR", "TE"].includes(g);
+    const defense = (g: string) => ["DE", "DT", "LB", "CB", "S"].includes(g);
+    return [...list, ["Points: offense", top(offense)], ["Points: defense", top(defense)]] as [string, [number, number][]][];
+  });
+  const leaderFmt = (label: string, v: number) =>
+    label === "Passer rating" || label === "Punt average" || label.startsWith("Points") ? v.toFixed(1) : String(Math.round(v));
+
   function sortTeams(key: string) {
     const c = TEAM_COLS.find((x) => x.key === key);
     teamSort = teamSort.key === key ? { key, desc: !teamSort.desc } : { key, desc: !c?.low };
@@ -225,6 +249,7 @@
   <span class="seg">
     <button class:active={view === "players"} onclick={() => (view = "players")}>Players</button>
     <button class:active={view === "teams"} onclick={() => (view = "teams")}>Teams</button>
+    <button class:active={view === "leaders"} onclick={() => (view = "leaders")}>Leaders</button>
   </span>
   {#if view === "players"}
     <span class="seg">
@@ -247,6 +272,7 @@
       <option value="">All positions</option>
       {#each positions as p (p)}<option value={p}>{p}</option>{/each}
     </select>
+    <label class="small" title="Players at the top of their team's depth chart now"><input type="checkbox" bind:checked={startersOnly} /> Starters</label>
     <label class="small"><input type="checkbox" bind:checked={postseason} /> Playoffs</label>
     <span class="muted small">{rows.length} players</span>
   {/if}
@@ -267,6 +293,7 @@
             <th onclick={() => sortBy("ovr")}>OVR{arrow("ovr")}</th>
             <th onclick={() => sortBy("games")}>G{arrow("games")}</th>
             {#each current.cols as c (c.key)}<th title={c.title ?? ""} onclick={() => sortBy(c.key)}>{c.label}{arrow(c.key)}</th>{/each}
+            <th class="pts" title="Fantasy-style points (PPR offense; splash plays on defense; kicks)" onclick={() => sortBy("pts")}>Pts{arrow("pts")}</th>
           </tr>
         </thead>
         <tbody>
@@ -275,16 +302,39 @@
             <tr class:me={r.team === session.human}>
               <td class="muted">{k + 1}</td>
               <td class="left"><button class="link" onclick={() => (detail = r.l.id)}>{r.name}</button></td>
-              <td class="left"><span class="abbr" style:background={t.colors[0]} style:color={ink(t.colors[0])}>{t.abbr}</span></td>
+              <td class="left"><TeamTag team={t} /></td>
               <td class="left">{r.pos}</td>
               <td><Ovr ovr={r.ovr} pct={r.pct} size="0.75rem" /></td>
               <td>{r.l.games}</td>
               {#each current.cols as c (c.key)}<td>{fmt(c.get(r.l), c.digits)}</td>{/each}
+              <td class="pts">{r.pts.toFixed(1)}</td>
             </tr>
           {/each}
         </tbody>
       </table>
     {/if}
+  </div>
+{:else if view === "leaders"}
+  <div class="leaders">
+    {#each leaders as [label, list] (label)}
+      <section class="felt-panel leader-card">
+        <h3 class="bc">{label}</h3>
+        {#each list as [id, v], k (id)}
+          {@const n = session.names[String(id)]}
+          {#if n}
+            <button class="leader" class:first={k === 0} class:me={n[3] === session.human} onclick={() => (detail = id)}>
+              <span class="rank bc">{k + 1}</span>
+              <TeamTag team={session.teams[n[3]]} />
+              <span class="nm">{n[0]}</span>
+              <span class="muted pos">{n[2]}</span>
+              <b class="v">{leaderFmt(label, v)}</b>
+            </button>
+          {/if}
+        {:else}
+          <div class="muted">No one yet.</div>
+        {/each}
+      </section>
+    {/each}
   </div>
 {:else}
   <div class="wrap felt-panel">
@@ -302,7 +352,7 @@
         {#each teamRows as id (id)}
           {@const t = session.teams[id]}
           <tr class:me={id === session.human}>
-            <td class="left"><span class="abbr" style:background={t.colors[0]} style:color={ink(t.colors[0])}>{t.abbr}</span> {t.name}</td>
+            <td class="left"><TeamTag team={t} name /></td>
             <td class="left">{record(t.record)}</td>
             {#each TEAM_COLS as c (c.key)}
               {@const r = teamRank(c, id)}
@@ -365,13 +415,66 @@
   .link:hover {
     text-decoration: underline;
   }
-  .abbr {
-    display: inline-block;
-    min-width: 2.4rem;
-    padding: 0 0.25rem;
-    border-radius: 2px;
+  th.pts,
+  td.pts {
+    color: var(--gold);
+  }
+  tr.me td.pts {
+    color: var(--gold);
+  }
+  .leaders {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr));
+    gap: 0.8rem;
+  }
+  .leader-card h3 {
+    margin: 0 0 0.35rem;
+    color: var(--gold);
+    font-size: 0.95rem;
+  }
+  .leader {
+    display: grid;
+    grid-template-columns: 1rem auto minmax(0, 1fr) auto 3.2rem;
+    align-items: center;
+    gap: 0.4rem;
+    width: 100%;
+    padding: 0.18rem 0.2rem;
+    border: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 0;
+    background: none;
+    text-align: left;
+    font-size: 0.85rem;
+  }
+  .leader:hover .nm {
+    text-decoration: underline;
+  }
+  .leader.first {
+    padding: 0.35rem 0.2rem;
+    font-size: 1rem;
+  }
+  .leader.first .v {
+    color: var(--gold);
+    font-size: 1.15rem;
+  }
+  .leader .rank {
+    color: var(--muted);
+  }
+  .leader .nm {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .leader .pos {
+    font-size: 0.75rem;
+  }
+  .leader .v {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .leader.me .nm {
+    color: var(--gold);
     font-weight: 700;
-    text-align: center;
   }
   td.top {
     color: #7fe0a0;
