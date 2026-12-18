@@ -1737,12 +1737,20 @@ fn report_bands(results: &[(Summary, f64)]) -> [f32; 7] {
         per(t.pass_tds as f32),
     );
     println!(
-        "rushing  {:.1} att  YPC {:.2} [4.0-4.6]  {:.0} yds/team  {:.1} TD   fumbles lost {:.2}/team",
+        "rushing  {:.1} att  YPC {:.2} [4.0-4.6]  {:.0} yds/team  {:.1} TD",
         per(t.rushes as f32),
         t.rush_yards / t.rushes.max(1) as f32,
         per(t.rush_yards),
         per(t.rush_tds as f32),
+    );
+    // NFL references are rough recent-season figures per team-game.
+    println!(
+        "turnovers  INT {:.2}/team [NFL ~0.7-0.8]  fumbles {:.2}/team [~1.0-1.2], lost {:.2} [~0.45-0.55] ({:.0}% lost [~45-50%])  giveaways {:.2} [~1.2-1.3]",
+        per(t.interceptions as f32),
+        per(t.fumbles as f32),
         per(t.fumbles_lost as f32),
+        pct(t.fumbles_lost, t.fumbles),
+        per((t.interceptions + t.fumbles_lost) as f32),
     );
     println!(
         "kicking  FG {:.1}% ({:.2}/team, long {:.0})  XP {:.1}%  2-pt {}/{}  punts {:.1}/team gross {:.1} net {:.1}",
@@ -1799,6 +1807,7 @@ fn add_stats(t: &mut TeamStats, s: &TeamStats) {
     t.rushes += s.rushes - s.kneels;
     t.rush_yards += s.rush_yards + s.kneels as f32;
     t.rush_tds += s.rush_tds;
+    t.fumbles += s.fumbles;
     t.fumbles_lost += s.fumbles_lost;
     t.third_downs += s.third_downs;
     t.third_conversions += s.third_conversions;

@@ -132,6 +132,9 @@ pub struct Run {
     pub human: Option<usize>,
     /// Injuries on (D16).
     pub injuries: bool,
+    /// Fatigue on: players tire, and backups rotate in (`sim::wear`).
+    #[serde(default = "on")]
+    pub fatigue: bool,
     pub stage: Stage,
     /// Regular-season weeks played.
     pub week: usize,
@@ -179,23 +182,48 @@ pub struct WeekHonors {
     pub teams: Vec<(usize, u32, PlayerLine)>,
 }
 
+fn on() -> bool {
+    true
+}
+
+/// A playoff round's name, counting back from the final: "Final",
+/// "Semifinals", "Quarterfinals", or "Round n".
+pub fn round_label(round: u8, rounds: u8) -> String {
+    match rounds.saturating_sub(round) {
+        1 => "Final".into(),
+        2 => "Semifinals".into(),
+        3 => "Quarterfinals".into(),
+        _ => format!("Round {}", round + 1),
+    }
+}
+
 /// The play-calling sliders' range (the same CPU teams are drawn in).
 pub const PLAYBOOK_RANGE: (f32, f32) = (0.05, 0.95);
 
 impl Run {
-    /// A new league: teams, base rosters, the draft pool and order, and
-    /// the schedule.
+    /// A new standard league: teams, base rosters, the draft pool and
+    /// order, and the schedule.
     pub fn new(seed: u64, human: Option<usize>) -> Self {
-        let config = LeagueConfig::standard();
+        Self::with_config(seed, human, LeagueConfig::standard())
+    }
+
+    /// A new league of the given shape.
+    pub fn with_config(seed: u64, human: Option<usize>, config: LeagueConfig) -> Self {
         let mut rng = Pcg32::derive(seed, GENERATE);
         let mut teams = team::identities(config.teams, &mut rng);
         let mut next_id = 1;
         let mut players = team::base_rosters(&mut teams, &mut next_id, &mut rng);
-        let prospects = team::prospects(&mut next_id, &mut rng);
+        let picks = config.teams * config.draft_rounds;
+        let prospects = team::prospects(picks, &mut next_id, &mut rng);
         let pool = prospects.iter().map(|p| p.id).collect();
         players.extend(prospects);
         let schedule = schedule::generate(&config, &mut Pcg32::derive(seed, SCHEDULE));
-        let draft = Draft::new(config.teams, pool, &mut Pcg32::derive(seed, DRAFT));
+        let draft = Draft::new(
+            config.teams,
+            config.draft_rounds,
+            pool,
+            &mut Pcg32::derive(seed, DRAFT),
+        );
         let human = human.filter(|&h| h < config.teams);
         Self {
             version: SAVE_VERSION,
@@ -203,6 +231,7 @@ impl Run {
             config,
             human,
             injuries: true,
+            fatigue: true,
             stage: Stage::Draft,
             week: 0,
             teams,
@@ -879,7 +908,7 @@ impl Run {
             aggression: [h.aggression, a.aggression],
             coach: None,
             wear: Wear {
-                fatigue: true,
+                fatigue: self.fatigue,
                 injuries: self.injuries,
                 fresh: [h.training.intensity.fresh(), a.training.intensity.fresh()],
             },
@@ -925,8 +954,7 @@ impl Run {
 
     pub fn week_label(&self) -> String {
         match self.stage {
-            Stage::Playoffs if self.round() + 1 == self.rounds() => "Final".into(),
-            Stage::Playoffs => "Semifinals".into(),
+            Stage::Playoffs => round_label(self.round(), self.rounds()),
             _ => format!("Week {}", self.week + 1),
         }
     }
@@ -1191,6 +1219,34 @@ mod tests {
     }
 
     #[test]
+    fn every_league_size_and_draft_runs_to_a_champion() {
+        for (teams, rounds) in [(8, 4), (16, 15)] {
+            let config = LeagueConfig::sized(teams, rounds).unwrap();
+            let mut run = Run::with_config(5, Some(1), config);
+            run.fatigue = false;
+            run.auto_draft();
+            for t in 0..teams {
+                assert_eq!(run.roster(t).len(), 40 + rounds, "team {t}");
+            }
+            let mut labels = Vec::new();
+            while run.stage != Stage::Done {
+                if run.stage == Stage::Playoffs {
+                    labels.push(run.week_label());
+                }
+                run.sim_week().unwrap();
+            }
+            assert!(run.champion.is_some());
+            labels.dedup();
+            let want: &[&str] = if teams == 16 {
+                &["Quarterfinals", "Semifinals", "Final"]
+            } else {
+                &["Semifinals", "Final"]
+            };
+            assert_eq!(labels, want);
+        }
+    }
+
+    #[test]
     fn a_full_run_goes_from_the_draft_to_a_champion() {
         let mut run = Run::new(11, Some(0));
         let made = run.draft_until_human();
@@ -1202,7 +1258,7 @@ mod tests {
         run.auto_draft();
         assert_eq!(run.stage, Stage::Regular);
         for t in &run.teams {
-            assert_eq!(t.roster.len(), 40 + draft::ROUNDS, "{}", t.abbr);
+            assert_eq!(t.roster.len(), 40 + run.config.draft_rounds, "{}", t.abbr);
         }
         // Save mid-season and pick up from the save.
         run.sim_week().unwrap();

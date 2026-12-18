@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Title: continue a saved run, start a new one (seed, team, injuries),
+  // Title: continue a saved run, start a new one (seed, team, and the
+  // league's settings: its size, the draft's length, injuries, fatigue),
   // and the hall of fame (P5).
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
@@ -15,6 +16,10 @@
   let teams = $state<Team[]>([]);
   let pick = $state<number | null>(null);
   let injuries = $state(true);
+  let fatigue = $state(true);
+  const options = parse<{ teams: number[]; rounds: number[]; standard: [number, number] }>(League.leagueOptions());
+  let size = $state(options.standard[0]);
+  let rounds = $state(options.standard[1]);
   let busy = $state(false);
 
   async function refresh() {
@@ -26,7 +31,7 @@
   }
 
   function preview() {
-    const l = new League(BigInt(Math.max(0, Math.floor(seed))), -1);
+    const l = League.create(BigInt(Math.max(0, Math.floor(seed))), -1, size, rounds);
     teams = parse<Team[]>(l.teams());
     l.free();
     pick = null;
@@ -37,8 +42,9 @@
     busy = true;
     try {
       const s = Math.max(0, Math.floor(seed));
-      const league = new League(BigInt(s), pick);
+      const league = League.create(BigInt(s), pick, size, rounds);
       league.setInjuries(injuries);
+      league.setFatigue(fatigue);
       const session = new Session(league, await newSlot(), s);
       await session.save();
       onstart(session);
@@ -110,7 +116,24 @@
             preview();
           }}>New league</button
         >
-        <label class="check"><input type="checkbox" bind:checked={injuries} /> Injuries</label>
+      </div>
+      <div class="row settings">
+        <label
+          >Teams
+          <select bind:value={size} onchange={preview}>
+            {#each options.teams as n (n)}<option value={n}>{n} ({n / 4} divisions, {n >= 16 ? 8 : 4}-team playoff)</option>{/each}
+          </select>
+        </label>
+        <label
+          >Draft
+          <select bind:value={rounds} onchange={preview}>
+            {#each options.rounds as n (n)}<option value={n}>{n} rounds</option>{/each}
+          </select>
+        </label>
+        <label class="check" title="Players get hurt in games and practice, and miss games."><input type="checkbox" bind:checked={injuries} /> Injuries</label>
+        <label class="check" title="Players tire over a game and backups rotate in; off, starters play every snap at full strength."
+          ><input type="checkbox" bind:checked={fatigue} /> Fatigue and rotation</label
+        >
       </div>
       <p class="muted small">Pick your team. Rosters are filled by the draft that follows.</p>
       <div class="teams">
@@ -236,6 +259,9 @@
   }
   .row input[type="number"] {
     width: 7rem;
+  }
+  .settings {
+    margin-top: 0.5rem;
   }
   .check {
     display: flex;

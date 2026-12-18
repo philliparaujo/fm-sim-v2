@@ -145,7 +145,7 @@ const FALL_TIME: f32 = 0.45;
 pub(crate) const FALL_LEAN: f32 = 1.4;
 const MAX_PLAY_SECONDS: f32 = 25.0;
 /// Seconds after the snap a kneeling QB is down, and a spike hits the turf.
-const KNEEL_TIME: f32 = 0.8;
+pub(crate) const KNEEL_TIME: f32 = 0.8;
 const SPIKE_TIME: f32 = 0.6;
 /// Loose balls: who goes after it, and how close (and low) a player must
 /// get to grab it; anyone within `SCRUM_RANGE` then fights for it. A

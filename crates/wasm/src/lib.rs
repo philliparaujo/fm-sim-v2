@@ -321,6 +321,28 @@ impl League {
         }
     }
 
+    /// A new league of `teams` teams and a `rounds`-round draft (see
+    /// `leagueOptions`); throws for a size it doesn't offer.
+    pub fn create(seed: u64, human: i32, teams: usize, rounds: usize) -> Result<League, JsError> {
+        let config =
+            league::config::LeagueConfig::sized(teams, rounds).map_err(|e| JsError::new(&e))?;
+        Ok(League {
+            run: Run::with_config(seed, team_arg(human), config),
+        })
+    }
+
+    /// JSON: the league sizes and draft lengths a new run can pick, and
+    /// the standard ones: {teams: [..], rounds: [..], standard: [teams, rounds]}.
+    #[wasm_bindgen(js_name = leagueOptions)]
+    pub fn league_options() -> String {
+        let s = league::config::LeagueConfig::standard();
+        to_json(&json!({
+            "teams": league::config::TEAM_OPTIONS,
+            "rounds": league::config::ROUND_OPTIONS,
+            "standard": [s.teams, s.draft_rounds],
+        }))
+    }
+
     /// Restores a run from `save()`; throws if the save is from another
     /// version or doesn't parse.
     pub fn load(json: &str) -> Result<League, JsError> {
@@ -350,6 +372,10 @@ impl League {
             "label": r.week_label(),
             "human": r.human,
             "injuries": r.injuries,
+            "fatigue": r.fatigue,
+            "teams": r.config.teams,
+            "draftRounds": r.config.draft_rounds,
+            "playoffTeams": r.config.playoff_teams,
             "onClock": r.draft.on_clock(),
             "round": r.draft.round(),
             "pick": r.draft.picks.len() + 1,
@@ -496,7 +522,7 @@ impl League {
             "pool": pool.into_iter().map(|p| player_view(p, &by)).collect::<Vec<_>>(),
             "picks": self.run.draft.picks,
             "order": self.run.draft.order,
-            "rounds": league::draft::ROUNDS,
+            "rounds": self.run.config.draft_rounds,
             "suggestion": self.run.suggest(),
             "needs": needs,
         }))
@@ -640,6 +666,13 @@ impl League {
     #[wasm_bindgen(js_name = setInjuries)]
     pub fn set_injuries(&mut self, on: bool) {
         self.run.injuries = on;
+    }
+
+    /// Turns fatigue on or off: off, nobody tires and starters play every
+    /// snap (no rotation).
+    #[wasm_bindgen(js_name = setFatigue)]
+    pub fn set_fatigue(&mut self, on: bool) {
+        self.run.fatigue = on;
     }
 
     /// Plays the next week or playoff round. JSON: its games' box scores.

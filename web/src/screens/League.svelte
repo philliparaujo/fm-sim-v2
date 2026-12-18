@@ -6,7 +6,7 @@
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import StatsTables from "../components/StatsTables.svelte";
-  import { after, AWARD_LIST, ink, parse, record, statLine, type Awards, type GameResult, type PlayerLine, type Schedule, type Session, type Standing } from "../lib/league";
+  import { after, AWARD_LIST, ink, parse, playoffRounds, record, roundLabel, statLine, type Awards, type GameResult, type PlayerLine, type Schedule, type Session, type Standing } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
@@ -27,7 +27,8 @@
   const seasonLines = $derived(after(rev, () => new Map(parse<PlayerLine[]>(session.league.seasonLines(false)).map((l) => [l.id, l]))));
   const detailTeam = $derived(detail === null ? null : session.teams[session.names[String(detail)]?.[3] ?? -1] ?? null);
   /** Playoff games by round: the semifinals, then the final. */
-  const bracket = $derived([0, 1].map((round) => playoffGames.filter(([s]) => s[1] === round)));
+  const rounds = $derived(playoffRounds(st.playoffTeams || 4));
+  const bracket = $derived(Array.from({ length: rounds }, (_, round) => playoffGames.filter(([s]) => s[1] === round)));
 
   const weeks = $derived.by(() => {
     const by = new Map<number, { home: number; away: number; result: number | null }[]>();
@@ -107,7 +108,7 @@
         </section>
       {/each}
     </div>
-    <p class="muted small">Ties break on head-to-head, point differential, then a coin. Division winners and the best other team make the playoffs (seeds in brackets).</p>
+    <p class="muted small">Ties break on head-to-head, point differential, then a coin. Division winners and the best other {Math.max(0, (st.playoffTeams || 4) - schedule.divisions.length) === 1 ? "team makes" : "teams make"} the playoffs (seeds in brackets).</p>
   {:else if tab === "stats"}
     <StatsTables {session} {rev} />
   {:else if tab === "schedule"}
@@ -167,7 +168,7 @@
         </section>
         {#each bracket as games, round (round)}
           <section class="felt-panel">
-            <h2 class="bc">{round === 0 ? "Semifinals" : "Final"}</h2>
+            <h2 class="bc">{roundLabel(round, rounds)}</h2>
             {#each games as [s, i] (i)}
               {@const winner = s[4][0] > s[4][1] ? s[2] : s[3]}
               <button class="matchup" onclick={() => (open = i)}>
@@ -182,7 +183,7 @@
                 <span class="muted small">Box score</span>
               </button>
             {:else}
-              <p class="muted">{round === 0 ? "The playoffs haven't started." : "Waiting on the semifinals."}</p>
+              <p class="muted">{round === 0 ? "The playoffs haven't started." : `Waiting on the ${roundLabel(round - 1, rounds).toLowerCase()}.`}</p>
             {/each}
           </section>
         {/each}
@@ -197,7 +198,7 @@
       </div>
     {:else}
       <section class="felt-panel">
-        <p class="muted">Seeds are set when the regular season ends: the {schedule.divisions.length} division winners, then the best other team.</p>
+        <p class="muted">Seeds are set when the regular season ends: the {schedule.divisions.length} division winners, then the best {Math.max(0, (st.playoffTeams || 4) - schedule.divisions.length)} other {(st.playoffTeams || 4) - schedule.divisions.length === 1 ? "team" : "teams"}.</p>
       </section>
     {/if}
   {:else if tab === "awards"}

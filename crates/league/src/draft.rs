@@ -1,4 +1,5 @@
-//! The snake draft (D9): `ROUNDS` rounds in a random order that reverses
+//! The snake draft (D9): the league's rounds (`ROUNDS` by default) in a
+//! random order that reverses
 //! each round, from the prospect pool, within the roster caps
 //! (`team::cap`). No cuts, so every pick stays on the roster.
 //!
@@ -34,6 +35,7 @@ use sim::rng::Pcg32;
 use crate::player::Player;
 use crate::team::{self, Strategy};
 
+/// The standard draft's rounds.
 pub const ROUNDS: usize = 9;
 const EMPTY: f32 = 45.0;
 const DEPTH_FLOOR: f32 = 50.0;
@@ -154,18 +156,24 @@ pub struct Draft {
     pub picks: Vec<Pick>,
     /// Prospects not yet taken.
     pub pool: Vec<u32>,
+    #[serde(default = "standard_rounds")]
+    pub rounds: usize,
+}
+
+fn standard_rounds() -> usize {
+    ROUNDS
 }
 
 impl Draft {
-    /// A random first-round order, snaking.
-    pub fn new(teams: usize, pool: Vec<u32>, rng: &mut Pcg32) -> Self {
+    /// `rounds` rounds in a random first-round order, snaking.
+    pub fn new(teams: usize, rounds: usize, pool: Vec<u32>, rng: &mut Pcg32) -> Self {
         let mut first: Vec<usize> = (0..teams).collect();
         for i in (1..teams).rev() {
             let j = rng.below(i as u32 + 1) as usize;
             first.swap(i, j);
         }
-        let mut order = Vec::with_capacity(teams * ROUNDS);
-        for round in 0..ROUNDS {
+        let mut order = Vec::with_capacity(teams * rounds);
+        for round in 0..rounds {
             if round % 2 == 0 {
                 order.extend(first.iter().copied());
             } else {
@@ -176,6 +184,7 @@ impl Draft {
             order,
             picks: Vec::new(),
             pool,
+            rounds,
         }
     }
 
@@ -189,7 +198,7 @@ impl Draft {
     }
 
     pub fn round(&self) -> u8 {
-        let teams = self.order.len() / ROUNDS;
+        let teams = self.order.len() / self.rounds.max(1);
         (self.picks.len() / teams.max(1)) as u8 + 1
     }
 }
@@ -268,7 +277,7 @@ mod tests {
 
     #[test]
     fn snake_order_reverses_each_round() {
-        let d = Draft::new(4, Vec::new(), &mut Pcg32::new(1, 1));
+        let d = Draft::new(4, ROUNDS, Vec::new(), &mut Pcg32::new(1, 1));
         assert_eq!(d.order.len(), 4 * ROUNDS);
         let r1 = &d.order[0..4];
         let r2: Vec<usize> = d.order[4..8].iter().rev().copied().collect();

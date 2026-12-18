@@ -27,7 +27,14 @@
 //!   (`READY_DELAY`).
 //! - Three timeouts a half. The offense uses them in its two-minute drill,
 //!   the defense when trailing late and the offense is running the clock.
-//! - Kneels when the clock can be run out (`can_kneel_out`), spikes in a
+//! - Kneels when kneeling every down left surely runs the clock out
+//!   (`can_kneel_out`: each kneel at least the play's `KNEEL_TIME`, the
+//!   shortest milking runoff between them, the defense's timeouts in the
+//!   4th quarter): leading in the 4th quarter or overtime, or at the end of
+//!   the first half (`HALF_KNEEL` seconds or less, short of
+//!   `HALF_KNEEL_YARD`). It never kneels on a down that would hand the ball
+//!   over with time left. Once it can kneel out the half it milks the
+//!   clock. Spikes in a
 //!   drill with no timeouts left, a field goal on the last snap of a half
 //!   when it's in range and worth it.
 //!
@@ -54,7 +61,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calling::{self, CallMode, CallSituation, Memory, Tendencies};
 use crate::ep::{self, FourthDown, FourthDownValues};
-use crate::events::{KickResult, Outcome, PlayKind, PlayResult};
+use crate::events::{EventKind, KickResult, Outcome, PlayKind, PlayResult};
 use crate::kicking::{KickKind, KickOutcome, fg_chance};
 use crate::personnel::{DefPackage, Squad};
 use crate::play::{Play, PlaySetup};
@@ -79,9 +86,10 @@ const RUNOFF_HURRY: (f32, f32) = (11.0, 17.0);
 const RUNOFF_MILK: (f32, f32) = (36.0, 40.0);
 const RUNOFF_SPIKE: (f32, f32) = (6.0, 10.0);
 const READY_DELAY: f32 = 8.0;
-/// Seconds a kneel takes off the clock: the play, and the runoff after it.
-const KNEEL_PLAY: f32 = 2.0;
-const KNEEL_BURN: f32 = 40.0;
+/// Kneeling out the first half: this many seconds or less left after the
+/// runoff, short of this yard line.
+const HALF_KNEEL: f32 = 30.0;
+const HALF_KNEEL_YARD: f32 = 45.0;
 const KICKOFF_YARD: f32 = 35.0;
 const SAFETY_KICK_YARD: f32 = 20.0;
 const PAT_YARD: f32 = 85.0;
@@ -385,6 +393,9 @@ pub struct TeamStats {
     pub rushes: u32,
     pub rush_yards: f32,
     pub rush_tds: u32,
+    /// Every fumble by the team's players (scrimmage and kicks), kept or lost.
+    #[serde(default)]
+    pub fumbles: u32,
     pub fumbles_lost: u32,
     pub third_downs: u32,
     pub third_conversions: u32,
@@ -1007,7 +1018,9 @@ impl Game {
     fn pace(&self) -> Pace {
         let lead = self.lead(self.offense);
         let late_game = self.period >= 4 && self.clock <= OOB_STOPS_Q4;
-        if self.period >= 4 && lead > 0 {
+        // Kneeling out the half: let it run.
+        let kneeling_out = self.period == 2 && self.can_kneel_out(self.clock - RUNOFF_MILK.0);
+        if (self.period >= 4 && lead > 0) || kneeling_out {
             Pace::Milk
         } else if (late_game && lead <= 0)
             || (self.period == 2 && self.clock <= TWO_MINUTES && self.downs.yard >= 30.0)
@@ -1057,9 +1070,7 @@ impl Game {
     fn choice(&self, after: f32) -> Option<Choice> {
         let o = self.offense;
         let lead = self.lead(o);
-        if self.can_kneel_out(after)
-            || (self.period == 2 && after <= 30.0 && self.downs.yard < 45.0)
-        {
+        if self.can_kneel_out(after) {
             return Some(Choice::Kneel);
         }
         let half_ends = (self.period == 2 || self.period >= 4) && after <= LAST_SNAP;
@@ -1081,15 +1092,25 @@ impl Game {
         None
     }
 
-    /// Whether kneeling every down left runs out the clock (leading, 4th
-    /// quarter or overtime).
+    /// Whether kneeling every down left surely runs out the clock: leading
+    /// in the 4th quarter or overtime, or at the end of the first half.
+    /// Counts each kneel at its shortest and each runoff between them at
+    /// the shortest milking one; in the 4th quarter the defense can stop
+    /// the clock with its timeouts (at the half it doesn't).
     fn can_kneel_out(&self, after: f32) -> bool {
-        if self.period < 4 || self.lead(self.offense) <= 0 {
+        let game = self.period >= 4 && self.lead(self.offense) > 0;
+        let half = self.period == 2 && after <= HALF_KNEEL && self.downs.yard < HALF_KNEEL_YARD;
+        if !game && !half {
             return false;
         }
         let downs_left = f32::from(4 - self.downs.down.min(4) + 1);
-        let stops = f32::from(self.timeouts[self.defense()]).min(downs_left - 1.0);
-        let burn = downs_left * KNEEL_PLAY + (downs_left - 1.0 - stops).max(0.0) * KNEEL_BURN;
+        let stops = if game {
+            f32::from(self.timeouts[self.defense()]).min(downs_left - 1.0)
+        } else {
+            0.0
+        };
+        let burn = downs_left * crate::play::KNEEL_TIME
+            + (downs_left - 1.0 - stops).max(0.0) * RUNOFF_MILK.0;
         after <= burn
     }
 
@@ -1237,6 +1258,11 @@ impl Game {
         let Some(planned) = self.planned.take() else {
             return;
         };
+        for e in &play.events {
+            if let EventKind::Fumble { carrier, .. } = e.kind {
+                self.stats[on[usize::from(carrier)].0].fumbles += 1;
+            }
+        }
         let counts = !matches!(planned, Planned::TwoPoint { .. });
         player_stats::credit(&mut self.players, play, &r, kick, &on, counts);
         self.wear_snap(play, &r, kick, &on);
@@ -1798,6 +1824,45 @@ mod tests {
         use crate::formation::FORMATIONS;
         assert!(FORMATIONS[KNEEL_FORMATION].under_center);
         assert!(FORMATIONS[SPIKE_FORMATION].under_center);
+    }
+
+    #[test]
+    fn no_kneel_that_hands_the_ball_over_with_time_left() {
+        let mut g = game(1);
+        // End of the first half, 4th down at his own 30: punt, don't kneel.
+        g.period = 2;
+        g.downs = Downs {
+            down: 4,
+            distance: 7.0,
+            yard: 30.0,
+            ball_y: MID,
+        };
+        assert!(!g.can_kneel_out(25.0));
+        // 1st down there: kneeling runs it out.
+        g.downs.down = 1;
+        assert!(g.can_kneel_out(25.0));
+        // Leading late on 4th down: only if the kneel itself ends it.
+        g.period = 4;
+        g.score = [g.score[0] + 7, g.score[1]];
+        g.offense = 0;
+        g.downs.down = 4;
+        assert!(!g.can_kneel_out(1.5));
+        assert!(g.can_kneel_out(0.5));
+    }
+
+    #[test]
+    fn kneeling_out_the_half_milks_the_clock() {
+        let mut g = game(1);
+        g.period = 2;
+        g.clock = 60.0;
+        g.clock_state = Clock::Running;
+        g.downs = Downs {
+            down: 2,
+            distance: 10.0,
+            yard: 35.0,
+            ball_y: MID,
+        };
+        assert_eq!(g.pace(), Pace::Milk);
     }
 
     #[test]

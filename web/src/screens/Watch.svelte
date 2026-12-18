@@ -84,6 +84,7 @@
     ink,
     matchColors,
     parse,
+    record,
     tierColor,
     type GameResult,
     type PendingWeek,
@@ -148,6 +149,19 @@
   let lowerTimer = 0;
   let teams = $state<[number, number]>([0, 0]);
   let colors = $state<[string, string]>(["#2f7de1", "#e04a3c"]);
+  /** Under each abbreviation: the record coming in (from week 2), and the
+   * seed in the playoffs. */
+  let subs = $state<[string, string]>(["", ""]);
+
+  function teamLine(id: number): string {
+    const st = session.state;
+    const rec = record(session.teams[id]?.record);
+    if (st.stage === "Playoffs") {
+      const seed = st.seeds.indexOf(id);
+      return seed >= 0 ? `#${seed + 1} seed · ${rec}` : rec;
+    }
+    return st.stage === "Regular" && st.week >= 1 ? rec : "";
+  }
 
   const t = $derived(teams.map((id) => session.teams[id]));
 
@@ -167,6 +181,7 @@
     applyCoach();
     const [home, away] = b.teams();
     teams = [home, away];
+    subs = [teamLine(home), teamLine(away)];
     colors = matchColors(session.teams[home], session.teams[away]);
     scene = new FieldScene(canvas, m);
     scene.setTeamColors(colors);
@@ -426,9 +441,12 @@
     if (panel === "plays") log = parse<PlayRecord[]>(b.log());
   }
 
+  const weekGames = () => parse<PendingWeek>(session.league.pendingWeek())?.games ?? [];
   /** You still have your own game to play this week. */
-  const myGameWaits = () =>
-    spectating() && (parse<PendingWeek>(session.league.pendingWeek())?.games ?? []).some((g) => g.includes(session.human));
+  const myGameWaits = () => spectating() && weekGames().some((g) => g.includes(session.human));
+  /** Watching another team's game, with other games of the week still to
+   * be played (and watched, if you like): the week waits for you. */
+  const othersWait = () => spectating() && weekGames().length > 1;
 
   async function finishWeek() {
     if (!b || finishing) return;
@@ -590,7 +608,10 @@
         {#each [1, 0] as k (k)}
           <div class="side" class:mine={teams[k] === session.human} style:background={colors[k]} style:color={ink(colors[k])}>
             {#if teams[k] === session.human}<span class="you" title="Your team">YOU</span>{/if}
-            <span class="abbr">{t[k].abbr}</span>
+            <span class="name">
+              <span class="abbr">{t[k].abbr}</span>
+              {#if subs[k]}<span class="rec">{subs[k]}</span>{/if}
+            </span>
             <span class="tos">
               {#each [0, 1, 2] as n (n)}<i class:used={n >= info.timeouts[k]}></i>{/each}
             </span>
@@ -661,7 +682,12 @@
             <span class="label">Final</span>
           </div>
           <div class="row">
-            <button class="primary" disabled={finishing} onclick={finishWeek}>{myGameWaits() ? "Back to the week" : "Continue"}</button>
+            {#if myGameWaits() || othersWait()}
+              <button class="primary" onclick={onquit}>Back to the week</button>
+              {#if !myGameWaits()}<button disabled={finishing} onclick={finishWeek}>Sim the rest of the week</button>{/if}
+            {:else}
+              <button class="primary" disabled={finishing} onclick={finishWeek}>Continue</button>
+            {/if}
             <button onclick={showReel}>Highlight reel ({reel.length})</button>
           </div>
           <BoxScore {session} teams={teams} score={box.score} stats={box.stats} players={box.players} />
@@ -832,9 +858,20 @@
     padding: 0.25rem 0.7rem;
     min-width: 7.5rem;
   }
+  .side .name {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.05;
+  }
   .side .abbr {
     font-size: 1.25rem;
     font-weight: 800;
+  }
+  .side .rec {
+    font-size: 0.68rem;
+    font-weight: 600;
+    opacity: 0.85;
+    white-space: nowrap;
   }
   .side .pts {
     margin-left: auto;

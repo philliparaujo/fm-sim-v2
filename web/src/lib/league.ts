@@ -16,6 +16,10 @@ export type State = {
   label: string;
   human: number | null;
   injuries: boolean;
+  fatigue: boolean;
+  teams: number;
+  draftRounds: number;
+  playoffTeams: number;
   onClock: number | null;
   round: number;
   pick: number;
@@ -362,6 +366,17 @@ export function opponentOf(s: Session, team: number, pending?: PendingWeek): { o
 /** This week's games (the playoff round's after the regular season). */
 export function upcoming(s: Session): [number, number][] {
   return parse<[number, number][]>(s.league.upcoming());
+}
+
+/** A playoff round's name, counting back from the final (as the league's). */
+export function roundLabel(round: number, rounds: number): string {
+  const left = rounds - round;
+  return left === 1 ? "Final" : left === 2 ? "Semifinals" : left === 3 ? "Quarterfinals" : `Round ${round + 1}`;
+}
+
+/** Rounds in a bracket of `teams`. */
+export function playoffRounds(teams: number): number {
+  return Math.ceil(Math.log2(Math.max(2, teams)));
 }
 
 export function record(r: [number, number, number] | null | undefined): string {

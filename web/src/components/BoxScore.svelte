@@ -3,8 +3,8 @@
   // each side's players: a summary (the starting QB, the leading rusher and
   // the two leading receivers), then passing, rushing, receiving, defense
   // and kicking, with each player's OVR. Teams show in the colors they wore
-  // on the field.
-  import { type PlayerLine, type Session, type TeamStats } from "../lib/league";
+  // on the field, as on the score bug.
+  import { ink, type PlayerLine, type Session, type TeamStats } from "../lib/league";
   import Ovr from "./Ovr.svelte";
 
   type Props = {
@@ -34,6 +34,7 @@
     ["3rd down", (s) => pct(s.third_conversions, s.third_downs)],
     ["4th down", (s) => pct(s.fourth_conversions, s.fourth_downs)],
     ["Turnovers", (s) => `${s.interceptions + s.fumbles_lost}`],
+    ["Fumbles–lost", (s) => `${s.fumbles ?? 0}-${s.fumbles_lost}`],
     ["Punts", (s) => (s.punts ? `${s.punts}, ${(s.punt_yards / s.punts).toFixed(1)} avg` : "0")],
     ["Field goals", (s) => pct(s.fg_made, s.fg_attempts)],
     ["Returns", (s) => `${s.kick_returns + s.punt_returns}-${n(s.kick_return_yards + s.punt_return_yards)}`],
@@ -158,7 +159,7 @@
     <tbody>
       {#each [0, 1] as side (side)}
         <tr>
-          <td><span class="chip" style:background={worn[side]}></span>{t[side].abbr}</td>
+          <td><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span></td>
           {#each Array.from({ length: periods }, (_, i) => i) as p (p)}<td>{stats[side].by_period[p] ?? 0}</td>{/each}
           <td><b>{score[side]}</b></td>
         </tr>
@@ -167,7 +168,12 @@
   </table>
 
   <table class="stats team">
-    <thead><tr><th></th><th>{t[0].abbr}</th><th>{t[1].abbr}</th></tr></thead>
+    <thead>
+      <tr>
+        <th></th>
+        {#each [0, 1] as side (side)}<th><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span></th>{/each}
+      </tr>
+    </thead>
     <tbody>
       {#each ROWS as [label, f] (label)}
         <tr><td>{label}</td><td>{f(stats[0])}</td><td>{f(stats[1])}</td></tr>
@@ -186,7 +192,7 @@
       <table class="stats players summary">
         <thead>
           <tr>
-            <th colspan="2"><span class="chip" style:background={worn[side]}></span>{t[side].abbr} leaders</th>
+            <th colspan="2"><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span> leaders</th>
             <th>OVR</th>
             <th></th>
           </tr>
@@ -213,7 +219,7 @@
     <table class="stats players">
       <thead>
         <tr>
-          <th><span class="chip" style:background={worn[side]}></span>{t[side].abbr} {s.title}</th>
+          <th><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span> {s.title}</th>
           <th>OVR</th>
           {#each s.cols as [h], k (k)}<th>{h}</th>{/each}
         </tr>
@@ -241,13 +247,13 @@
     flex-direction: column;
     gap: 0.8rem;
   }
-  .chip {
+  .team {
     display: inline-block;
-    width: 0.7rem;
-    height: 0.7rem;
-    margin-right: 0.35rem;
-    border-radius: 2px;
-    vertical-align: -0.05rem;
+    min-width: 2.6rem;
+    padding: 0.05rem 0.4rem;
+    border-radius: 3px;
+    font-weight: 800;
+    text-align: center;
   }
   .tabs {
     display: flex;

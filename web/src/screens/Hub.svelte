@@ -17,6 +17,7 @@
     parse,
     POSITION_KEYS,
     ratings,
+    playoffRounds,
     record,
     statLine,
     type Awards,
@@ -139,7 +140,7 @@
     busy = true;
     error = "";
     stopping = false;
-    const rounds = Math.ceil(Math.log2(Math.max(2, st.seeds.length || 4)));
+    const rounds = playoffRounds(st.playoffTeams || 4);
     const regular = st.stage === "Regular" ? Math.max(0, st.weeks - st.week) : 0;
     const total = regular + (toEnd ? (st.stage === "Regular" ? rounds : Math.max(1, rounds - st.round)) : 0);
     progress = { label: st.label, done: 0, total };
@@ -471,7 +472,7 @@
 
         {#if ahead.length}
           <section class="felt-panel">
-            <h2 class="bc">Schedule <span class="muted small">{ahead.length} {ahead.length === 1 ? "game" : "games"} left, then the playoffs (top {st.seeds.length || 4})</span></h2>
+            <h2 class="bc">Schedule <span class="muted small">{ahead.length} {ahead.length === 1 ? "game" : "games"} left, then the playoffs (top {st.playoffTeams || 4})</span></h2>
             <div class="sched">
               {#each ahead.slice(0, 6) as g (g.week)}
                 {@const home = g.home === session.human}

@@ -1,7 +1,15 @@
-//! League shape. Only the Standard preset ships, but the generator works for any
-//! even team count split into equal-sized, even divisions.
+//! League shape: teams, divisions, the playoff bracket and the draft's
+//! length. A new run picks a size from `TEAM_OPTIONS` ([`LeagueConfig::sized`]:
+//! divisions of 4; a 4-team playoff, 8 from 16 teams) and a draft of
+//! `ROUND_OPTIONS` rounds. The schedule generator works for any even team
+//! count split into equal-sized, even divisions.
 
 use serde::{Deserialize, Serialize};
+
+/// League sizes a new run can pick.
+pub const TEAM_OPTIONS: [usize; 3] = [8, 12, 16];
+/// Draft lengths a new run can pick (rounds).
+pub const ROUND_OPTIONS: [usize; 5] = [4, 6, 9, 12, 15];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueConfig {
@@ -9,16 +17,45 @@ pub struct LeagueConfig {
     pub divisions: usize,
     /// Teams that make the playoff bracket (single elimination, by seed).
     pub playoff_teams: usize,
+    /// Rounds in the draft.
+    #[serde(default = "standard_rounds")]
+    pub draft_rounds: usize,
+}
+
+fn standard_rounds() -> usize {
+    crate::draft::ROUNDS
 }
 
 impl LeagueConfig {
-    /// 12 teams in 3 divisions of 4; 4-team playoff.
+    /// 12 teams in 3 divisions of 4; 4-team playoff; a 9-round draft.
     pub const fn standard() -> Self {
         Self {
             teams: 12,
             divisions: 3,
             playoff_teams: 4,
+            draft_rounds: crate::draft::ROUNDS,
         }
+    }
+
+    /// `teams` (one of `TEAM_OPTIONS`) in divisions of 4, with a
+    /// `rounds`-round draft (one of `ROUND_OPTIONS`).
+    pub fn sized(teams: usize, rounds: usize) -> Result<Self, String> {
+        if !TEAM_OPTIONS.contains(&teams) {
+            return Err(format!("a league has {TEAM_OPTIONS:?} teams, not {teams}"));
+        }
+        if !ROUND_OPTIONS.contains(&rounds) {
+            return Err(format!(
+                "a draft has {ROUND_OPTIONS:?} rounds, not {rounds}"
+            ));
+        }
+        let c = Self {
+            teams,
+            divisions: teams / 4,
+            playoff_teams: if teams >= 16 { 8 } else { 4 },
+            draft_rounds: rounds,
+        };
+        c.validate()?;
+        Ok(c)
     }
 
     pub fn division_size(&self) -> usize {
@@ -58,6 +95,22 @@ impl LeagueConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_size_is_valid() {
+        for teams in TEAM_OPTIONS {
+            for rounds in ROUND_OPTIONS {
+                let c = LeagueConfig::sized(teams, rounds).unwrap();
+                assert_eq!(c.division_size(), 4);
+            }
+        }
+        assert_eq!(
+            LeagueConfig::sized(12, 9).unwrap(),
+            LeagueConfig::standard()
+        );
+        assert!(LeagueConfig::sized(10, 9).is_err());
+        assert_eq!(LeagueConfig::sized(16, 9).unwrap().playoff_rounds(), 3);
+    }
 
     #[test]
     fn standard_preset_shape() {

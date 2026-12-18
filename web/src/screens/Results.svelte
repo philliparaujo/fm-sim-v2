@@ -2,7 +2,7 @@
   // After a week: your game's box score, the other scores, the injuries
   // and anything else the week brought.
   import BoxScore from "../components/BoxScore.svelte";
-  import { ink, type GameResult, type Session } from "../lib/league";
+  import { ink, playoffRounds, roundLabel, type GameResult, type Session } from "../lib/league";
 
   type Props = { session: Session; results: GameResult[]; oncontinue: () => void };
   let { session, results, oncontinue }: Props = $props();
@@ -15,7 +15,11 @@
     const [us, them] = [mine.score[side], mine.score[1 - side]];
     return us > them ? "Win" : us < them ? "Loss" : "Tie";
   });
-  const label = $derived(results[0]?.round === null || results[0]?.round === undefined ? `Week ${(results[0]?.week ?? 0) + 1}` : results[0].round === 0 ? "Semifinals" : "Final");
+  const label = $derived(
+    results[0]?.round === null || results[0]?.round === undefined
+      ? `Week ${(results[0]?.week ?? 0) + 1}`
+      : roundLabel(results[0].round, playoffRounds(session.state.playoffTeams || 4)),
+  );
   const news = $derived(session.state.news.slice(0, 12));
 </script>
 

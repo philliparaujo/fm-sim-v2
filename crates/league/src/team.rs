@@ -13,8 +13,10 @@
 //! [`ratings`] gives the same mean for the offense, the defense and each
 //! position group (the team OVRs the screens show).
 //!
-//! Prospects: `PROSPECTS` per position (152, kickers and punters
-//! included), quality `PROSPECT_BASE` +
+//! Prospects: `PROSPECTS` per position for the standard draft (152,
+//! kickers and punters included, for 12 teams × 9 rounds; other leagues
+//! and drafts scale each count by their picks, at least `MIN_PROSPECTS`),
+//! quality `PROSPECT_BASE` +
 //! `PROSPECT_SCALE` × Exp(1), at most `PROSPECT_TOP`: the first round is
 //! stars (high 80s), the first four rounds are mostly starters for
 //! someone, and the late rounds are backups.
@@ -47,7 +49,7 @@ pub const BASE: [(Position, usize); 11] = [
     (Position::P, 1),
 ];
 
-/// Draft pool: (position, prospects). 152 in all.
+/// Draft pool for the standard draft: (position, prospects). 152 in all.
 pub const PROSPECTS: [(Position, usize); 11] = [
     (Position::Qb, 8),
     (Position::Rb, 12),
@@ -391,10 +393,15 @@ fn prospect_quality(rng: &mut Pcg32) -> f32 {
     (PROSPECT_BASE + PROSPECT_SCALE * exp).min(PROSPECT_TOP)
 }
 
-/// The draft pool, as new players with ids from `next_id`.
-pub fn prospects(next_id: &mut u32, rng: &mut Pcg32) -> Vec<Player> {
+/// The fewest prospects at a position in any draft.
+const MIN_PROSPECTS: usize = 2;
+
+/// The draft pool for `picks` picks, as new players with ids from `next_id`.
+pub fn prospects(picks: usize, next_id: &mut u32, rng: &mut Pcg32) -> Vec<Player> {
+    let standard = 12 * crate::draft::ROUNDS;
     let mut out = Vec::new();
     for (position, count) in PROSPECTS {
+        let count = (count * picks).div_ceil(standard).max(MIN_PROSPECTS);
         for k in 0..count {
             let q = prospect_quality(rng);
             let mut p = Player::generate(*next_id, position, style(position, k), q, rng);
@@ -443,7 +450,7 @@ mod tests {
     fn prospects_drop_off_sharply() {
         let mut rng = Pcg32::new(6, 6);
         let mut id = 1;
-        let mut pool = prospects(&mut id, &mut rng);
+        let mut pool = prospects(12 * crate::draft::ROUNDS, &mut id, &mut rng);
         assert_eq!(pool.len(), 152);
         pool.sort_by_key(|p| std::cmp::Reverse(p.ovr()));
         let top = pool[0].ovr();
