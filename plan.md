@@ -50,7 +50,7 @@ FM Sim v2 is a browser football management roguelike, rebuilt **from scratch in 
 | D6 | Run structure | **One season per run.** The data model leaves room for multi-season play (ages and similar fields) without building it. |
 | D7 / N7 | Coach mode | **In the first release.** Before each snap, for both offense and defense, you pick from **3 suggested calls**. The game pauses with a recommended default already selected. Coach mode can be turned off. A **random play-call mode** exists for testing and realism work. |
 | D8 / N3 / N4 | League | **12 teams in 3 divisions of 4. 14 regular-season games:** a full round robin (11) plus a division round robin (3). **4-team playoff:** semifinals and a final, so 16 weeks in all. Only this preset ships; league shape lives in a config so other sizes stay possible in code. |
-| D9 / N5 | Team build | Each team starts with a **random base roster**: equal total strength, but random strong and weak position groups. Then an **8–10 round snake draft** in random order, any position. **No cuts:** per-position roster caps prevent hoarding. The CPU drafts by **value over its current starter** plus pool urgency. Roster about **44**. |
+| D9 / N5 | Team build | Each team starts with a **random base roster**: equal total strength, but random strong and weak position groups. Then an **8–10 round snake draft** in random order, any position. **No cuts:** per-position roster caps prevent hoarding. The CPU drafts by **value over its current starter** plus pool urgency. Roster about **49**. |
 | D10 | Attributes | **Decided as we go**, with many changes expected. Adding, renaming or removing an attribute must be cheap. |
 | D11 | Repo | **`fm-sim-v2`, public.** |
 | D12 / N6 | Personnel | **Offense: 11, 12, 21, 22, 10. Defense: 4-3, 4-2-5, 4-1-6.** Formations and personnel are data. The defense substitutes by offensive personnel and situation. |
@@ -67,7 +67,7 @@ FM Sim v2 is a browser football management roguelike, rebuilt **from scratch in 
 | O2 | GitHub and license | **MIT.** You run `gh auth login` (it opens a browser). |
 | O3 | Who writes the code | **Claude writes the code; you review behavior.** The code can be idiomatic and compact, but each module starts with a short header comment explaining its model and tuning knobs. |
 | O4 | Second back (21/22 personnel) | **No FB position.** A "FB slot" on the depth chart, filled by an RB or TE. |
-| O5 | Roster numbers | **35 base + a 9-round draft = 44.** About 140 prospects. Caps: QB 3, RB 4, WR 7, TE 4, OL 10, DL 9, LB 7, CB 7, S 5, K 1, P 1. |
+| O5 | Roster numbers | **40 base + a 9-round draft = 49** (35 + 9 = 44 until the round 4 playtest). About 150 prospects. Caps: QB 3, RB 4, WR 7, TE 4, OL 10, DL 9, LB 7, CB 7, S 5, K 1, P 1. |
 | O6 | Team identity | **Generated each run:** fictional city + nickname + colors. |
 | P1 | Git workflow | **Claude commits locally; you review and push.** Claude never pushes. |
 | P2 | Length of a run | **Under 2 hours**, start to finish. |
@@ -105,7 +105,7 @@ FM Sim v2 is a browser football management roguelike, rebuilt **from scratch in 
 
 **S1. Roster moves during the season** *(needed by Phase 6)*
 
-With injuries on (D16) and no cuts (D9), the 44-player roster is all a team has for the season. Options:
+With injuries on (D16) and no cuts (D9), the 49-player roster is all a team has for the season. Options:
 - (a) **None.** The draft and base roster are final; depth is the only insurance. This is the purest roguelike version, and it makes depth matter most in the draft.
 - (b) **A small free-agent pool.** Leftover undrafted prospects; you sign one only when a player at that position is injured, within the position caps.
 - (c) Free agency and trades.
@@ -651,7 +651,7 @@ Phase 6 done (league).
   - Players have a quality `q` (0 is an average starter); the attributes his OVR uses follow it.
 - **League generation** (`league::team`):
   - 12 teams, each with a city, nickname, colors, play-calling tendencies, aggressiveness and draft strategy.
-  - Base rosters of 35 with random strong and weak groups, leveled to equal strength (within about 1 OVR).
+  - Base rosters of 35 (40 since round 4) with random strong and weak groups, leveled to equal strength (within about 1 OVR).
   - 140 prospects with an exponential quality tail, capped so no generational talent breaks the sim's contests.
 - **Draft** (`league::draft`):
   - 9-round snake in a random order, within the position caps.
@@ -935,5 +935,11 @@ Phase 8 playtest fixes, round 3.
 - **Awards:** two runners-up for each award, and an All-League second team. The awards tab lists the first and second teams side by side by slot, and counts each team's selections.
 - **Big-play banner:** a touchdown is the scorer's team's (a kickoff or punt return TD showed the kicking team), a safety the defense's.
 - **Title screen:** sound and music controls.
+
+### Phase 8 playtest fixes, round 4
+
+- **Deeper base rosters** (`team::BASE`): 40 players, was 35. One more WR (5), OL (8), DL (7) and CB (5), and a third TE (3) for the TE3/FB slot. Every team still gets the same total strength, and the extra players are backups (`BACKUP_DROP`).
+- The extra depth raised scoring by about a point (24.4 → 25.4 per team over 48 runs): fewer weak fill-ins after injuries and in rotations. To bring it back down, defenses read run sooner (the `diagnose` base drops about 7% for DL, LB, CB and S: DL 0.28 s, LB 0.42, CB 0.57, S 0.52) and pass rushers gain a little more per rep (`trench::DRIFT` 0.034, was 0.03). A faster man-coverage mirror and a tighter zone squeeze were tried and changed nothing measurable, so they were left out.
+- Measured after: over 48 runs, points 24.6 per team, Y/A 7.30, YPC 4.27, sacks 6.5%, r(strength, win%) 0.39. All seven bands pass on seeds 1 and 9 (points 24.3/23.7, YPC 4.23/4.20). Runs still aren't stuffed often enough (8.0% vs. NFL ~17%). The exhibition hash is now `71936bed9020942f` (native = WASM).
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

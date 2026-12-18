@@ -1,6 +1,6 @@
 //! Teams, base rosters and the prospect pool (plan §6, D9, O5, O6).
 //!
-//! Base rosters: `BASE` players a team (35), every team the same total
+//! Base rosters: `BASE` players a team (40), every team the same total
 //! strength but with random strong and weak position groups. Each group
 //! gets a quality offset (`GROUP_SPREAD` σ, summing to `BASE_LEVEL` across
 //! the team: a little under an average starter, so the draft's best
@@ -29,16 +29,19 @@ use crate::player::{Player, number_for};
 use crate::ratings::{self, Ratings, Style};
 use crate::training::{Install, TrainingPlan};
 
-/// Base roster: (position, players). 35 in all.
+/// Base roster: (position, players). 40 in all: at least one backup at
+/// every spot but the kickers, three tight ends for the TE3/FB slot, and
+/// two or three backups on the line, at receiver and at corner, for
+/// packages, rotation and injuries.
 pub const BASE: [(Position, usize); 11] = [
     (Position::Qb, 2),
     (Position::Rb, 2),
-    (Position::Wr, 4),
-    (Position::Te, 2),
-    (Position::Ol, 7),
-    (Position::Dl, 6),
+    (Position::Wr, 5),
+    (Position::Te, 3),
+    (Position::Ol, 8),
+    (Position::Dl, 7),
     (Position::Lb, 4),
-    (Position::Cb, 4),
+    (Position::Cb, 5),
     (Position::S, 2),
     (Position::K, 1),
     (Position::P, 1),
@@ -413,7 +416,7 @@ mod tests {
         let mut teams = identities(12, &mut rng);
         let mut id = 1;
         let players = base_rosters(&mut teams, &mut id, &mut rng);
-        assert_eq!(players.len(), 12 * 35);
+        assert_eq!(players.len(), 12 * 40);
         let s: Vec<f32> = (0..12)
             .map(|t| strength(players.iter().filter(|p| p.team == Some(t))))
             .collect();

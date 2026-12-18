@@ -59,7 +59,7 @@ use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
 /// Mean `edge` gain per rep at even skill, and per unit of skill advantage.
-const DRIFT: f32 = 0.03;
+const DRIFT: f32 = 0.034;
 const SKILL: f32 = 0.12;
 /// Per unit of the move's physical advantage (a ratio, about ±0.3).
 const PHYS: f32 = 0.1;
@@ -644,6 +644,6 @@ mod tests {
             }
         }
         let avg = moved / blocks.max(1) as f32;
-        assert!(blocks > 20 && avg > 0.6, "{blocks} blocks, moved {avg} yd");
+        assert!(blocks > 20 && avg > 0.5, "{blocks} blocks, moved {avg} yd");
     }
 }

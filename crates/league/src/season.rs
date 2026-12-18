@@ -1202,7 +1202,7 @@ mod tests {
         run.auto_draft();
         assert_eq!(run.stage, Stage::Regular);
         for t in &run.teams {
-            assert_eq!(t.roster.len(), 35 + draft::ROUNDS, "{}", t.abbr);
+            assert_eq!(t.roster.len(), 40 + draft::ROUNDS, "{}", t.abbr);
         }
         // Save mid-season and pick up from the save.
         run.sim_week().unwrap();
