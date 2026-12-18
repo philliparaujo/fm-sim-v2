@@ -362,12 +362,13 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
     };
     let tackle = nearest(&|d| matches!(p.roles[d], Role::DtL | Role::DtR));
     let backer = nearest(&|d| p.players.position[d] == Position::Lb);
-    // Who kicks out the end man: a fullback, else a play-side tight end;
+    // Who kicks out the end man: a fullback (or a second running back),
+    // else a play-side tight end;
     // on counter and trap the pulling guard. A lead blocker takes the
     // linebacker; split zone's crosses back to the back-side end.
     let fullback = OFFENSE
         .clone()
-        .find(|&i| p.roles[i] == Role::Fb && i != carrier);
+        .find(|&i| matches!(p.roles[i], Role::Fb | Role::Rb2) && i != carrier);
     // On a QB run the back is a blocker: he kicks out or leads.
     let lead_back = if carrier == p.qb {
         OFFENSE.clone().find(|&i| p.roles[i] == Role::Rb)

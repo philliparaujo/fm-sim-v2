@@ -23,6 +23,8 @@
     coach: "off" | "every" | "situations";
     situations: Situations;
     rules: KeyRules;
+    /** Another game of the week to watch (its index in the week's games); unset for yours. */
+    game?: number;
   };
 
   const PREFS = "fm-sim-watch";
@@ -84,6 +86,7 @@
     parse,
     tierColor,
     type GameResult,
+    type PendingWeek,
     type PlayerLine,
     type PlayRecord,
     type Session,
@@ -128,7 +131,9 @@
   let reelClip = $state(false);
   /** The final comes up by itself once; after that, from "Final". */
   let autoFinal = true;
-  const coaching = () => spec.coach !== "off";
+  /** Watching another team's game: no coach mode, and the week waits for yours. */
+  const spectating = () => spec.game !== undefined;
+  const coaching = () => !spectating() && spec.coach !== "off";
   let coachOn = $state(coaching());
 
   let meta: SimMeta | null = null;
@@ -151,7 +156,10 @@
     if (!canvas || !stage) return;
     meta = m;
     try {
-      b = session.league.watch(spec.mode, JSON.stringify(spec.rules));
+      b =
+        spec.game === undefined
+          ? session.league.watch(spec.mode, JSON.stringify(spec.rules))
+          : session.league.watchGame(spec.game, spec.mode, JSON.stringify(spec.rules));
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       return;
@@ -172,7 +180,7 @@
   }
 
   function applyCoach() {
-    b?.setCoach(coachOn, spec.coach === "every", JSON.stringify(spec.situations));
+    b?.setCoach(coaching() && coachOn, spec.coach === "every", JSON.stringify(spec.situations));
   }
 
   // ---- Per tick ----
@@ -283,7 +291,19 @@
     else if (r.outcome === "Safety") big = "Safety";
     else if (playLog.events.some((e) => e.type === "FieldGoal" && e.good) && info.kick === "Field Goal") big = "Field goal";
     else if (has("Blocked")) big = "Blocked";
-    const team = big === "Interception" || big === "Fumble" ? 1 - info.possession : info.possession;
+    // Whose banner: the scorer's team on a touchdown (a return TD is the
+    // receiving team's, not the kicking team's), the defense's on a takeaway
+    // or a safety.
+    const teamOf = (type: string) => {
+      const e = playLog.events.find((x) => x.type === type);
+      return typeof e?.carrier === "number" ? info?.players[e.carrier]?.team : undefined;
+    };
+    let team = big === "Interception" || big === "Fumble" ? 1 - info.possession : info.possession;
+    if (big === "Touchdown") team = teamOf("Touchdown") ?? team;
+    if (big === "Safety") {
+      const tackled = teamOf("Safety");
+      team = tackled === undefined ? 1 - info.offense_slots : 1 - tackled;
+    }
     lower = { text: named(playLog.summary ?? ""), team, big };
     window.clearTimeout(lowerTimer);
     lowerTimer = window.setTimeout(() => (lower = null), big ? 4200 : 3000);
@@ -406,8 +426,13 @@
     if (panel === "plays") log = parse<PlayRecord[]>(b.log());
   }
 
+  /** You still have your own game to play this week. */
+  const myGameWaits = () =>
+    spectating() && (parse<PendingWeek>(session.league.pendingWeek())?.games ?? []).some((g) => g.includes(session.human));
+
   async function finishWeek() {
     if (!b || finishing) return;
+    if (myGameWaits()) return onquit();
     finishing = true;
     try {
       const results = parse<GameResult[]>(session.league.finishWatched(b));
@@ -636,7 +661,7 @@
             <span class="label">Final</span>
           </div>
           <div class="row">
-            <button class="primary" disabled={finishing} onclick={finishWeek}>Continue</button>
+            <button class="primary" disabled={finishing} onclick={finishWeek}>{myGameWaits() ? "Back to the week" : "Continue"}</button>
             <button onclick={showReel}>Highlight reel ({reel.length})</button>
           </div>
           <BoxScore {session} teams={teams} score={box.score} stats={box.stats} players={box.players} />
@@ -720,7 +745,7 @@
           sync();
         }}>{numbers ? "Numbers" : "Roles"}</button
       >
-      {#if spec.mode !== "highlights" && spec.coach !== "off"}
+      {#if spec.mode !== "highlights" && coaching()}
         <button
           class:active={coachOn}
           onclick={() => {

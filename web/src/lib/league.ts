@@ -168,8 +168,21 @@ export type Awards = {
   mvp: number | null;
   offensive_player: number | null;
   defensive_player: number | null;
+  /** First team: [slot, id], by position. */
   all_league: [string, number][];
+  second_team: [string, number][];
+  mvp_runners_up: number[];
+  offensive_runners_up: number[];
+  defensive_runners_up: number[];
 };
+
+/** The three player awards, with their runners-up fields. */
+export type PlayerAward = "mvp" | "offensive_player" | "defensive_player";
+export const AWARD_LIST: [PlayerAward, "mvp_runners_up" | "offensive_runners_up" | "defensive_runners_up", string][] = [
+  ["mvp", "mvp_runners_up", "Most Valuable Player"],
+  ["offensive_player", "offensive_runners_up", "Offensive Player of the Year"],
+  ["defensive_player", "defensive_runners_up", "Defensive Player of the Year"],
+];
 
 export type Growth = { id: number; ovr: [number, number]; attrs: [string, number][] };
 export type PracticeReport = { growth: Growth[]; moves: [number, string][]; hurt: number[] };

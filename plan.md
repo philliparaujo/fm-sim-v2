@@ -903,4 +903,37 @@ Phase 8 playtest fixes, round 2.
 - **Division games** are tagged on the week screen (the matchup and your schedule), the schedule and the results; **your team** is marked YOU on the score bug, with a gold underline.
 - **Hall of fame:** remove one season, or clear them all. Removed seasons stay on file hidden, so reopening that finished run doesn't put it back.
 
+Phase 8 playtest fixes, round 3.
+- **Why top receivers weren't targeted** (`harness seasons` now prints target shares by depth): the league's WR1 got 10% of his team's targets, WR2 19%, RB1 25%. Three causes, in order of size:
+  - *Personnel:* receivers filled formation slots in the order a formation listed them, and X is listed first, so WR1 always played X; in 11 personnel the slot (H) got WR2 and Z got WR3. Now they fill by rank (`Squad::take`): X is WR1, Z WR2, H WR3, A WR4; Y is TE1, U TE2.
+  - *Routes:* X was never a concept's first read, and in eight concepts he ran a deep clear-out the QB never read (Levels, Y-Cross, Drive, Mills, Sail, Post-Wheel, Flood, Dagger's post). He now has intermediate routes he is read on, and is the first read in Quick Outs, Comebacks, Slant-Flat, Double Ins, Curls, Dig-Out and Outs.
+  - *QB:* the bar ignored who was running the route. A good route runner now gets a tighter window (`qb::TRUST` per unit of `route` skill from 0.5), so a back needs more room.
+  - Not separation: separation at the catch was the same for WRs, TEs and backs.
+- **Checkdowns:** a back on a check-release stays in `STAY_IN` 50% of the time (was 30%). The bubble screen (weight 1.6, was 0.6) goes to the weak-side slot first, not the strong side's (often the tight end); the RB screen's weight is 1.2 (was 0.8).
+- **Fullbacks are tight ends** (`personnel`): the FB slot takes the TE after the formation's own (TE2 in I-Form Pro and Strong I, now 12 personnel; TE3 in I-Form Tight, now 13), the next RB with no TE left, or whoever the depth chart names. New two-back sets with two real backs (`Rb2`, 21 personnel): Gun Split Backs and Pistol Pony. Rotation rests two RB slots and three TE slots (`wear::STARTERS`).
+- **Goal line** (`DefPackage::GoalLine`, `calling`): a 5-3 front with a nose tackle (the next DL) for the strong safety, linebackers at 3 yd, man coverage only (`DefPackage::allows`). It comes in inside the 2 and on 3rd/4th and 1 (`GOAL_LINE`, less against 11 and 10 personnel); in short yardage the light packages keep `SHORT_LIGHT` of their weight. Inside the 2 and on 3rd/4th and 1, defenses now play the goal line 43% of the time, base 31%, the 5-2 15%, and nickel or dime 8% (`harness nfl`).
+- **Coverage plays where the receiver is going** (`coverage`), as v1's did: a man defender's spot is projected `MAN_LEAD` (0.3 s) along the path he sees; underneath zones play the receiver `ZONE_LEAD` (0.6 s) ahead and `UNDERCUT` (1 yd) toward the QB, in the lane; deep zones split the difference between where the threats will be in `DEEP_LEAD` (0.5 s). Deep zones keep `OVER_THE_TOP` 3.5 yd (was 2.5). No coverage spot goes past `END_LINE_ROOM` inside the end line (safeties used to chase routes out the back of the end zone).
+- **Retune:** the QB's opening bar is 1.3 yd (`OPEN_EARLY`, was 1.6), so he throws sooner.
+- Measured after: all seven bands pass on seeds 1 and 9 (points 24.4/24.5, 3rd down 38.3/38.8%, comp 63.0/63.0%, Y/A 7.07/7.09, INT 2.65/2.68%, sacks 7.1/6.5%, YPC 4.39/4.41). Over 48 runs: r(strength, win%) 0.44, champion's strength rank 4.2. Targets by depth: WR1 15%, WR2 12%, WR3 16%, WR4 8%, TE1 18%, TE2 5%, RB1 20%, RB2 6% (WR / TE / RB about 51 / 24 / 26%, from 41 / 41 / 18% two rounds ago). The exhibition hash is now `439e7ab76aa296cf` (native = WASM).
+- **Against the NFL** (`harness nfl 4`, week-one rosters; NFL values approximate):
+
+  | | Sim | NFL |
+  |---|---|---|
+  | Time to throw | 2.46 s | 2.75–2.85 s |
+  | Depth of target | 9.4 yd | 7.8–8.2 yd |
+  | Completed air yards | 6.8 yd | ~6.0 yd |
+  | Yards after catch | 4.6 yd | 5.2–5.5 yd |
+  | Separation at the catch | 4.4 yd | ~3 yd (NGS counts incompletions too) |
+  | Targets behind the line / 0–9 / 10–19 / 20+ | 9 / 65 / 14 / 12% | ~18 / 43 / 26 / 13% |
+  | Scrambles | 7.3% of dropbacks | 4–5% |
+  | Yards before / after contact per carry | 0.9 / 3.4 | ~1.4 / ~2.9 |
+  | Runs stuffed (0 or less) | 8.6% | ~17% |
+  | 10+ yd runs | 9.8% | ~11% |
+
+  Found, not fixed: too few throws behind the line and at 10–19 yards and too many at 0–9; the ball comes out early; too many scrambles; runs meet first contact too soon but are stuffed too rarely (runners fall forward through contact).
+- **Watching:** any game of the week can be watched from the week screen ("Around the league": Watch or Key moments), including the playoffs once you're out. It's the same game the week records (`Run::pending_game`); watching another team's game has no coach mode, and with a game of your own still to play it goes back to the week. With a game of your own, other games open after practice.
+- **Awards:** two runners-up for each award, and an All-League second team. The awards tab lists the first and second teams side by side by slot, and counts each team's selections.
+- **Big-play banner:** a touchdown is the scorer's team's (a kickoff or punt return TD showed the kicking team), a safety the defense's.
+- **Title screen:** sound and music controls.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

@@ -10,8 +10,9 @@
 //!   default, not a rule: set by hand, anyone can play anywhere on his line.
 //! - Overrides: a position's order set by hand ([`DepthChart::manual`]);
 //!   players it doesn't list follow by OVR.
-//! - The FB slot (O4) is the second entry at RB: the second running back,
-//!   unless the chart names a fullback (an RB or a TE).
+//! - The FB slot (O4) goes to the tight end after the formation's own
+//!   (`sim::personnel`), unless the chart names a fullback (an RB or a TE).
+//!   Two-back sets play the second RB.
 //! - The returner is named, or picked automatically: the most dangerous
 //!   ball carrier (`return_score`) who isn't a top starter.
 //! - Injured players (`Player::out`) are left out.
@@ -174,16 +175,10 @@ pub fn squad(chart: &DepthChart, roster: &[&Player], bonus: &Ratings) -> Squad {
         .filter(|p| p.out == 0 && matches!(p.position, Position::Rb | Position::Te));
     let mut players = Vec::new();
     for position in Position::ALL {
-        let mut ids: Vec<u32> = order(chart, roster, position)
+        let ids: Vec<u32> = order(chart, roster, position)
             .into_iter()
             .filter(|&id| find(id).is_some_and(|p| p.out == 0))
-            .filter(|&id| fullback.is_none_or(|f| f.id != id))
             .collect();
-        if position == Position::Rb
-            && let Some(f) = fullback
-        {
-            ids.insert(ids.len().min(1), f.id);
-        }
         for id in ids {
             let p = find(id).expect("ordered from the roster");
             players.push((position, p.profile(bonus)));
@@ -192,7 +187,11 @@ pub fn squad(chart: &DepthChart, roster: &[&Player], bonus: &Ratings) -> Squad {
     let returner = returner(chart, roster)
         .and_then(find)
         .map(|p| p.profile(bonus));
-    Squad { players, returner }
+    Squad {
+        players,
+        returner,
+        fullback: fullback.map(|f| f.id),
+    }
 }
 
 #[cfg(test)]
@@ -280,8 +279,9 @@ mod tests {
         };
         assert_eq!(ids(Position::Wr)[0], wrs[3]);
         assert!(!ids(Position::Wr).contains(&wrs[2]));
-        assert_eq!(ids(Position::Rb)[1], te, "the TE plays fullback");
-        assert!(!ids(Position::Te).contains(&te));
+        assert_eq!(s.fullback, Some(te), "the named TE plays fullback");
+        let fb = s.fill(&[sim::personnel::Role::Fb])[0];
+        assert_eq!(fb.id, te);
         assert!(s.returner.is_some());
     }
 }

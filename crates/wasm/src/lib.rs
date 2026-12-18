@@ -571,7 +571,7 @@ impl League {
         to_json(&result.map_err(|e| json!({ "error": e })).err())
     }
 
-    /// Names the fullback (−1 for the second RB).
+    /// Names the fullback (−1 for the default: the next tight end).
     #[wasm_bindgen(js_name = setFullback)]
     pub fn set_fullback(&mut self, team: usize, player: i64) -> String {
         let id = u32::try_from(player).ok();
@@ -679,6 +679,19 @@ impl League {
     /// list). Starts the week if it hasn't been. Throws if the human team
     /// isn't playing.
     pub fn watch(&mut self, mode: &str, rules: &str) -> Result<Broadcast, JsError> {
+        self.run.start_week().map_err(|e| JsError::new(&e))?;
+        let (k, ..) = self
+            .run
+            .human_game()
+            .ok_or_else(|| JsError::new("your team isn't playing this week"))?;
+        self.watch_game(k, mode, rules)
+    }
+
+    /// Game `k` of the week (`pendingWeek().games[k]`) to watch, any
+    /// team's: as `watch`. Another team's game is a spectator's (no coach
+    /// mode); the week records the same result when it's played.
+    #[wasm_bindgen(js_name = watchGame)]
+    pub fn watch_game(&mut self, k: usize, mode: &str, rules: &str) -> Result<Broadcast, JsError> {
         let mode = match mode {
             "full" => Watch::Full,
             "key" => Watch::KeyMoments,
@@ -693,9 +706,15 @@ impl League {
         self.run.start_week().map_err(|e| JsError::new(&e))?;
         let (_, home, away, game) = self
             .run
-            .human_game()
-            .ok_or_else(|| JsError::new("your team isn't playing this week"))?;
-        let side = if Some(home) == self.run.human { 0 } else { 1 };
+            .pending_game(k)
+            .ok_or_else(|| JsError::new("no such game this week"))?;
+        let side = if Some(home) == self.run.human {
+            Some(0)
+        } else if Some(away) == self.run.human {
+            Some(1)
+        } else {
+            None
+        };
         Ok(Broadcast {
             inner: broadcast::Broadcast::new(game, mode, rules),
             home,
@@ -711,14 +730,16 @@ impl League {
         self.week_results(None)
     }
 
-    /// Plays the started week, with the human team's game as watched.
-    /// JSON: the week's box scores.
+    /// Plays the started week, with the human team's game as watched
+    /// (another team's watched game plays out the same headless). JSON:
+    /// the week's box scores.
     #[wasm_bindgen(js_name = finishWatched)]
     pub fn finish_watched(&mut self, watched: &Broadcast) -> String {
         if !watched.inner.world.game.over {
             return error("that game isn't over");
         }
-        self.week_results(Some(watched.inner.box_score()))
+        let mine = watched.side.map(|_| watched.inner.box_score());
+        self.week_results(mine)
     }
 
     fn week_results(&mut self, watched: Option<sim::game::BoxScore>) -> String {
@@ -899,8 +920,8 @@ pub struct Broadcast {
     inner: broadcast::Broadcast,
     home: usize,
     away: usize,
-    /// The human team's side: 0 home, 1 away.
-    side: usize,
+    /// The human team's side: 0 home, 1 away; `None` watching other teams.
+    side: Option<usize>,
     buf: Vec<f32>,
 }
 
@@ -948,8 +969,8 @@ impl Broadcast {
     #[wasm_bindgen(js_name = setCoach)]
     pub fn set_coach(&mut self, on: bool, calls: bool, situations: &str) {
         let situations: Situations = serde_json::from_str(situations).unwrap_or_default();
-        let coach = on.then_some(Coach {
-            team: self.side,
+        let coach = self.side.filter(|_| on).map(|team| Coach {
+            team,
             calls,
             situations,
         });
@@ -1001,9 +1022,14 @@ impl Broadcast {
         self.inner.world.game.over
     }
 
-    /// League team ids: [home, away]; and the human team's side (0 home).
+    /// League team ids: [home, away]; and the human team's side (0 home,
+    /// 1 away, 2 watching other teams).
     pub fn teams(&self) -> Vec<u32> {
-        vec![self.home as u32, self.away as u32, self.side as u32]
+        vec![
+            self.home as u32,
+            self.away as u32,
+            self.side.map_or(2, |s| s as u32),
+        ]
     }
 
     /// JSON: the highlights so far: [{record, reason, roles}], `roles`

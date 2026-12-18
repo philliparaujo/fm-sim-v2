@@ -56,7 +56,7 @@ const fn spot(role: Role, depth: f32, lat: Lat) -> Spot {
 }
 
 use Lat::{Ball, Sideline};
-use Role::{A, Fb, H, Qb, Rb, U, X, Y, Z};
+use Role::{A, Fb, H, Qb, Rb, Rb2, U, X, Y, Z};
 
 pub const FORMATIONS: &[Formation] = &[
     // 11 personnel
@@ -126,10 +126,10 @@ pub const FORMATIONS: &[Formation] = &[
             spot(Z, OFF_LINE, Sideline(WIDE)),
         ],
     },
-    // 21 personnel
+    // 12 personnel with a fullback (a tight end in the backfield)
     Formation {
         name: "I-Form Pro",
-        personnel: OffPersonnel::P21,
+        personnel: OffPersonnel::P12,
         under_center: true,
         skill: [
             spot(Qb, UNDER_CENTER, Ball(0.0)),
@@ -142,7 +142,7 @@ pub const FORMATIONS: &[Formation] = &[
     },
     Formation {
         name: "Strong I",
-        personnel: OffPersonnel::P21,
+        personnel: OffPersonnel::P12,
         under_center: true,
         skill: [
             spot(Qb, UNDER_CENTER, Ball(0.0)),
@@ -153,10 +153,10 @@ pub const FORMATIONS: &[Formation] = &[
             spot(Z, OFF_LINE, Sideline(WIDE)),
         ],
     },
-    // 22 personnel
+    // 13 personnel
     Formation {
         name: "I-Form Tight",
-        personnel: OffPersonnel::P22,
+        personnel: OffPersonnel::P13,
         under_center: true,
         skill: [
             spot(Qb, UNDER_CENTER, Ball(0.0)),
@@ -165,6 +165,33 @@ pub const FORMATIONS: &[Formation] = &[
             spot(U, INLINE, Ball(-TE_SPLIT)),
             spot(Y, INLINE, Ball(TE_SPLIT)),
             spot(Z, OFF_LINE, Sideline(9.0)),
+        ],
+    },
+    // 21 personnel: two running backs
+    Formation {
+        name: "Gun Split Backs",
+        personnel: OffPersonnel::P21,
+        under_center: false,
+        skill: [
+            spot(Qb, GUN, Ball(0.0)),
+            spot(Rb, GUN, Ball(-1.8)),
+            spot(Rb2, GUN, Ball(1.8)),
+            spot(Y, INLINE, Ball(TE_SPLIT)),
+            spot(X, ON_LINE, Sideline(-WIDE)),
+            spot(Z, OFF_LINE, Sideline(WIDE)),
+        ],
+    },
+    Formation {
+        name: "Pistol Pony",
+        personnel: OffPersonnel::P21,
+        under_center: false,
+        skill: [
+            spot(Qb, 4.0, Ball(0.0)),
+            spot(Rb, 7.0, Ball(0.0)),
+            spot(Rb2, 4.3, Ball(-1.8)),
+            spot(Y, INLINE, Ball(TE_SPLIT)),
+            spot(X, ON_LINE, Sideline(-WIDE)),
+            spot(Z, OFF_LINE, Sideline(WIDE)),
         ],
     },
     // 10 personnel
@@ -311,8 +338,14 @@ mod tests {
     fn formations_match_their_personnel() {
         for f in FORMATIONS {
             let roles = f.roles();
-            let backs = roles.iter().filter(|r| r.is_back()).count();
-            let tes = roles.iter().filter(|r| r.is_tight_end()).count();
+            let backs = roles
+                .iter()
+                .filter(|r| matches!(r, Role::Rb | Role::Rb2))
+                .count();
+            let tes = roles
+                .iter()
+                .filter(|r| r.is_tight_end() || **r == Role::Fb)
+                .count();
             let wrs = roles
                 .iter()
                 .filter(|r| matches!(r, Role::X | Role::Z | Role::H | Role::A))

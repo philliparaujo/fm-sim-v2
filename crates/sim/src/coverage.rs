@@ -10,23 +10,31 @@
 //!   (`CLOSE_RATE` of every yard he runs), so an off defender backpedals at
 //!   the snap and turns to run over the last `TURN` yards of it. He settles in a trail
 //!   position: over the top with no deep help (Cover 0), at the hip
-//!   otherwise. He runs at the velocity he sees the receiver run (less what
-//!   the cushion gives up), corrected toward that spot at `CATCH_UP` per
-//!   second: in phase with him, a reaction time behind.
+//!   otherwise. He plays where the receiver is going, not where he is: the
+//!   spot is projected `MAN_LEAD` seconds ahead along the path he sees, so
+//!   he stays in front of a vertical stem and overruns a break (separation
+//!   comes at the break, not on the stem). He runs at the velocity he sees
+//!   the receiver run (less what the cushion gives up), corrected toward
+//!   that spot at `CATCH_UP` per second: in phase with him, a reaction time
+//!   behind.
 //! - Press: a defender aligned on his man jams him at the snap. Winning
 //!   (odds from force) delays the release; a whiff leaves him stumbling.
 //! - Zone: a defender sinks to his landmark and plays the most dangerous
 //!   receiver in his area. Underneath, that's the nearest one within the
-//!   zone's radius. Deep, it's every receiver past `DEEP_ALERT` in his
+//!   zone's radius, played where he'll be `ZONE_LEAD` seconds on and
+//!   `UNDERCUT` yards toward the QB: in the throwing lane in front of him. Deep, it's every receiver past `DEEP_ALERT` in his
 //!   lateral band, however deep he goes (an outside deep zone's band runs
 //!   to the sideline: nobody gets outside a deep half or third). He stays
 //!   deeper than the deepest of them, with more cushion the faster each is
-//!   running, and splits the difference across between them, so two routes
+//!   running, and splits the difference across between where they'll be
+//!   `DEEP_LEAD` seconds on, so two routes
 //!   in his area both stay in front of him (`DEEP_SHADE` of the way from his
 //!   landmark toward the middle of the threats). With no one
 //!   threatening him, a deep defender bails to his landmark at a backpedal
 //!   (`BAIL_STEP`), so he can still come up on a run. Every zone defender also drifts toward where the QB is
 //!   looking (`EYES_*`), so looking a defender off works.
+//! - Nobody covers past the end line: every coverage spot stays
+//!   `END_LINE_ROOM` inside it.
 
 use crate::defense::Zone;
 use crate::events::EventKind;
@@ -34,8 +42,20 @@ use crate::math::{Vec2, lerp, side_sign};
 use crate::play::{Job, Play};
 use crate::playbook::Coverage;
 use crate::players::{DEFENSE, Goal, OFFENSE};
-use crate::units::seconds_to_ticks;
+use crate::units::{TOTAL_LENGTH, seconds_to_ticks};
 
+/// How far ahead (seconds, along the path he sees) a man defender plays
+/// his receiver.
+const MAN_LEAD: f32 = 0.3;
+/// Underneath zones: how far ahead they play the receiver in the zone, and
+/// how far toward the QB from there (yards), into the throwing lane.
+const ZONE_LEAD: f32 = 0.6;
+const UNDERCUT: f32 = 1.0;
+/// Deep zones split the difference between where the threats will be this
+/// far ahead (seconds).
+const DEEP_LEAD: f32 = 0.5;
+/// Coverage spots stay this far (yards) inside the end line.
+const END_LINE_ROOM: f32 = 1.0;
 /// Cushion the receiver eats per yard he runs downfield.
 const CLOSE_RATE: f32 = 0.5;
 /// Cushion left (yards over the trail) at which he starts turning to run.
@@ -72,7 +92,7 @@ const DEEP_ALERT: f32 = 6.0;
 /// Depth a deep defender keeps over his receiver: a base cushion plus
 /// `OVER_THE_TOP_PER_SPEED` yards for each yard/s the receiver is running
 /// downfield. He never comes up past his landmark before the throw.
-const OVER_THE_TOP: f32 = 2.5;
+const OVER_THE_TOP: f32 = 3.5;
 const OVER_THE_TOP_PER_SPEED: f32 = 0.2;
 /// How far across a deep defender leans from his landmark toward the
 /// middle of the deep threats in his band (0 = stays home, 1 = on them).
@@ -100,7 +120,11 @@ pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32
     let ran = (seen.x - snap_x).max(0.0);
     let left = cushion - CLOSE_RATE * ran;
     let cushion_now = left.max(trail);
-    let spot = seen + Vec2::new(cushion_now, inside * LEVERAGE);
+    let ahead = seen + rv * MAN_LEAD;
+    let mut spot = ahead + Vec2::new(cushion_now, inside * LEVERAGE);
+    let end = TOTAL_LENGTH - END_LINE_ROOM;
+    let at_end = spot.x >= end;
+    spot.x = spot.x.min(end);
     // He opens up and runs over the last `TURN` yards of cushion, so he's
     // at the receiver's speed by the time it's gone.
     let turning = ((left - trail) / TURN).clamp(0.0, 1.0);
@@ -108,8 +132,11 @@ pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32
     let me = p.players.pos[d];
     let ph = &p.players.phys[d];
     let close = p.players.skills[d].close;
-    let v = (rv - Vec2::new(eaten, 0.0) + (spot - me) * close).clamp_length(ph.speed);
-    Goal::velocity(me, v, ph.cut)
+    let mut v = rv - Vec2::new(eaten, 0.0) + (spot - me) * close;
+    if at_end {
+        v.x = v.x.min((end - me.x) * close);
+    }
+    Goal::velocity(me, v.clamp_length(ph.speed), ph.cut)
 }
 
 pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
@@ -148,8 +175,9 @@ pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
         for r in threats {
             let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
             over = over.max(rp.x + OVER_THE_TOP + OVER_THE_TOP_PER_SPEED * rv.x.max(0.0));
-            lo = lo.min(rp.y);
-            hi = hi.max(rp.y);
+            let y = rp.y + rv.y * DEEP_LEAD;
+            lo = lo.min(y);
+            hi = hi.max(y);
             speed = speed.max(rv.length());
         }
         if over.is_finite() {
@@ -168,7 +196,10 @@ pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
             Some(r) => {
                 let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
                 let squeeze = p.players.skills[d].squeeze;
-                (z.spot.lerp(rp + rv * 0.3, squeeze), rv.length() * 0.9)
+                let ahead = rp + rv * ZONE_LEAD;
+                let qb = p.players.pos[p.qb];
+                let lane = ahead + (qb - ahead).normalized_or_zero() * UNDERCUT;
+                (z.spot.lerp(lane, squeeze), rv.length() * 0.9)
             }
         }
     };
@@ -187,6 +218,7 @@ pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
             spot = z.spot + off.normalized_or_zero() * limit;
         }
     }
+    spot.x = spot.x.min(TOTAL_LENGTH - END_LINE_ROOM);
     if speed > 0.0 {
         Goal::with_speed(spot, speed)
     } else {

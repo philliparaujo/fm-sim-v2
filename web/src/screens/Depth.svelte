@@ -41,7 +41,7 @@
   const auto = (pos: string) => apply(session.league.setDepth(team, pos, "[]"));
   /** The spots the lines' starters play. */
   const SPOTS: Record<string, string[]> = { OL: ["LT", "LG", "C", "RG", "RT"], DL: ["DE", "DT", "DT", "DE"] };
-  const label = (pos: string, k: number) => (pos === "RB" && k === 1 ? "FB" : (SPOTS[pos]?.[k] ?? `${pos}${k + 1}`));
+  const label = (pos: string, k: number) => (pos === "TE" && k === 2 ? "TE3/FB" : (SPOTS[pos]?.[k] ?? `${pos}${k + 1}`));
 </script>
 
 <div class="depth">
@@ -80,12 +80,12 @@
       </div>
       <div class="col specials">
         <h2 class="chalk">Fullback</h2>
-        <p class="chalk note">The second back in two-back sets: the second RB unless you name one.</p>
+        <p class="chalk note">The lead blocker in I formations: your next tight end (after the TEs the formation already uses) unless you name one. Two-RB sets play your RB2.</p>
         <select
           value={chart.fullback ?? -1}
           onchange={(e) => apply(session.league.setFullback(team, BigInt(Number(e.currentTarget.value))))}
         >
-          <option value={-1}>Second RB (auto)</option>
+          <option value={-1}>Next TE (auto)</option>
           {#each backs as p (p.id)}<option value={p.id}>{p.position} {p.name} ({p.ovr})</option>{/each}
         </select>
         <h2 class="chalk">Returner</h2>

@@ -6,7 +6,7 @@
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import StatsTables from "../components/StatsTables.svelte";
-  import { after, ink, parse, record, statLine, type Awards, type GameResult, type PlayerLine, type Schedule, type Session, type Standing } from "../lib/league";
+  import { after, AWARD_LIST, ink, parse, record, statLine, type Awards, type GameResult, type PlayerLine, type Schedule, type Session, type Standing } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
@@ -42,11 +42,33 @@
   });
   const playoffGames = $derived(scores.map((s, i) => [s, i] as const).filter(([s]) => s[1] !== null));
 
-  const AWARDS: [keyof Omit<Awards, "all_league">, string][] = [
-    ["mvp", "Most Valuable Player"],
-    ["offensive_player", "Offensive Player of the Year"],
-    ["defensive_player", "Defensive Player of the Year"],
-  ];
+  /** The All-League teams side by side: [slot, first team, second team]. */
+  const allLeague = $derived.by(() => {
+    if (!awards) return [];
+    const second = [...(awards.second_team ?? [])];
+    return awards.all_league.map(([slot, id]) => {
+      const k = second.findIndex(([s2]) => s2 === slot);
+      const other = k >= 0 ? second.splice(k, 1)[0][1] : null;
+      return [slot, id, other] as const;
+    });
+  });
+  /** Selections per team: [team, first team, second team], most first. */
+  const byTeam = $derived.by(() => {
+    if (!awards) return [];
+    const count = new Map<number, [number, number]>();
+    const add = (id: number, k: 0 | 1) => {
+      const t = session.names[String(id)]?.[3];
+      if (t === undefined) return;
+      const c = count.get(t) ?? [0, 0];
+      c[k] += 1;
+      count.set(t, c);
+    };
+    for (const [, id] of awards.all_league) add(id, 0);
+    for (const [, id] of awards.second_team ?? []) add(id, 1);
+    return session.teams
+      .map((t) => [t.id, ...(count.get(t.id) ?? [0, 0])] as const)
+      .sort((a, z) => z[1] + z[2] - (a[1] + a[2]) || z[1] - a[1] || a[0] - z[0]);
+  });
   const fmt = (label: string, v: number) => (label === "Passer rating" || label === "Punt average" ? v.toFixed(1) : String(Math.round(v)));
 </script>
 
@@ -181,8 +203,9 @@
   {:else if tab === "awards"}
     {#if awards}
       <div class="awards">
-        {#each AWARDS as [k, label] (k)}
+        {#each AWARD_LIST as [k, upKey, label] (k)}
           {@const id = awards[k]}
+          {@const up = awards[upKey] ?? []}
           <section class="felt-panel award">
             <h3 class="bc">{label}</h3>
             {#if id !== null}
@@ -190,18 +213,40 @@
             {:else}
               <span class="muted">—</span>
             {/if}
+            {#if up.length}
+              <div class="runners">
+                <span class="muted small">Runners-up</span>
+                {#each up as rid, j (rid)}
+                  <div class="runner"><span class="muted">{j + 2}.</span>{@render player(rid, false)}</div>
+                {/each}
+              </div>
+            {/if}
           </section>
         {/each}
       </div>
-      <h2 class="bc all">All-League</h2>
-      <div class="all-league">
-        {#each awards.all_league as [slot, id] (slot + id)}
-          <div class="felt-panel slot">
-            <span class="pos bc">{slot}</span>
-            {@render player(id, false)}
+      <h2 class="bc all">All-League teams</h2>
+      <div class="team-counts">
+        {#each byTeam as [team, first, second] (team)}
+          {@const t = session.teams[team]}
+          <div class="count" class:me={team === session.human} class:none={first + second === 0}>
+            <span class="t" style:background={t.colors[0]} style:color={ink(t.colors[0])}>{t.abbr}</span>
+            <b>{first + second}</b>
+            <span class="muted small">{first} 1st · {second} 2nd</span>
           </div>
         {/each}
       </div>
+      <table class="stats all-table">
+        <thead><tr><th></th><th>First team</th><th>Second team</th></tr></thead>
+        <tbody>
+          {#each allLeague as [slot, first, second], k (k)}
+            <tr class:group={k > 0 && allLeague[k - 1][0] !== slot}>
+              <td class="pos bc">{slot}</td>
+              <td>{@render player(first, false)}</td>
+              <td>{#if second !== null}{@render player(second, false)}{:else}<span class="muted">—</span>{/if}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
     {:else}
       <section class="felt-panel"><p class="muted">Awards are handed out when the season ends.</p></section>
     {/if}
@@ -319,20 +364,59 @@
   h2.all {
     margin-top: 1rem;
   }
-  .all-league {
+  .runners {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr));
-    gap: 0.4rem;
+    gap: 0.2rem;
+    margin-top: 0.5rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
   }
-  .slot {
+  .runner {
+    display: flex;
+    gap: 0.4rem;
+    align-items: baseline;
+  }
+  .team-counts {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+    gap: 0.35rem;
+    margin-bottom: 0.7rem;
+  }
+  .count {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.35rem 0.6rem;
+    gap: 0.4rem;
+    padding: 0.3rem 0.5rem;
+    background: rgba(0, 0, 0, 0.25);
+    border-radius: 4px;
   }
-  .slot .pos {
-    min-width: 1.8rem;
+  .count.me {
+    outline: 1px solid var(--gold);
+  }
+  .count.none {
+    opacity: 0.5;
+  }
+  .count b {
+    font-size: 1.1rem;
+  }
+  .count .t {
+    padding: 0 0.3rem;
+    border-radius: 3px;
+    font-weight: 700;
+  }
+  .all-table {
+    width: 100%;
+  }
+  .all-table td {
+    vertical-align: top;
+    width: 45%;
+  }
+  .all-table td.pos {
+    width: 3rem;
     color: var(--gold);
+  }
+  .all-table tr.group td {
+    border-top: 1px solid rgba(255, 255, 255, 0.18);
   }
   .who {
     display: grid;

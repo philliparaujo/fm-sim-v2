@@ -10,10 +10,12 @@
 //!     (MVP excluded) and `defense_score`.
 //!   - No rookie awards: every run starts with a draft, so most of the
 //!     league's best players are rookies and the awards would repeat.
-//!   - All-League team: the best at each starting slot (`ALL_LEAGUE`):
-//!     skill players and defenders by their scores, linemen, kickers and
-//!     punters by OVR among regulars (`REGULAR` of their team's snaps) and
-//!     kicking numbers.
+//!   - Each award names `RUNNERS_UP` runners-up, the next best by the same
+//!     score.
+//!   - All-League first and second teams: the best at each starting slot
+//!     (`ALL_LEAGUE`), then the next as many: skill players and defenders
+//!     by their scores, linemen, kickers and punters by OVR among regulars
+//!     (`REGULAR` of their team's snaps) and kicking numbers.
 //! - Percentiles: where a player's rating sits among every generated
 //!   player at his position (the league and the draft pool).
 //! - Players of the week ([`week_score`]): `offense_score` for offensive
@@ -29,6 +31,7 @@ use crate::player::Player;
 use crate::ratings::Attr;
 
 const MVP_WIN: f32 = 8.0;
+const RUNNERS_UP: usize = 2;
 const REGULAR: f32 = 0.5;
 const ALL_LEAGUE: [(Position, usize); 11] = [
     (Position::Qb, 1),
@@ -193,6 +196,17 @@ pub struct Awards {
     pub defensive_player: Option<u32>,
     /// (slot label, player id), by position.
     pub all_league: Vec<(String, u32)>,
+    /// The All-League second team, as `all_league`.
+    #[serde(default)]
+    pub second_team: Vec<(String, u32)>,
+    /// The runners-up, best first: MVP, Offensive and Defensive Player of
+    /// the Year.
+    #[serde(default)]
+    pub mvp_runners_up: Vec<u32>,
+    #[serde(default)]
+    pub offensive_runners_up: Vec<u32>,
+    #[serde(default)]
+    pub defensive_runners_up: Vec<u32>,
 }
 
 fn is_offense(p: Position) -> bool {
@@ -206,15 +220,18 @@ fn is_defense(p: Position) -> bool {
     matches!(p, Position::Dl | Position::Lb | Position::Cb | Position::S)
 }
 
-fn best<'a>(
+/// The top `n` by `score` (positive scores only), best first.
+fn ranked<'a>(
     candidates: impl Iterator<Item = (&'a Player, &'a PlayerLine)>,
     score: impl Fn(&Player, &PlayerLine) -> f32,
-) -> Option<u32> {
-    candidates
+    n: usize,
+) -> Vec<u32> {
+    let mut all: Vec<(f32, u32)> = candidates
         .map(|(p, l)| (score(p, l), p.id))
         .filter(|(s, _)| *s > 0.0)
-        .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-        .map(|(_, id)| id)
+        .collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    all.into_iter().take(n).map(|(_, id)| id).collect()
 }
 
 /// The season's awards. `wins[team]` and `team_snaps[team]` (offense and
@@ -249,16 +266,25 @@ pub fn awards(
         }
     };
     let team_wins = |p: &Player| p.team.map_or(0.0, |t| wins[t]);
-    let mvp = best(with(), |p, l| {
-        let s = off(p, l);
-        if s > 0.0 {
-            s + MVP_WIN * team_wins(p)
-        } else {
-            0.0
-        }
-    });
-    let offensive_player = best(with().filter(|(p, _)| Some(p.id) != mvp), off);
-    let defensive_player = best(with(), def);
+    let mvps = ranked(
+        with(),
+        |p, l| {
+            let s = off(p, l);
+            if s > 0.0 {
+                s + MVP_WIN * team_wins(p)
+            } else {
+                0.0
+            }
+        },
+        1 + RUNNERS_UP,
+    );
+    let mvp = mvps.first().copied();
+    let offensive = ranked(
+        with().filter(|(p, _)| Some(p.id) != mvp),
+        off,
+        1 + RUNNERS_UP,
+    );
+    let defensive = ranked(with(), def, 1 + RUNNERS_UP);
     let regular = |p: &Player, l: &PlayerLine| {
         let Some(t) = p.team else { return false };
         let (o, d) = team_snaps[t];
@@ -269,7 +295,7 @@ pub fn awards(
         };
         mine.1 > 0 && mine.0 as f32 >= REGULAR * mine.1 as f32
     };
-    let mut all_league = Vec::new();
+    let (mut all_league, mut second_team) = (Vec::new(), Vec::new());
     for (position, n) in ALL_LEAGUE {
         let mut ranked: Vec<(f32, u32)> = with()
             .filter(|(p, _)| p.position == position)
@@ -304,15 +330,24 @@ pub fn awards(
             .filter(|(s, _)| *s > 0.0)
             .collect();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        for (_, id) in ranked.into_iter().take(n) {
-            all_league.push((position.label().to_string(), id));
+        for (k, (_, id)) in ranked.into_iter().take(2 * n).enumerate() {
+            let team = if k < n {
+                &mut all_league
+            } else {
+                &mut second_team
+            };
+            team.push((position.label().to_string(), id));
         }
     }
     Awards {
         mvp,
-        offensive_player,
-        defensive_player,
+        offensive_player: offensive.first().copied(),
+        defensive_player: defensive.first().copied(),
         all_league,
+        second_team,
+        mvp_runners_up: mvps.into_iter().skip(1).collect(),
+        offensive_runners_up: offensive.into_iter().skip(1).collect(),
+        defensive_runners_up: defensive.into_iter().skip(1).collect(),
     }
 }
 

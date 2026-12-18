@@ -168,7 +168,7 @@ const LOOP_TIME: f32 = 0.7;
 const STAY_IN_FRONT: usize = 5;
 const ON_THE_LINE: f32 = 2.5;
 const BOX_WIDTH: f32 = 7.0;
-const STAY_IN: f32 = 0.3;
+const STAY_IN: f32 = 0.5;
 const STAY_IN_DEEP: f32 = 0.7;
 const MAX_PROTECT_DEPTH: f32 = 12.0;
 /// Slide protection: a pass blocker with nobody to block slides to help on

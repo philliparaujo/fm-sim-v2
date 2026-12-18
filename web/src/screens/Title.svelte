@@ -2,6 +2,7 @@
   // Title: continue a saved run, start a new one (seed, team, injuries),
   // and the hall of fame (P5).
   import { onMount } from "svelte";
+  import AudioControls from "../components/AudioControls.svelte";
   import { League, Session, ink, parse, type Team } from "../lib/league";
   import { deleteRun, listHall, listRuns, loadRun, newSlot, removeHall, type HallEntry, type RunSlot } from "../lib/store";
 
@@ -91,6 +92,7 @@
 
 <div class="title table">
   <header>
+    <div class="sound"><AudioControls /></div>
     <h1 class="bc">FM <span>SIM</span></h1>
     <p class="muted">Draft a team. Coach it through a season. Watch every snap.</p>
   </header>
@@ -183,8 +185,21 @@
     min-height: 100%;
   }
   header {
+    position: relative;
     text-align: center;
     margin-bottom: 1rem;
+  }
+  .sound {
+    position: absolute;
+    top: 0;
+    right: 0;
+  }
+  @media (max-width: 640px) {
+    .sound {
+      position: static;
+      display: flex;
+      justify-content: flex-end;
+    }
   }
   h1 {
     margin: 0.3rem 0 0;

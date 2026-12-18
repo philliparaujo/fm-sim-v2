@@ -13,12 +13,14 @@
     ink,
     installs,
     opponentOf,
+    upcoming,
     parse,
     POSITION_KEYS,
     ratings,
     record,
     statLine,
     type Awards,
+    type PlayerAward,
     type GameResult,
     type PendingWeek,
     type PlayerLine,
@@ -179,6 +181,15 @@
     onwatch({ ...prefs, mode });
   }
 
+  /** The week's games (the started week's, else the next), each with its index. */
+  const weekGames = $derived(after(rev, () => (pending?.games ?? upcoming(session)).map((g, k) => [g, k] as const)));
+  const otherGames = $derived(weekGames.filter(([g]) => !g.includes(session.human)));
+  /** Another game, as a spectator. With a game of your own, after practice
+   * (watching starts the week). */
+  function watchOther(k: number, mode: WatchSpec["mode"]) {
+    onwatch({ ...prefs, mode, game: k });
+  }
+
   // ---- The end of the run ----
   type Score = [number, number | null, number, number, [number, number]];
   function finish(): string {
@@ -188,7 +199,7 @@
     const last = scores.filter((g) => g[1] !== null && (g[2] === session.human || g[3] === session.human)).pop();
     return last && last[1] !== null && last[1] >= 1 ? "Lost in the final" : "Lost in the semifinals";
   }
-  const AWARDS: [keyof Omit<Awards, "all_league">, string][] = [
+  const AWARDS: [PlayerAward, string][] = [
     ["mvp", "MVP"],
     ["offensive_player", "Offensive Player of the Year"],
     ["defensive_player", "Defensive Player of the Year"],
@@ -201,6 +212,7 @@
       if (id !== null && mine(id)) out.push(`${label}: ${session.name(id)}`);
     }
     for (const [slot, id] of a.all_league) if (mine(id)) out.push(`All-League ${slot}: ${session.name(id)}`);
+    for (const [slot, id] of a.second_team ?? []) if (mine(id)) out.push(`All-League 2nd team ${slot}: ${session.name(id)}`);
     return out;
   }
 
@@ -440,10 +452,12 @@
               {/each}
             </div>
           </details>
+          {@render around(!practiced)}
         {:else}
           <h1 class="bc">{pending?.label ?? st.label}</h1>
           <p>{st.stage === "Playoffs" ? "Your season is over: the playoffs go on without you." : "No game for you this week."}</p>
           <button class="primary" disabled={busy} onclick={simWeek}>Sim the week</button>
+          {@render around(false)}
         {/if}
         <div class="row end-row">
           {#if st.stage === "Regular"}<button disabled={busy} onclick={() => simMany(false)}>Sim to the playoffs</button>{/if}
@@ -559,6 +573,29 @@
   <PlayerDetail league={session.league} id={detail} colors={team.colors} teamName={team.name} onclose={() => (detail = null)} />
 {/if}
 
+{#snippet around(locked: boolean)}
+  {#if otherGames.length}
+    <h2 class="bc">Around the league</h2>
+    {#if locked}<p class="muted small">Watch other games after practice.</p>{/if}
+    <div class="around">
+      {#each otherGames as [[home, away], k] (k)}
+        {@const h = session.teams[home]}
+        {@const a = session.teams[away]}
+        <div class="around-game">
+          <span class="chip" style:background={a.colors[0]}></span><b>{a.abbr}</b> <span class="muted">{recordOf(away)}</span>
+          <span class="muted">at</span>
+          <span class="chip" style:background={h.colors[0]}></span><b>{h.abbr}</b> <span class="muted">{recordOf(home)}</span>
+          {#if st.stage === "Regular" && session.divisional(home, away)}<span class="div-tag" title="Division game">DIV</span>{/if}
+          <span class="watch-buttons">
+            <button disabled={locked || busy} onclick={() => watchOther(k, "full")}>Watch</button>
+            <button disabled={locked || busy} onclick={() => watchOther(k, "key")}>Key moments</button>
+          </span>
+        </div>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
 <style>
   .hub {
     min-height: 100%;
@@ -607,6 +644,30 @@
   .pennant b {
     font-size: 2rem;
     line-height: 1;
+  }
+  .around {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-bottom: 0.6rem;
+  }
+  .around-game {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.5rem;
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+  }
+  .around-game .watch-buttons {
+    margin-left: auto;
+    display: flex;
+    gap: 0.3rem;
+  }
+  .around-game .watch-buttons button {
+    padding: 0.15rem 0.5rem;
+    font-size: 0.85rem;
   }
   .modes {
     display: grid;

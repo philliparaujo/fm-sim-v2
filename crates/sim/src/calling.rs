@@ -38,6 +38,12 @@
 //!   (`BLITZ_ANSWER`); more runs against two-deep shells (`TWO_HIGH_RUN`);
 //!   on defense, two-deep shells against a passing team and eight in the
 //!   box against a running one (`TENDENCY_ANSWER`).
+//! - Short yardage and the goal line: on 3rd or 4th and 2 or less, or
+//!   inside the 3, the light packages keep `SHORT_LIGHT` of their weight
+//!   and base and the 5-2 gain; inside `GOAL_LINE_YARD`, or on 3rd/4th and
+//!   1, the 5-3 goal line comes in (`GOAL_LINE`, less against 11 and 10
+//!   personnel). A package only plays coverages it allows
+//!   (`DefPackage::allows`).
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +64,16 @@ const BLITZ_ANSWER: f32 = 1.5;
 const TWO_HIGH_RUN: f32 = 0.06;
 const TENDENCY_ANSWER: f32 = 1.3;
 const BLITZ_SHARE: f32 = 0.4;
+/// Short yardage (3rd or 4th and 2 or less, or inside the 3): the light
+/// packages (nickel, dime, mug) keep this share of their weight.
+const SHORT_LIGHT: f32 = 0.35;
+/// The goal-line package's weight inside `GOAL_LINE_YARD` or on 3rd/4th
+/// and a yard, against heavy personnel (12, 13, 21); against 11 and 10 it
+/// gets `GOAL_LINE_11` and `GOAL_LINE_10` of that.
+const GOAL_LINE: f32 = 1.2;
+const GOAL_LINE_YARD: f32 = 98.0;
+const GOAL_LINE_11: f32 = 0.5;
+const GOAL_LINE_10: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum CallMode {
@@ -371,10 +387,31 @@ pub fn defense_call(
         smart.then_some(sit),
         personnel,
     );
+    let package = DefPackage::ALL[pick(&packages, rng)];
     DefenseCall {
-        package: DefPackage::ALL[pick(&packages, rng)],
-        coverage: Coverage::ALL[pick(&coverages, rng)],
+        package,
+        coverage: coverage_for(package, &coverages, rng),
     }
+}
+
+/// A coverage the package can play, by the weights.
+fn coverage_for(package: DefPackage, coverages: &[f32; 7], rng: &mut Pcg32) -> Coverage {
+    let w: Vec<f32> = Coverage::ALL
+        .iter()
+        .zip(coverages)
+        .map(|(&c, &x)| if package.allows(c) { x.max(1e-6) } else { 0.0 })
+        .collect();
+    Coverage::ALL[pick(&w, rng)]
+}
+
+/// A package that can play `coverage`, by the weights.
+fn package_for(coverage: Coverage, packages: &[f32; 7], rng: &mut Pcg32) -> DefPackage {
+    let w: Vec<f32> = DefPackage::ALL
+        .iter()
+        .zip(packages)
+        .map(|(&p, &x)| if p.allows(coverage) { x.max(1e-6) } else { 0.0 })
+        .collect();
+    DefPackage::ALL[pick(&w, rng)]
 }
 
 /// Coach mode on defense: a pressure look, a single-high zone and a
@@ -390,9 +427,10 @@ pub fn defense_options(
 ) -> [DefenseCall; 3] {
     let (packages, coverages) = defense_weights(tend, Some(memory), Some(sit), personnel);
     let groups: [fn(Coverage) -> bool; 3] = [pressure, |c| c == Coverage::Cover3, two_high];
+    let package = DefPackage::ALL[pick(&packages, rng)];
     let own = DefenseCall {
-        package: DefPackage::ALL[pick(&packages, rng)],
-        coverage: Coverage::ALL[pick(&coverages, rng)],
+        package,
+        coverage: coverage_for(package, &coverages, rng),
     };
     let mut others = groups
         .into_iter()
@@ -409,11 +447,10 @@ pub fn defense_options(
                 let floor = BLITZ_SHARE / (1.0 - BLITZ_SHARE) * (total - w[0]);
                 w[0] = w[0].max(floor);
             }
-            let c = pick(&w, rng);
-            let p = pick(&packages, rng);
+            let coverage = Coverage::ALL[pick(&w, rng)];
             DefenseCall {
-                package: DefPackage::ALL[p],
-                coverage: Coverage::ALL[c],
+                package: package_for(coverage, &packages, rng),
+                coverage,
             }
         });
     let second = others.next().expect("two other families");
@@ -549,7 +586,7 @@ impl OffenseWeights {
 }
 
 fn is_heavy(p: OffPersonnel) -> bool {
-    matches!(p, OffPersonnel::P12 | OffPersonnel::P21 | OffPersonnel::P22)
+    matches!(p, OffPersonnel::P12 | OffPersonnel::P13 | OffPersonnel::P21)
 }
 
 /// Smart's pass share for the situation, from the team's base share.
@@ -583,14 +620,14 @@ fn defense_weights(
     memory: Option<&Memory>,
     sit: Option<&CallSituation>,
     personnel: OffPersonnel,
-) -> ([f32; 6], [f32; 7]) {
+) -> ([f32; 7], [f32; 7]) {
     // The package follows the offense's personnel (as Uniform's does):
-    // Base, Nickel, Dime, 3-3-5, 5-2, Mug.
+    // Base, Nickel, Dime, 3-3-5, 5-2, Mug, Goal Line.
     let mut packages = match personnel {
-        OffPersonnel::P10 => [0.0, 0.25, 0.6, 0.07, 0.0, 0.08],
-        OffPersonnel::P11 => [0.13, 0.62, 0.1, 0.07, 0.0, 0.08],
-        OffPersonnel::P12 => [0.45, 0.4, 0.0, 0.05, 0.1, 0.0],
-        OffPersonnel::P21 | OffPersonnel::P22 => [0.7, 0.1, 0.0, 0.0, 0.2, 0.0],
+        OffPersonnel::P10 => [0.0, 0.25, 0.6, 0.07, 0.0, 0.08, 0.0],
+        OffPersonnel::P11 => [0.13, 0.62, 0.1, 0.07, 0.0, 0.08, 0.0],
+        OffPersonnel::P12 => [0.45, 0.4, 0.0, 0.05, 0.1, 0.0, 0.0],
+        OffPersonnel::P13 | OffPersonnel::P21 => [0.7, 0.1, 0.0, 0.0, 0.2, 0.0, 0.0],
     };
     let (b, m, t) = (tend.blitz, tend.man, tend.two_high);
     // The mug is a pressure look: blitzing teams show it more.
@@ -612,8 +649,20 @@ fn defense_weights(
             packages[2] += 0.3;
             packages[5] += 0.1;
         } else if short || s.yard >= 97.0 {
+            // Heavy fronts: the light packages mostly come off.
             packages[0] += 0.25;
             packages[4] += 0.2;
+            for k in [1, 2, 5] {
+                packages[k] *= SHORT_LIGHT;
+            }
+            if s.yard >= GOAL_LINE_YARD || (short && s.distance <= 1.0) {
+                packages[6] += GOAL_LINE
+                    * match personnel {
+                        OffPersonnel::P10 => GOAL_LINE_10,
+                        OffPersonnel::P11 => GOAL_LINE_11,
+                        _ => 1.0,
+                    };
+            }
         }
         for (i, c) in Coverage::ALL.iter().enumerate() {
             let w = &mut coverages[i];

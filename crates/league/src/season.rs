@@ -686,11 +686,20 @@ impl Run {
     pub fn human_game(&self) -> Option<(usize, usize, usize, Game)> {
         let pending = self.pending.as_ref()?;
         let human = self.human?;
-        let (k, &(home, away)) = pending
+        let k = pending
             .games
             .iter()
-            .enumerate()
-            .find(|(_, (h, a))| *h == human || *a == human)?;
+            .position(|&(h, a)| h == human || a == human)?;
+        self.pending_game(k)
+    }
+
+    /// Game `k` of the started week, set up exactly as the headless sim
+    /// plays it (so watching it, with no coach, shows the result the week
+    /// will record): (k, home, away, the game). `None` before
+    /// [`Run::start_week`] or past the week's games.
+    pub fn pending_game(&self, k: usize) -> Option<(usize, usize, usize, Game)> {
+        let pending = self.pending.as_ref()?;
+        let &(home, away) = pending.games.get(k)?;
         let (squads, config) = self.matchup(home, away, pending.round.is_some());
         let seed = self.game_seed(pending.key_base + k as u64);
         Some((k, home, away, Game::new(seed, squads, config)))
@@ -1232,6 +1241,28 @@ mod tests {
         let watched = game.play_out();
         b.finish_week(Some(watched)).unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn any_game_watched_shows_the_result_the_week_records() {
+        let mut run = Run::new(14, Some(2));
+        run.auto_draft();
+        run.start_week().unwrap();
+        let k = run
+            .pending
+            .as_ref()
+            .unwrap()
+            .games
+            .iter()
+            .position(|&(h, a)| h != 2 && a != 2)
+            .expect("a game without the human team");
+        let (_, home, away, mut game) = run.pending_game(k).unwrap();
+        let watched = game.play_out();
+        let games = run.finish_week(None).unwrap();
+        let r = &run.results[games[k]];
+        assert_eq!((r.home, r.away), (home, away));
+        assert_eq!(r.score, watched.score);
+        assert_eq!(r.players, watched.players);
     }
 
     #[test]

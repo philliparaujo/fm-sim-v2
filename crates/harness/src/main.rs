@@ -3,7 +3,8 @@
 //! - `plays [n] [seed]`: runs `n` independent plays (random spot, Uniform
 //!   calls, squads drawn from a pool of `SQUAD_POOL`) and reports metrics plus speed: passing and rushing lines, the pass
 //!   rush and run game by concept, how targeted balls ended (the catch
-//!   contest), throw types and placement, the open field (duels by move
+//!   contest), targets by formation role (X, Z, Y, RB, ...), throw types
+//!   and placement, the open field (duels by move
 //!   and technique, yards after contact, fumbles), and balance tables:
 //!   pass concepts, routes and run concepts against each coverage, and run
 //!   concepts against each front.
@@ -27,7 +28,14 @@
 //!   leaders, awards and injuries.
 //! - `seasons [n] [seed]`: plays `n` runs on all cores and reports the
 //!   game bands with league rosters (fatigue and injuries on), injuries
-//!   and snap shares, how well team strength predicts winning, and speed.
+//!   and snap shares, target shares by depth (WR1, TE1, RB1, ...), how
+//!   well team strength predicts winning, and speed.
+//! - `nfl [n] [seed]`: plays `n` runs' regular-season schedules (week-one
+//!   rosters, Smart calls) and prints play-level measures beside typical
+//!   NFL values: time to throw, depth of target, air yards and yards after
+//!   the catch, separation, targets by depth and position, yards before
+//!   and after contact, stuffs and explosive runs, and the defensive
+//!   packages used inside the 2 and on 3rd/4th and 1.
 //! - `coach [n] [seed]`: coach mode against the AI. One side of each of
 //!   `n` games (alternating) calls every snap from coach mode's three
 //!   suggestions by a fixed policy (always the recommendation, always the
@@ -81,6 +89,7 @@ fn main() -> ExitCode {
         Some("seasons") => seasons(arg_u64(1, 8), arg_u64(2, 1), false),
         Some("bands") => seasons(arg_u64(1, 8), arg_u64(2, 1), true),
         Some("coach") => coach(arg_u64(1, 400), arg_u64(2, 1)),
+        Some("nfl") => nfl(arg_u64(1, 4), arg_u64(2, 1)),
         Some("hash") => {
             let mut w = World::new(arg_u64(1, 42));
             for _ in 0..arg_u64(2, 18_000) {
@@ -242,6 +251,9 @@ struct Contest {
     /// completions, the receiver got a hand on it, he failed to hold it,
     /// and summed distance from the aim spot where the ball passes it.
     by_depth: [(u32, u32, u32, u32, f32); 3],
+    /// By the target's formation role (X, Z, H, Y, Rb, ...): targets,
+    /// completions, summed air yards.
+    by_role: std::collections::BTreeMap<String, (u32, u32, f32)>,
 }
 
 impl Contest {
@@ -322,6 +334,13 @@ impl Contest {
             by_depth.2 += 1;
             by_depth.3 += u32::from(!caught);
         }
+        let role = self
+            .by_role
+            .entry(format!("{:?}", play.roles[usize::from(target)]))
+            .or_default();
+        role.0 += 1;
+        role.1 += u32::from(complete);
+        role.2 += air;
         let group = play.players.position[usize::from(target)].label();
         let row = self.by_target.entry(group).or_default();
         row.0 += 1;
@@ -425,6 +444,19 @@ impl Contest {
             .map(|(k, n)| format!("{k} {:.1}%", pct(*n)))
             .collect();
         println!("  placement: {}", placement.join(", "));
+        let roles: Vec<String> = self
+            .by_role
+            .iter()
+            .map(|(k, (n, c, air))| {
+                format!(
+                    "{k} {:.0}% (comp {:.0}%, aDOT {:.1})",
+                    pct(*n),
+                    Line::pct(*c, *n),
+                    Line::per(*air, *n)
+                )
+            })
+            .collect();
+        println!("  targets by role: {}", roles.join(", "));
         let by: Vec<String> = self
             .by_target
             .iter()
@@ -1206,6 +1238,335 @@ fn games(n: u64, seed: u64) -> ExitCode {
         ms / f64::from(summaries.len().max(1) as u32),
         wall,
     );
+    ExitCode::SUCCESS
+}
+
+/// Play-level measures from league games (drafted rosters, Smart calls)
+/// beside typical recent NFL values (approximate league averages, Next
+/// Gen Stats and charting services; `NFL_*` below).
+#[derive(Default)]
+struct NflMeasures {
+    dropbacks: u32,
+    sacks: u32,
+    scrambles: u32,
+    attempts: u32,
+    completions: u32,
+    targets: u32,
+    interceptions: u32,
+    pass_yards: f32,
+    ttt: f32,
+    ttt_n: u32,
+    air: f32,
+    air_completed: f32,
+    yac: f32,
+    separation: f32,
+    catches_measured: u32,
+    /// Targets by depth (behind the line, 0-9, 10-19, 20+): targets, completions.
+    depth: [(u32, u32); 4],
+    /// Targets by the target's position: WR, TE, RB.
+    by_position: [u32; 3],
+    drops: u32,
+    runs: u32,
+    run_yards: f32,
+    before_contact: f32,
+    stuffed: u32,
+    ten_plus: u32,
+    explosive_passes: u32,
+    /// Goal line (inside the 2) and 3rd/4th and 1: snaps, and how many in
+    /// each defensive package.
+    heavy_spots: u32,
+    heavy_packages: std::collections::BTreeMap<&'static str, u32>,
+}
+
+impl NflMeasures {
+    fn add(&mut self, play: &Play, r: &PlayResult, downs: Option<sim::game::Downs>) {
+        if play.setup.kick.is_some() || matches!(r.kind, PlayKind::Kneel | PlayKind::Spike) {
+            return;
+        }
+        if let Some(d) = downs
+            && (d.yard >= 98.0 || (d.down >= 3 && d.distance <= 1.0))
+        {
+            self.heavy_spots += 1;
+            *self
+                .heavy_packages
+                .entry(play.setup.defense.package.label())
+                .or_default() += 1;
+        }
+        match r.kind {
+            PlayKind::Run => {
+                self.runs += 1;
+                self.run_yards += r.yards;
+                // A run nobody touched was all before contact.
+                self.before_contact += r.contact_x.unwrap_or(r.yards).min(r.yards.max(0.0));
+                self.stuffed += u32::from(r.yards <= 0.0);
+                self.ten_plus += u32::from(r.yards >= 10.0);
+            }
+            PlayKind::Pass => {
+                self.dropbacks += 1;
+                self.sacks += u32::from(r.outcome == Outcome::Sack);
+                self.scrambles += u32::from(r.scramble);
+                // A throwaway is an attempt (an incompletion), not a target.
+                if r.throwaway {
+                    self.attempts += 1;
+                    return;
+                }
+                let Some(throw) = play.events.iter().find_map(|e| match e.kind {
+                    EventKind::Throw { target, x, .. } => Some((target, x)),
+                    _ => None,
+                }) else {
+                    return;
+                };
+                self.attempts += 1;
+                let (target, x) = throw;
+                self.targets += 1;
+                if let Some(t) = r.time_to_throw {
+                    self.ttt += t;
+                    self.ttt_n += 1;
+                }
+                let air = x - play.setup.los_x;
+                self.air += air;
+                let bin = match air {
+                    a if a < 0.0 => 0,
+                    a if a < 10.0 => 1,
+                    a if a < 20.0 => 2,
+                    _ => 3,
+                };
+                self.depth[bin].0 += 1;
+                let complete = r.is_completion();
+                self.depth[bin].1 += u32::from(complete);
+                match play.players.position[usize::from(target)] {
+                    sim::players::Position::Wr => self.by_position[0] += 1,
+                    sim::players::Position::Te => self.by_position[1] += 1,
+                    _ => self.by_position[2] += 1,
+                }
+                self.interceptions += u32::from(r.outcome == Outcome::Interception);
+                if complete {
+                    self.completions += 1;
+                    self.pass_yards += r.yards;
+                    self.air_completed += r.air_yards.unwrap_or(0.0);
+                    self.yac += r.yac.unwrap_or(0.0);
+                    self.explosive_passes += u32::from(r.yards >= 20.0);
+                }
+                for e in &play.events {
+                    match e.kind {
+                        EventKind::Catch { separation, .. } => {
+                            self.separation += separation.min(10.0);
+                            self.catches_measured += 1;
+                        }
+                        EventKind::Drop { player } if player == target => self.drops += 1,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn report(&self) {
+        let per = |a: f32, n: u32| a / n.max(1) as f32;
+        let pct = |a: u32, n: u32| 100.0 * a as f32 / n.max(1) as f32;
+        let row = |name: &str, sim: f32, nfl: &str| {
+            println!("  {name:<34} {sim:>7.2}   {nfl}");
+        };
+        println!(
+            "  {:<34} {:>7}   NFL (typical recent season, approximate)",
+            "", "sim"
+        );
+        println!("passing");
+        row(
+            "completion %",
+            pct(self.completions, self.attempts),
+            "64-65",
+        );
+        row(
+            "yards per attempt",
+            per(self.pass_yards, self.attempts),
+            "~7.0 (gross, no sacks)",
+        );
+        row("INT %", pct(self.interceptions, self.attempts), "2.2-2.4");
+        row(
+            "sack % of dropbacks",
+            pct(self.sacks, self.dropbacks),
+            "6.5-7",
+        );
+        row(
+            "scrambles % of dropbacks",
+            pct(self.scrambles, self.dropbacks),
+            "4-5",
+        );
+        row(
+            "time to throw (s)",
+            per(self.ttt, self.ttt_n),
+            "2.75-2.85 (Next Gen Stats)",
+        );
+        row(
+            "average depth of target (yd)",
+            per(self.air, self.targets),
+            "7.8-8.2",
+        );
+        row(
+            "completed air yards per catch",
+            per(self.air_completed, self.completions),
+            "~6.0",
+        );
+        row(
+            "yards after catch per catch",
+            per(self.yac, self.completions),
+            "5.2-5.5",
+        );
+        row(
+            "separation at the catch (yd)",
+            per(self.separation, self.catches_measured),
+            "~3 (NGS: at catch or incompletion)",
+        );
+        row("drops % of targets", pct(self.drops, self.targets), "3-4");
+        row(
+            "20+ yd completions % of attempts",
+            pct(self.explosive_passes, self.attempts),
+            "~8",
+        );
+        let labels = ["behind the line", "0-9 yd", "10-19 yd", "20+ yd"];
+        let nfl = [
+            "~18% of targets, comp ~80%",
+            "~43%, comp ~74%",
+            "~26%, comp ~57%",
+            "~13%, comp ~36%",
+        ];
+        for k in 0..4 {
+            let (n, c) = self.depth[k];
+            println!(
+                "  targets {:<26} {:>5.1}% comp {:>4.1}%   {}",
+                labels[k],
+                pct(n, self.targets),
+                pct(c, n),
+                nfl[k]
+            );
+        }
+        let t: u32 = self.by_position.iter().sum();
+        println!(
+            "  targets WR / TE / RB              {:.0} / {:.0} / {:.0}%   ~59 / 21 / 20%",
+            pct(self.by_position[0], t),
+            pct(self.by_position[1], t),
+            pct(self.by_position[2], t)
+        );
+        println!("rushing");
+        row("yards per carry", per(self.run_yards, self.runs), "4.2-4.4");
+        let before = per(self.before_contact, self.runs);
+        row(
+            "yards before contact per carry",
+            before,
+            "~1.4 (RBs; charting)",
+        );
+        row(
+            "yards after contact per carry",
+            per(self.run_yards, self.runs) - before,
+            "~2.9",
+        );
+        row("stuffed (0 or less) %", pct(self.stuffed, self.runs), "~17");
+        row("10+ yd runs %", pct(self.ten_plus, self.runs), "~11");
+        let packages: Vec<String> = self
+            .heavy_packages
+            .iter()
+            .map(|(k, n)| format!("{k} {:.0}%", pct(*n, self.heavy_spots)))
+            .collect();
+        println!(
+            "defense inside the 2 and on 3rd/4th and 1 ({} snaps): {}",
+            self.heavy_spots,
+            packages.join(", ")
+        );
+    }
+}
+
+fn nfl(n: u64, seed: u64) -> ExitCode {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    let start = Instant::now();
+    let parts: Vec<NflMeasures> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                s.spawn(move || {
+                    let mut m = NflMeasures::default();
+                    for i in (0..n).filter(|i| i % threads == t) {
+                        let mut run = Run::new(seed.wrapping_add(i), None);
+                        run.auto_draft();
+                        let games: Vec<(usize, usize)> = run
+                            .schedule
+                            .games
+                            .iter()
+                            .map(|g| (g.home, g.away))
+                            .collect();
+                        for (k, (home, away)) in games.into_iter().enumerate() {
+                            let (squads, config) = run.matchup(home, away, false);
+                            let game_seed = seed
+                                .wrapping_add(i)
+                                .wrapping_mul(1_000)
+                                .wrapping_add(k as u64);
+                            let mut g = Game::new(game_seed, squads, config);
+                            while !g.over {
+                                match g.next_play() {
+                                    Some(mut play) => {
+                                        let r = play.run().clone();
+                                        g.finish_play(&play);
+                                        let downs = g.log.last().and_then(|l| l.downs);
+                                        m.add(&play, &r, downs);
+                                    }
+                                    None => {
+                                        if let Some(d) = g.decision().cloned() {
+                                            g.answer(sim::game::recommended(&d));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    m
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut all = NflMeasures::default();
+    for p in parts {
+        all.dropbacks += p.dropbacks;
+        all.sacks += p.sacks;
+        all.scrambles += p.scrambles;
+        all.attempts += p.attempts;
+        all.targets += p.targets;
+        all.completions += p.completions;
+        all.interceptions += p.interceptions;
+        all.pass_yards += p.pass_yards;
+        all.ttt += p.ttt;
+        all.ttt_n += p.ttt_n;
+        all.air += p.air;
+        all.air_completed += p.air_completed;
+        all.yac += p.yac;
+        all.separation += p.separation;
+        all.catches_measured += p.catches_measured;
+        for k in 0..4 {
+            all.depth[k].0 += p.depth[k].0;
+            all.depth[k].1 += p.depth[k].1;
+        }
+        for k in 0..3 {
+            all.by_position[k] += p.by_position[k];
+        }
+        all.drops += p.drops;
+        all.runs += p.runs;
+        all.run_yards += p.run_yards;
+        all.before_contact += p.before_contact;
+        all.stuffed += p.stuffed;
+        all.ten_plus += p.ten_plus;
+        all.explosive_passes += p.explosive_passes;
+        all.heavy_spots += p.heavy_spots;
+        for (k, v) in p.heavy_packages {
+            *all.heavy_packages.entry(k).or_default() += v;
+        }
+    }
+    println!(
+        "{n} runs' regular seasons, week-one rosters, {} dropbacks, {} runs ({:.1} s)",
+        all.dropbacks,
+        all.runs,
+        start.elapsed().as_secs_f64()
+    );
+    all.report();
     ExitCode::SUCCESS
 }
 
@@ -2255,6 +2616,39 @@ fn seasons(n: u64, seed: u64, check: bool) -> ExitCode {
         .map(|(p, k, s, _)| format!("{}{} {:.0}%", p.label(), k + 1, 100.0 * s))
         .collect();
     println!("snaps    {}", line.join("  "));
+    // Target shares by depth (OVR order): does the ball go to the best?
+    let mut by_rank: Vec<(String, u32)> = Vec::new();
+    let mut all_targets = 0u32;
+    for (run, _, _, _) in &runs {
+        for t in 0..run.teams.len() {
+            let roster = run.roster(t);
+            for (position, depth) in [
+                (sim::players::Position::Wr, 4),
+                (sim::players::Position::Te, 3),
+                (sim::players::Position::Rb, 2),
+            ] {
+                let mut group: Vec<_> = roster.iter().filter(|p| p.position == position).collect();
+                group.sort_by_key(|p| (std::cmp::Reverse(p.ovr()), p.id));
+                for (k, p) in group.iter().enumerate() {
+                    let n = run.season.get(&p.id).map_or(0, |l| l.targets);
+                    all_targets += n;
+                    let key = format!("{}{}", position.label(), (k + 1).min(depth));
+                    match by_rank.iter_mut().find(|(k2, _)| *k2 == key) {
+                        Some(e) => e.1 += n,
+                        None => by_rank.push((key, n)),
+                    }
+                }
+            }
+        }
+    }
+    let line: Vec<String> = by_rank
+        .iter()
+        .map(|(k, n)| format!("{k} {:.0}%", 100.0 * *n as f32 / all_targets.max(1) as f32))
+        .collect();
+    println!(
+        "targets  {}  (the last of each group counts the rest)",
+        line.join("  ")
+    );
     // Scoring as the season goes (training grows players).
     let by_weeks: Vec<String> = [(0, 4), (4, 9), (9, 14)]
         .iter()

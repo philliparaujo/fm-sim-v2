@@ -17,8 +17,11 @@
 //!   open enough. The bar starts high and drops the longer he holds the ball,
 //!   and drops further when he's about to be hit. A long throw misses by
 //!   more, so it needs more room: the bar rises `DEEP_NEED` per yard past
-//!   `DEEP_FROM`. A receiver who is clearly
-//!   covered gets a quick glance; others get `READ_TIME`.
+//!   `DEEP_FROM`. He trusts a good route runner into a tighter window:
+//!   the bar moves `TRUST` yards per unit of the receiver's `route` skill
+//!   away from 0.5 (so a back, a poor route runner, needs more room). A
+//!   receiver who is clearly covered gets a quick glance; others get
+//!   `READ_TIME`.
 //! - Hot: if a rusher comes free early, he goes straight to his quickest
 //!   route and takes what's there.
 //! - When he's late, he throws the best of all his reads. About to be hit, he
@@ -118,7 +121,7 @@ const LEAD_STEPS: usize = 40;
 /// high at first, lowering as he holds it; lower still when hot or about to
 /// be hit; whatever is catchable when it's time to get rid of it.
 /// The average player's; each has his own (`Skills::open_bar`).
-pub(crate) const OPEN_EARLY: f32 = 1.6;
+pub(crate) const OPEN_EARLY: f32 = 1.3;
 const OPEN_DECAY: f32 = 0.5;
 const OPEN_LATE: f32 = 0.0;
 const OPEN_PRESSURED: f32 = -0.3;
@@ -128,6 +131,10 @@ const OPEN_DESPERATE: f32 = -0.8;
 const DEEP_FROM: f32 = 15.0;
 /// The average player's; each has his own (`Skills::deep_need`).
 pub(crate) const DEEP_NEED: f32 = 0.13;
+/// How much tighter a window (yards) he throws into per unit of the
+/// receiver's `route` skill above 0.5, and how much more room he wants
+/// below it.
+const TRUST: f32 = 0.6;
 /// Seconds to hit that count as pressured, and as about to be hit.
 const UNDER_FIRE: f32 = 0.8;
 /// The average player's; each has his own (`Skills::panic`).
@@ -244,7 +251,7 @@ pub(crate) fn think(p: &mut Play) {
     if t >= open_at(p, r) - sk.anticipate || p.trick_passer {
         let plan = plan_for(p, r);
         if let Some(plan) = plan
-            && plan.open >= need + deep(&plan, sk.deep_need)
+            && plan.open + trust(p, r) >= need + deep(&plan, sk.deep_need)
         {
             p.start_throw(Some(plan.target));
             return;
@@ -258,7 +265,7 @@ pub(crate) fn think(p: &mut Play) {
     }
 
     if hit < sk.panic || t > late {
-        let deep = |plan: &ThrowPlan| deep(plan, sk.deep_need);
+        let deep = |plan: &ThrowPlan| deep(plan, sk.deep_need) - trust(p, plan.target);
         let looking = (p.players.pos[r] - me).normalized_or_zero();
         // A back throwing the halfback pass is rolling out facing the field.
         let in_view = |o: usize| {
@@ -280,6 +287,11 @@ pub(crate) fn think(p: &mut Play) {
             _ => {}
         }
     }
+}
+
+/// How much tighter a window he'll throw `r` (see `TRUST`).
+fn trust(p: &Play, r: usize) -> f32 {
+    TRUST * (p.players.skills[r].route - 0.5)
 }
 
 /// The extra room a throw needs for its length, at `per_yard` past

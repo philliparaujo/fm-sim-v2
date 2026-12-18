@@ -9,7 +9,8 @@
 //! behind; the 5-2 walks the strong linebacker up outside the strong end
 //! and pinches the tackles over the guards; the mug puts both nickel
 //! linebackers in the A gaps (`MUG`), tackles out on the guards' outside
-//! shoulders. A zone call with more defenders than zones sends the extra
+//! shoulders. The 5-3 goal line puts a nose on the center, tackles in the
+//! B gaps and the linebackers up at `GOAL_LINE` depth. A zone call with more defenders than zones sends the extra
 //! one (the middle linebacker first).
 //!
 //! Each defender gets one [`Assignment`]: rush, a man, or a zone. A zone is a
@@ -37,6 +38,9 @@ const MUG: (f32, f32, f32) = (1.4, 0.7, 1.9);
 /// The 5-2: tackles' yards either side (over the guards), and how far
 /// outside the strong end the walked-up linebacker sets.
 const FIVE_TWO: (f32, f32) = (1.4, 2.0);
+/// The 5-3 goal line: tackles' yards either side of the nose (the B
+/// gaps), and the linebackers' depth and spacing.
+const GOAL_LINE: (f32, f32, f32) = (2.2, 3.0, 3.5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ZoneKind {
@@ -152,6 +156,12 @@ pub fn align(
                 let end = read.line_ends[usize::from(s > 0.0)] + s * 1.3;
                 at(1.0, end + s * FIVE_TWO.1)
             }
+            (DefPackage::GoalLine, Role::DtL) => at(1.0, ball_y - GOAL_LINE.0),
+            (DefPackage::GoalLine, Role::DtR) => at(1.0, ball_y + GOAL_LINE.0),
+            (DefPackage::GoalLine, Role::Nt) => at(1.0, ball_y),
+            (DefPackage::GoalLine, Role::Slb) => at(GOAL_LINE.1, ball_y + s * GOAL_LINE.2 + jitter),
+            (DefPackage::GoalLine, Role::Mlb) => at(GOAL_LINE.1, ball_y + jitter),
+            (DefPackage::GoalLine, Role::Wlb) => at(GOAL_LINE.1, ball_y - s * GOAL_LINE.2 + jitter),
             (DefPackage::FiveTwo, Role::Mlb) => at(4.5, ball_y + s * 1.5 + jitter),
             (DefPackage::FiveTwo, Role::Wlb) => at(4.5, ball_y - s * 1.5 + jitter),
             (_, Role::DeL) => at(1.0, read.line_ends[0] - 1.3),
@@ -465,7 +475,7 @@ mod tests {
         for f in FORMATIONS {
             for ball_y in [HASH_INSET, FIELD_WIDTH - HASH_INSET] {
                 for package in DefPackage::ALL {
-                    for coverage in Coverage::ALL {
+                    for coverage in Coverage::ALL.into_iter().filter(|&c| package.allows(c)) {
                         let call = DefenseCall { package, coverage };
                         let roles = f.roles();
                         let d = align(&call, &roles, &f.align(los, ball_y), los, ball_y, &mut rng);
