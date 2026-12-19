@@ -41,6 +41,9 @@ export type Tendencies = {
 /** A team's OVRs: overall, offense, defense, and each group's starters. */
 export type TeamRatings = { overall: number; offense: number; defense: number; groups: [string, number][] };
 
+/** What the season's practice has added to each of those OVRs (unrounded, tenths). */
+export type TeamGains = { overall: number; offense: number; defense: number; groups: [string, number][] };
+
 export type Team = {
   id: number;
   name: string;
@@ -53,6 +56,7 @@ export type Team = {
   aggression: number;
   strength: number;
   ovr: TeamRatings;
+  gains: TeamGains;
   record: [number, number, number] | null;
 };
 
@@ -126,7 +130,8 @@ export type DepthView = {
 export type Install = "RunOffense" | "PassOffense" | "RunDefense" | "PassDefense" | "PassRush";
 export type Intensity = "Light" | "Normal" | "Hard";
 export type Focus = { position: string; attr: string };
-export type TrainingPlan = { focus: Focus[]; intensity: Intensity; game_plan: boolean };
+/** `auto`: the staff picks the focus each week (`training::staff_focus`). */
+export type TrainingPlan = { focus: Focus[]; intensity: Intensity; game_plan: boolean; auto?: boolean };
 export type Scouting = {
   team: number;
   tendencies: Tendencies;
@@ -298,6 +303,9 @@ export function installs(): InstallInfo[] {
   return installCache;
 }
 
+/** A spectator's colors, where a run shows its team's (the nav, the save slot). */
+export const SPECTATOR_COLORS: [string, string] = ["#d4a72c", "#0f1511"];
+
 /**
  * A run in progress: the WASM league, its save slot, and the views that
  * change only when the run does (`refresh` after each change).
@@ -317,12 +325,19 @@ export class Session {
     this.names = parse<Names>(league.names());
   }
 
-  get human(): number {
-    return this.state.human ?? 0;
+  /** Watching a season without a team of your own. */
+  get spectator(): boolean {
+    return this.state.human === null;
   }
 
-  get team(): Team {
-    return this.teams[this.human];
+  /** Your team's id; −1 for a spectator, so it matches no team. */
+  get human(): number {
+    return this.state.human ?? -1;
+  }
+
+  /** Your team; `null` for a spectator. */
+  get team(): Team | null {
+    return this.teams[this.human] ?? null;
   }
 
   refresh() {
@@ -364,10 +379,10 @@ export class Session {
       id: this.slot,
       seed: this.seed,
       team: this.human,
-      teamName: this.team.name,
-      colors: this.team.colors,
+      teamName: this.team?.name ?? "Spectating",
+      colors: this.team?.colors ?? SPECTATOR_COLORS,
       label: this.state.stage === "Done" ? "Season over" : this.state.stage === "Draft" ? "Draft" : this.state.label,
-      record: this.team.record,
+      record: this.team?.record ?? null,
       updated: Date.now(),
       data: this.league.save(),
     };

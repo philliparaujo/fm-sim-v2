@@ -470,6 +470,7 @@ impl League {
                     "aggression": t.aggression,
                     "strength": league::team::strength(r.roster(t.id).into_iter()),
                     "ovr": league::team::ratings(r.roster(t.id).into_iter()),
+                    "gains": league::team::gains(r.roster(t.id).into_iter()),
                     "record": s.map(|s| [s.wins, s.losses, s.ties]),
                 })
             })

@@ -271,19 +271,67 @@ pub struct TeamRatings {
 }
 
 pub fn ratings<'a>(players: impl Iterator<Item = &'a Player>) -> TeamRatings {
-    use Position::*;
     let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
     for p in players {
         by[p.position as usize].push(p.ovr());
     }
     let round = |x: f32| x.round().clamp(0.0, 99.0) as u8;
+    let (overall, offense, defense, groups) = unrounded(&mut by);
     TeamRatings {
-        overall: round(weighted(&mut by, &Position::ALL)),
-        offense: round(weighted(&mut by, &[Qb, Rb, Wr, Te, Ol])),
-        defense: round(weighted(&mut by, &[Dl, Lb, Cb, S])),
-        groups: Position::ALL
+        overall: round(overall),
+        offense: round(offense),
+        defense: round(defense),
+        groups: groups.into_iter().map(|(p, x)| (p, round(x))).collect(),
+    }
+}
+
+/// Overall, offense, defense and each group, before rounding.
+#[allow(clippy::type_complexity)]
+fn unrounded(by: &mut [Vec<u8>]) -> (f32, f32, f32, Vec<(&'static str, f32)>) {
+    use Position::*;
+    (
+        weighted(by, &Position::ALL),
+        weighted(by, &[Qb, Rb, Wr, Te, Ol]),
+        weighted(by, &[Dl, Lb, Cb, S]),
+        Position::ALL
             .iter()
-            .map(|&p| (p.label(), round(weighted(&mut by, &[p]))))
+            .map(|&p| (p.label(), weighted(by, &[p])))
+            .collect(),
+    )
+}
+
+/// What the season's practice has done for a team: each of its OVRs now
+/// against the same players at their season-start ratings (at the
+/// positions they play now, so a move or a signing isn't counted as
+/// growth). Unrounded: a week of practice moves a team by tenths.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TeamGains {
+    pub overall: f32,
+    pub offense: f32,
+    pub defense: f32,
+    /// (position label, gain), in `Position::ALL` order.
+    pub groups: Vec<(&'static str, f32)>,
+}
+
+pub fn gains<'a>(players: impl Iterator<Item = &'a Player>) -> TeamGains {
+    let mut now: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+    let mut then: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+    for p in players {
+        let at = p.position as usize;
+        now[at].push(p.ovr());
+        then[at].push(p.start_ovr());
+    }
+    let (o1, f1, d1, g1) = unrounded(&mut now);
+    let (o0, f0, d0, g0) = unrounded(&mut then);
+    let tenth = |x: f32| (x * 10.0).round() / 10.0;
+    TeamGains {
+        overall: tenth(o1 - o0),
+        offense: tenth(f1 - f0),
+        defense: tenth(d1 - d0),
+        groups: g1
+            .into_iter()
+            .zip(g0)
+            .map(|((p, a), (_, b))| (p, tenth(a - b)))
             .collect(),
     }
 }

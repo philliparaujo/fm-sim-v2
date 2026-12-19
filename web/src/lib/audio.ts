@@ -23,11 +23,16 @@
 //   its breath (`LIVE_AIR` up to `LIVE_DEEP` yards downfield), a rusher
 //   closing on the passer (within `LIVE_RUSH` yards) gets the defense's fans
 //   going, and a takeaway return is all theirs. Good for the home team,
-//   a second, brighter layer of cheering rises (`LIVE_ROAR` × that); good
+//   a second layer of cheering rises (`LIVE_ROAR` × that); good
 //   for the visitors, the home crowd sinks (to `HUSH`) under a small
 //   visiting cheer (`AWAY_ROAR`). It rises with `LIVE_RISE` and settles with
 //   `LIVE_FALL` (time constants, s), so a long run swells all the way to
-//   the touchdown, and the event reactions land on top of it.
+//   the touchdown, and the event reactions land on top of it. That layer is
+//   voices, not hiss: `FORMANTS.length` groups, each noise through the two
+//   vowel formants of an open "ahh" (F2 at `F2_LEVEL`, `FORMANT_Q` wide)
+//   under a top cut at `LIVE_TOP` (plain noise in a wide band is static),
+//   each swelling and fading on its own slow random envelope (`BABBLE`
+//   deep, `BABBLE_HZ` fast), the way a crowd's voices come and go.
 //
 // Volume and mute persist in localStorage. The context starts on the first
 // user gesture (`unlock`), as browsers require.
@@ -48,7 +53,7 @@ const CROWD_MAX = 0.32;
 const HOME_ROAR = 0.4;
 const AWAY_ROAR = 0.08;
 const HUSH = 0.35;
-const LIVE_ROAR = 0.3;
+const LIVE_ROAR = 0.25;
 const LIVE_GAIN = 30;
 const LIVE_ROOM = 8;
 const LIVE_AIR = 0.45;
@@ -56,6 +61,18 @@ const LIVE_DEEP = 40;
 const LIVE_RUSH = 3.5;
 const LIVE_RISE = 0.35;
 const LIVE_FALL = 0.9;
+/** Each voice group's vowel formants (F1, F2), Hz: open vowels, a little apart so the groups don't fuse. */
+const FORMANTS: [number, number][] = [
+  [560, 1060],
+  [690, 1220],
+  [820, 1400],
+];
+const FORMANT_Q: [number, number] = [3, 4];
+const F2_LEVEL = 0.55;
+const LIVE_TOP = 1800;
+/** How deep and how fast (the highest wobble, Hz) each group's voices swell and fade. */
+const BABBLE = 0.45;
+const BABBLE_HZ = 5;
 
 type Settings = { volume: number; muted: boolean };
 export type UiSound = "click" | "confirm" | "tab" | "toggle" | "open" | "close";
@@ -74,7 +91,7 @@ class Sound {
   private duck: GainNode | null = null;
   /** The live layer's cheering (`follow`). */
   private liveGain: GainNode | null = null;
-  private liveSrc: AudioBufferSourceNode | null = null;
+  private liveSrcs: AudioBufferSourceNode[] = [];
   private liveTarget = [0, 1];
   private noise: AudioBuffer | null = null;
   private rest = CROWD_REST;
@@ -267,34 +284,82 @@ class Sound {
       this.crowdGain = g;
       this.duck = duck;
       (g as GainNode & { src?: AudioBufferSourceNode }).src = src;
-      // The live layer: brighter, the sound of people on their feet.
-      const live = ctx.createBufferSource();
-      live.buffer = this.noise;
-      live.loop = true;
-      live.playbackRate.value = 1.07;
-      const band = ctx.createBiquadFilter();
-      band.type = "bandpass";
-      band.frequency.value = 700;
-      band.Q.value = 0.7;
+      // The live layer: people on their feet (see the header).
       const lg = ctx.createGain();
       lg.gain.value = 0.0001;
-      live.connect(band).connect(lg).connect(this.master);
-      live.start(ctx.currentTime, 0.9);
+      const top = ctx.createBiquadFilter();
+      top.type = "lowpass";
+      top.frequency.value = LIVE_TOP;
+      top.Q.value = 0.5;
+      top.connect(lg).connect(this.master);
+      this.liveSrcs = FORMANTS.flatMap(([f1, f2], k) => {
+        const voices = ctx.createBufferSource();
+        voices.buffer = this.noise;
+        voices.loop = true;
+        voices.playbackRate.value = 0.94 + 0.06 * k;
+        const group = ctx.createGain();
+        group.gain.value = 1 / Math.sqrt(FORMANTS.length);
+        for (const [f, q, level] of [
+          [f1, FORMANT_Q[0], 1],
+          [f2, FORMANT_Q[1], F2_LEVEL],
+        ]) {
+          const band = ctx.createBiquadFilter();
+          band.type = "bandpass";
+          band.frequency.value = f;
+          band.Q.value = q;
+          const g = ctx.createGain();
+          // A narrow band passes little of the noise: lift it back by its width.
+          g.gain.value = level * Math.sqrt(q);
+          voices.connect(band).connect(g).connect(group);
+        }
+        // The swell: a slow random wobble added to the group's gain.
+        const babble = ctx.createBufferSource();
+        babble.buffer = this.wobble(ctx);
+        babble.loop = true;
+        const depth = ctx.createGain();
+        depth.gain.value = BABBLE / Math.sqrt(FORMANTS.length);
+        babble.connect(depth).connect(group.gain);
+        group.connect(top);
+        const start = ctx.currentTime;
+        voices.start(start, 0.37 * k);
+        babble.start(start);
+        return [voices, babble];
+      });
       this.liveGain = lg;
-      this.liveSrc = live;
       this.liveTarget = [0, 1];
     } else if (!on && this.crowdGain) {
       const g = this.crowdGain as GainNode & { src?: AudioBufferSourceNode };
       g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
       g.src?.stop(ctx.currentTime + 1.5);
       this.liveGain?.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
-      this.liveSrc?.stop(ctx.currentTime + 1.5);
+      for (const src of this.liveSrcs) src.stop(ctx.currentTime + 1.5);
       this.crowdGain = null;
       this.duck = null;
       this.liveGain = null;
-      this.liveSrc = null;
+      this.liveSrcs = [];
       this.rest = CROWD_REST;
     }
+  }
+
+  /** Four seconds of slow random wobble (−1 to 1) that loops cleanly: a
+   * few sines at whole cycles per buffer, up to `BABBLE_HZ`, random phases. */
+  private wobble(ctx: AudioContext): AudioBuffer {
+    const seconds = 4;
+    const b = ctx.createBuffer(1, ctx.sampleRate * seconds, ctx.sampleRate);
+    const d = b.getChannelData(0);
+    const parts = Array.from({ length: 5 }, () => ({
+      cycles: 2 + Math.floor(Math.random() * (BABBLE_HZ * seconds - 2)),
+      phase: Math.random() * 2 * Math.PI,
+      level: 0.5 + Math.random() * 0.5,
+    }));
+    let peak = 0;
+    for (let i = 0; i < d.length; i++) {
+      const t = (2 * Math.PI * i) / d.length;
+      d[i] = parts.reduce((sum, p) => sum + p.level * Math.sin(p.cycles * t + p.phase), 0);
+      peak = Math.max(peak, Math.abs(d[i]));
+    }
+    for (let i = 0; i < d.length; i++) d[i] /= peak || 1;
+    return b;
   }
 
   /** Sets the crowd's resting level for the next play (see the header). */

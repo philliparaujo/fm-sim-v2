@@ -106,7 +106,7 @@
 </div>
 
 {#if detail !== null}
-  <PlayerDetail league={session.league} id={detail} colors={session.team.colors} teamName={session.team.name} onclose={() => (detail = null)} onposition={() => void changed()} />
+  <PlayerDetail league={session.league} id={detail} colors={session.team?.colors} teamName={session.team?.name} onclose={() => (detail = null)} onposition={() => void changed()} />
 {/if}
 
 <style>

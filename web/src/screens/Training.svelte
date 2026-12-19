@@ -3,7 +3,9 @@
   // for a position group, from the ratings its OVR uses; repeats stack),
   // the intensity, and the game plan: a focus point traded for the install
   // that pays most against the next opponent (the scouting report prices
-  // each one). The plan stays until it's changed. Intensity only shows
+  // each one). The focus is the staff's by default ("Staff picks", which
+  // replans each week where it adds most to the starters); picking your
+  // own turns that off, and your plan then stays until it's changed. Intensity only shows
   // with injuries or fatigue on: it trades growth for those, so without
   // them the week is always Normal (`Run::start_week`). The board keeps
   // its words short; the longer explanations are on hover.
@@ -58,8 +60,9 @@
   }
 
   const addFocus = () =>
-    save({ ...plan, focus: [...plan.focus, { position: POSITION_KEYS[newPos], attr: newAttr }].slice(0, points) });
-  const removeFocus = (k: number) => save({ ...plan, focus: plan.focus.filter((_, i) => i !== k) });
+    save({ ...plan, auto: false, focus: [...plan.focus, { position: POSITION_KEYS[newPos], attr: newAttr }].slice(0, points) });
+  const removeFocus = (k: number) => save({ ...plan, auto: false, focus: plan.focus.filter((_, i) => i !== k) });
+  const setAuto = (auto: boolean) => save({ ...plan, auto });
   const setIntensity = (intensity: Intensity) => save({ ...plan, intensity });
   // A game plan takes a focus point: the last one goes.
   const setGamePlan = (game_plan: boolean) =>
@@ -125,6 +128,8 @@
     {#if error}<p class="error">{error}</p>{/if}
     {#if started}
       <p class="chalk note">{started.label}'s practice is done: changes apply from next week.</p>
+    {:else if plan.auto}
+      <p class="chalk note">The staff picks the focus each week: wherever it adds most to your starters.</p>
     {:else}
       <p class="chalk note">Runs every week until you change it.</p>
     {/if}
@@ -133,6 +138,13 @@
         <h2 class="chalk" title="Each point grows one rating for every player in a position group: the ratings that make up its OVR, most important first. Points stack, with diminishing returns.">
           Focus ({plan.focus.length}/{points})
         </h2>
+        <label
+          class="chalk staff"
+          title="The staff replans the focus every week: each point on the rating that adds most to your starters' OVR, weighted by how much each spot matters and how far the group trails the rest of the team. A rating drilled all season grows slower, so the plan moves around."
+        >
+          <input type="checkbox" checked={plan.auto ?? false} onchange={(e) => setAuto(e.currentTarget.checked)} />
+          Staff picks
+        </label>
         <ul>
           {#each plan.focus as f, k (k)}
             <li class="chalk">
@@ -344,6 +356,13 @@
   .add select:nth-child(2) {
     flex: 1;
     min-width: 10rem;
+  }
+  .staff {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.85rem;
+    margin-bottom: 0.3rem;
   }
   .note {
     font-size: 0.82rem;

@@ -223,6 +223,13 @@ impl Player {
         self.start.clone().try_into().ok()
     }
 
+    /// His OVR at the season's start, at his position now (his OVR now if
+    /// the save didn't keep his start).
+    pub fn start_ovr(&self) -> u8 {
+        self.start_ratings()
+            .map_or(self.ovr(), |start| ratings::ovr(&self.body(), &start))
+    }
+
     /// What the season has done for him. `None` if the save didn't keep
     /// his start.
     pub fn season_gains(&self) -> Option<SeasonGains> {

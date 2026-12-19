@@ -477,7 +477,7 @@ impl Run {
         if self.stage == Stage::Draft {
             self.stage = Stage::Regular;
             self.news.push("The draft is complete.".into());
-            // The human team starts with the CPU's focus for its roster, so
+            // The human team starts with the staff planning its focus, so
             // it practices from week 1 whether or not it visits the plan.
             if let Some(h) = self.human
                 && self.teams[h].training.focus.is_empty()
@@ -485,6 +485,7 @@ impl Run {
                 let plan =
                     training::cpu_plan(&self.roster(h), &sim::calling::Tendencies::default(), 0.0);
                 self.teams[h].training.focus = plan.focus;
+                self.teams[h].training.auto = true;
             }
         }
     }
@@ -559,11 +560,19 @@ impl Run {
         Ok(())
     }
 
-    pub fn set_training(&mut self, team: usize, plan: TrainingPlan) -> Result<(), String> {
+    /// A team's practice plan. On auto the staff's focus fills it now (and
+    /// again each week).
+    pub fn set_training(&mut self, team: usize, mut plan: TrainingPlan) -> Result<(), String> {
         if plan.focus.len() > plan.points() {
             return Err(format!("at most {} focus points", plan.points()));
         }
-        self.teams.get_mut(team).ok_or("no such team")?.training = plan;
+        if team >= self.teams.len() {
+            return Err("no such team".into());
+        }
+        if plan.auto {
+            plan.focus = training::staff_focus(&self.roster(team), plan.points());
+        }
+        self.teams[team].training = plan;
         Ok(())
     }
 
@@ -681,6 +690,11 @@ impl Run {
                 let plan =
                     training::cpu_plan(&self.roster(t), &self.teams[opponent].tendencies, progress);
                 self.teams[t].training = plan;
+            } else if self.teams[t].training.auto {
+                // The staff picks the focus; intensity and the game plan
+                // stay the team's.
+                let points = self.teams[t].training.points();
+                self.teams[t].training.focus = training::staff_focus(&self.roster(t), points);
             }
             let mut plan = self.teams[t].training.clone();
             // With injuries and fatigue off, intensity would only add
@@ -1556,6 +1570,28 @@ mod tests {
         let r = team::ratings(run.roster(5).into_iter());
         assert!(r.overall >= r.offense.min(r.defense) && r.overall <= r.offense.max(r.defense));
         assert_eq!(r.groups.len(), 11);
+    }
+
+    #[test]
+    fn a_spectator_watches_the_draft_and_a_season_to_a_champion() {
+        let config = LeagueConfig::custom(8, 4, Some(6), Some(2)).unwrap();
+        let mut run = Run::with_config(9, None, config);
+        run.fatigue = false;
+        // With nobody to wait for, "until the human's pick" is the whole draft.
+        let made = run.draft_until_human();
+        assert_eq!(run.stage, Stage::Regular);
+        assert_eq!(made.len(), run.draft.order.len());
+        assert!(run.human_game().is_none());
+        while run.stage != Stage::Done {
+            run.finish_week(None).unwrap();
+        }
+        assert!(run.champion.is_some());
+        // Every team practiced all season: its starters grew.
+        for t in 0..run.teams.len() {
+            let g = team::gains(run.roster(t).into_iter());
+            assert!(g.overall > 0.0, "team {t}: {g:?}");
+            assert!(g.groups.iter().all(|&(_, x)| x >= 0.0), "team {t}: {g:?}");
+        }
     }
 
     #[test]

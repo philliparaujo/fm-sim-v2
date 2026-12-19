@@ -1,8 +1,10 @@
 <script lang="ts">
   // A player's card. Up top his jersey (team colors, his number), name,
   // build (and, moved off it, the position he came in at) and OVR. Then what matters for the job: a radar of the ratings
-  // his position's OVR uses (each spoke his percentile among every player
-  // at the position), the same ratings as bars with their grades, and his
+  // his position's OVR uses (each spoke how far above or below the
+  // position's average he is, on a straight σ scale from his percentile
+  // among every player there: percentiles bunch everyone good at 90–99,
+  // which drew every star as the same full polygon), the same ratings as bars with their grades, and his
   // strengths and weaknesses (key ratings in the top or bottom quarter).
   // Then his season, what practice has added since it began (OVR then and
   // now, each rating's gain, also drawn on the bars and in the chips, and
@@ -88,9 +90,29 @@
       .map((_, k) => point(k, frac))
       .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
       .join(" ");
+  /** σ above the position's average, from a percentile (Acklam's inverse normal, to ~1e-9; clamped to ±2.5σ). */
+  function zOf(pctile: number): number {
+    const q = Math.min(0.994, Math.max(0.006, pctile / 100));
+    const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+    const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+    const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+    const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+    const tail = (t: number) =>
+      (((((c[0] * t + c[1]) * t + c[2]) * t + c[3]) * t + c[4]) * t + c[5]) / ((((d[0] * t + d[1]) * t + d[2]) * t + d[3]) * t + 1);
+    if (q < 0.02425) return tail(Math.sqrt(-2 * Math.log(q)));
+    if (q > 1 - 0.02425) return -tail(Math.sqrt(-2 * Math.log(1 - q)));
+    const u = q - 0.5;
+    const r = u * u;
+    return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * u) / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  }
+  /** Radius of a σ score: the average at half, each σ a fifth more or less. */
+  const SIGMA = 0.2;
+  const radius = (z: number) => Math.min(1, Math.max(0.04, 0.5 + SIGMA * z));
+  /** Rings at −1σ, the average, +1σ and +2σ. */
+  const RINGS = [-1, 0, 1, 2];
   const shape = $derived(
     spokes
-      .map((r, k) => point(k, Math.max(0.04, (pct.get(r.attr) ?? 50) / 100)))
+      .map((r, k) => point(k, radius(zOf(pct.get(r.attr) ?? 50))))
       .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
       .join(" "),
   );
@@ -206,8 +228,8 @@
       {#if actions}<div class="actions">{@render actions(p)}</div>{/if}
       <div class="top">
         {#if spokes.length >= 3}
-          <svg class="radar" viewBox="0 0 200 200" role="img" aria-label="Percentiles at his position">
-            {#each [0.25, 0.5, 0.75, 1] as f (f)}<polygon points={ring(f)} class="ring" class:mid={f === 0.5} />{/each}
+          <svg class="radar" viewBox="0 0 200 200" role="img" aria-label="Key ratings against his position's average (the middle ring)">
+            {#each RINGS as z (z)}<polygon points={ring(radius(z))} class="ring" class:mid={z === 0} />{/each}
             {#each spokes as _, k (k)}
               {@const [x, y] = point(k, 1)}
               <line x1={C} y1={C} x2={x} y2={y} class="spoke" />

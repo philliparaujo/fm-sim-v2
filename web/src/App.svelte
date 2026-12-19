@@ -1,13 +1,14 @@
 <script lang="ts">
   // The game: a run from the title screen through the draft, the weeks
   // and the playoffs to the champion and the hall of fame (plan §6, §9
-  // Phase 7). This shell owns the run (`Session`) and which screen is up;
+  // Phase 7), with a team of your own or as a spectator (no depth chart or
+  // training to run). This shell owns the run (`Session`) and which screen is up;
   // every change to the run goes through `changed`, which refreshes the
   // cached views and saves the run to its slot.
   import { onMount } from "svelte";
   import AudioControls from "./components/AudioControls.svelte";
   import { sound } from "./lib/audio";
-  import { record, type GameResult, type Session } from "./lib/league";
+  import { record, SPECTATOR_COLORS, type GameResult, type Session } from "./lib/league";
   import { loadSim } from "./lib/sim";
   import Depth from "./screens/Depth.svelte";
   import Draft from "./screens/Draft.svelte";
@@ -136,6 +137,8 @@
     ["draft", "Draft"],
     ["awards", "Awards"],
   ];
+  /** Tabs for running a team of your own, which a spectator doesn't have. */
+  const OWN_TEAM: Screen[] = ["depth", "training"];
   const DRAFT_TABS: [Screen, string][] = [
     ["draft", "Draft"],
     ["roster", "Roster"],
@@ -147,11 +150,17 @@
   {#if session && screen !== "title" && screen !== "watch" && screen !== "plays"}
     {#key rev}
       {@const team = session.team}
-      <nav style:--c1={team.colors[0]} style:--c2={team.colors[1]}>
+      {@const colors = team?.colors ?? SPECTATOR_COLORS}
+      {@const spectator = session.spectator}
+      <nav style:--c1={colors[0]} style:--c2={colors[1]}>
         <button class="brand bc" onclick={exit} title="Back to the title screen">FM SIM</button>
-        <span class="team bc"><i></i>{team.abbr} <span class="muted">{record(team.record)}</span></span>
+        {#if team}
+          <span class="team bc"><i></i>{team.abbr} <span class="muted">{record(team.record)}</span></span>
+        {:else}
+          <span class="team bc" title="Watching the season without a team"><i></i>Spectating</span>
+        {/if}
         <div class="tabs">
-          {#each session.state.stage === "Draft" ? DRAFT_TABS : TABS as [s, label] (s)}
+          {#each (session.state.stage === "Draft" ? DRAFT_TABS : TABS).filter(([s]) => !(spectator && OWN_TEAM.includes(s))) as [s, label] (s)}
             <button class:active={screen === s} onclick={() => go(s)}>{label}</button>
           {/each}
         </div>

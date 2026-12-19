@@ -4,7 +4,11 @@
   // P3's coach mode), and around it your team's leaders, the schedule
   // ahead, last week's players and plays of the week, and the division. At
   // the end of the run: the champion, the awards, and your entry in the
-  // hall of fame (P5).
+  // hall of fame (P5). A spectator has no team: the week is its game of the
+  // week (`featured`: the best records, then the best teams) to watch or
+  // sim, the rest of the league's games beside it, the league's leaders and
+  // the whole standings; the end is the champion, the awards and the
+  // standings, and a spectated season doesn't enter the hall.
   import GameLine from "../components/GameLine.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayItem from "../components/PlayItem.svelte";
@@ -63,7 +67,8 @@
   const pending = $derived(after(rev, () => parse<PendingWeek>(session.league.pendingWeek())));
   const matchup = $derived(after(rev, () => opponentOf(session, session.human, pending)));
   const standings = $derived(after(rev, () => parse<Standing[]>(session.league.standings())));
-  const division = $derived(standings.filter((s) => s.division === me.division));
+  /** Your division; the whole league for a spectator. */
+  const division = $derived(me ? standings.filter((s) => s.division === me.division) : standings);
   const awards = $derived(after(rev, () => st.stage === "Done" ? parse<Awards | null>(session.league.awards()) : null));
   const seasonLines = $derived(
     after(rev, () => (st.stage === "Done" ? new Map(parse<PlayerLine[]>(session.league.seasonLines(false)).map((l) => [l.id, l])) : new Map<number, PlayerLine>())),
@@ -72,7 +77,8 @@
   $effect(() => saveWatchPrefs(prefs));
 
   // ---- Practice ----
-  const trainingView = $derived(after(rev, () => parse<TrainingView>(session.league.training(session.human))));
+  // (Read only with a game of your own, so never for a spectator.)
+  const trainingView = $derived(after(rev, () => parse<TrainingView>(session.league.training(Math.max(0, session.human)))));
   const plan = $derived(trainingView.plan);
   const gamePlan = $derived.by(() => {
     const sc = trainingView.scouting;
@@ -106,7 +112,10 @@
   }
 
   // ---- Around the week ----
-  const lines = $derived(after(rev, () => parse<PlayerLine[]>(session.league.teamSeason(session.human))));
+  /** Your team's season lines; a spectator's leaders are the league's. */
+  const lines = $derived(
+    after(rev, () => parse<PlayerLine[]>(session.spectator ? session.league.seasonLines(false) : session.league.teamSeason(session.human))),
+  );
   const LEADERS: [string, (l: PlayerLine) => number][] = [
     ["Passing", (l) => l.pass_yards ?? 0],
     ["Rushing", (l) => l.rush_yards ?? 0],
@@ -152,7 +161,7 @@
   let stopping = false;
   async function simMany(toEnd: boolean) {
     const what = toEnd ? "the rest of the season" : "to the end of the regular season";
-    if (!confirm(`Sim ${what}? Your games are played for you.`)) return;
+    if (!confirm(`Sim ${what}?${session.spectator ? "" : " Your games are played for you."}`)) return;
     busy = true;
     error = "";
     stopping = false;
@@ -200,7 +209,21 @@
 
   /** The week's games (the started week's, else the next), each with its index. */
   const weekGames = $derived(after(rev, () => (pending?.games ?? upcoming(session)).map((g, k) => [g, k] as const)));
-  const otherGames = $derived(weekGames.filter(([g]) => !g.includes(session.human)));
+  /** A spectator's game of the week: the best combined record, then the
+   * best combined team OVR (all there is to go on in week 1). */
+  const featured = $derived.by(() => {
+    if (!session.spectator) return null;
+    const pct = (t: number) => {
+      const s = standings.find((x) => x.team === t);
+      const n = s ? s.wins + s.losses + s.ties : 0;
+      return s && n ? (s.wins + s.ties / 2) / n : 0.5;
+    };
+    const score = ([h, a]: readonly [number, number]) => 100 * (pct(h) + pct(a)) + session.teams[h].ovr.overall + session.teams[a].ovr.overall;
+    let best: (typeof weekGames)[number] | null = null;
+    for (const g of weekGames) if (!best || score(g[0]) > score(best[0])) best = g;
+    return best;
+  });
+  const otherGames = $derived(weekGames.filter(([g, k]) => !g.includes(session.human) && k !== featured?.[1]));
   /** Another game, as a spectator. With a game of your own, after practice
    * (watching starts the week). */
   function watchOther(k: number, mode: WatchSpec["mode"]) {
@@ -235,7 +258,7 @@
   // The run enters the hall when it ends (once: `addHall` checks).
   let entered = false;
   $effect(() => {
-    if (st.stage === "Done" && awards && !entered) {
+    if (st.stage === "Done" && awards && me && !entered) {
       entered = true;
       void addHall({
         slot: session.slot,
@@ -294,6 +317,7 @@
             🏆 {champ.name} — champions
           </div>
         {/if}
+        {#if me}
         <div class="summary">
           <div><span class="muted">Your {me.name}</span><b class="bc big">{record(me.record)}</b><span>{finish()}</span></div>
           <div><span class="muted">League rank</span><b class="bc big">{place}</b><span class="muted">of {standings.length}{st.seeds.includes(session.human) ? ` · seed ${st.seeds.indexOf(session.human) + 1}` : ""}</span></div>
@@ -302,6 +326,7 @@
           {/if}
           <div><span class="muted">Team OVR</span><Ovr ovr={me.ovr.overall} size="1.6rem" /><span class="muted">OFF {me.ovr.offense} · DEF {me.ovr.defense}</span></div>
         </div>
+        {/if}
         {#if awards}
           <h2 class="bc">Awards</h2>
           <div class="award-grid">
@@ -324,14 +349,16 @@
               </button>
             {/each}
           </div>
-          {@const honored = honors(awards)}
-          <h2 class="bc">Your honors</h2>
-          {#if honored.length}
-            <ul class="honors">{#each honored as h (h)}<li>{h}</li>{/each}</ul>
-          {:else}
-            <p class="muted">None of your players made an award list this year.</p>
+          {#if me}
+            {@const honored = honors(awards)}
+            <h2 class="bc">Your honors</h2>
+            {#if honored.length}
+              <ul class="honors">{#each honored as h (h)}<li>{h}</li>{/each}</ul>
+            {:else}
+              <p class="muted">None of your players made an award list this year.</p>
+            {/if}
+            <p class="muted">Your run is in the hall of fame on the title screen.</p>
           {/if}
-          <p class="muted">Your run is in the hall of fame on the title screen.</p>
         {/if}
         <div class="row">
           <button class="primary" onclick={onexit}>Back to the title screen</button>
@@ -362,25 +389,10 @@
   {:else}
     <div class="cols">
       <section class="felt-panel match">
-        {#if matchup}
+        {#if matchup && me}
           {@const opp = session.teams[matchup.opponent]}
-          {@const sides = matchup.home ? [opp, me] : [me, opp]}
           <h1 class="bc">{pending?.label ?? st.label}{#if session.divisional(session.human, opp.id)}<span class="div-tag" title="A division game: it counts toward the division title">DIVISION</span>{/if}</h1>
-          <div class="versus">
-            {#each sides as t, k (t.id)}
-              <div class="pennant" style:background={t.colors[0]} style:color={ink(t.colors[0])} style:border-color={t.colors[1]}>
-                <b class="bc">{t.abbr}</b>
-                <span>{t.name}</span>
-                <small>{record(t.record)}{k === 1 ? " · home" : " · away"}</small>
-                <span class="team-ovr">
-                  <span>OVR <Ovr ovr={t.ovr.overall} size="0.9rem" /></span>
-                  <span>OFF <Ovr ovr={t.ovr.offense} size="0.9rem" /></span>
-                  <span>DEF <Ovr ovr={t.ovr.defense} size="0.9rem" /></span>
-                </span>
-              </div>
-              {#if k === 0}<span class="at bc">at</span>{/if}
-            {/each}
-          </div>
+          {@render versus(matchup.home ? [opp.id, me.id] : [me.id, opp.id])}
 
           <h2 class="bc"><span class="step">1</span> Practice</h2>
           {#if !practiced}
@@ -456,6 +468,25 @@
             </div>
           </details>
           {@render around(!practiced)}
+        {:else if featured}
+          {@const [[home, away], k] = featured}
+          <h1 class="bc">{pending?.label ?? st.label}<span class="div-tag" title="The week's best matchup: the best records, then the best teams">GAME OF THE WEEK</span></h1>
+          {@render versus([away, home])}
+          <div class="modes">
+            <button class="mode" disabled={busy} onclick={() => watchOther(k, "full")} title="Every snap, live"><b class="bc">Watch the game</b></button>
+            <button class="mode" disabled={busy} onclick={() => watchOther(k, "key")} title="The plays that matter (the rules below)"><b class="bc">Key moments</b></button>
+            <button class="mode" disabled={busy} onclick={() => watchOther(k, "highlights")} title="The result, then the highlight reel"><b class="bc">Sim + highlights</b></button>
+            <button class="mode" disabled={busy} onclick={simWeek} title="Every game of the week, straight to the scores"><b class="bc">Sim the week</b></button>
+          </div>
+          <details class="options">
+            <summary>Key moment rules</summary>
+            <div class="row checks">
+              {#each RULES as [k, label] (k)}
+                <label><input type="checkbox" bind:checked={prefs.rules[k]} /> {label}</label>
+              {/each}
+            </div>
+          </details>
+          {@render around(false)}
         {:else}
           <h1 class="bc">{pending?.label ?? st.label}</h1>
           <p>{st.stage === "Playoffs" ? "Your season is over: the playoffs go on without you." : "No game for you this week."}</p>
@@ -465,7 +496,7 @@
         <div class="row end-row">
           {#if st.stage === "Regular"}<button disabled={busy} onclick={() => simMany(false)}>Sim to the playoffs</button>{/if}
           <button disabled={busy} onclick={() => simMany(true)}>Sim to the end of the season</button>
-          <button onclick={onroster}>Roster</button>
+          <button onclick={onroster}>{session.spectator ? "Rosters" : "Roster"}</button>
         </div>
       </section>
 
@@ -530,7 +561,7 @@
         {/if}
 
         <section class="felt-panel">
-          <h2 class="bc">Division</h2>
+          <h2 class="bc">{me ? "Division" : "Standings"}</h2>
           <table class="stats">
             <thead><tr><th>Team</th><th>W-L</th><th>OVR</th><th>PF</th><th>PA</th><th>Diff</th><th>Strk</th></tr></thead>
             <tbody>
@@ -554,9 +585,27 @@
   {/if}
 </div>
 
+{#snippet versus(ids: number[])}
+  <div class="versus">
+    {#each ids.map((id) => session.teams[id]) as t, k (t.id)}
+      <div class="pennant" style:background={t.colors[0]} style:color={ink(t.colors[0])} style:border-color={t.colors[1]}>
+        <b class="bc">{t.abbr}</b>
+        <span>{t.name}</span>
+        <small>{record(t.record)}{k === 1 ? " · home" : " · away"}</small>
+        <span class="team-ovr">
+          <span>OVR <Ovr ovr={t.ovr.overall} size="0.9rem" /></span>
+          <span>OFF <Ovr ovr={t.ovr.offense} size="0.9rem" /></span>
+          <span>DEF <Ovr ovr={t.ovr.defense} size="0.9rem" /></span>
+        </span>
+      </div>
+      {#if k === 0}<span class="at bc">at</span>{/if}
+    {/each}
+  </div>
+{/snippet}
+
 {#snippet yourLeaders()}
   <section class="felt-panel">
-    <h2 class="bc">Your leaders</h2>
+    <h2 class="bc">{me ? "Your leaders" : "League leaders"}</h2>
     <table class="stats leaders">
       <tbody>
         {#each leaders as [label, l] (label)}
@@ -566,7 +615,7 @@
               {@const o = session.ovr(l.id)}
               <td>
                 <button class="link" onclick={() => (detail = l.id)}>{session.name(l.id)}</button>
-                <span class="muted">{session.names[String(l.id)]?.[2] ?? ""}</span>
+                <span class="muted">{session.names[String(l.id)]?.[2] ?? ""}{#if !me}, {session.teams[session.names[String(l.id)]?.[3] ?? 0]?.abbr ?? ""}{/if}</span>
                 {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}
                 <div class="muted line">{statLine(l)}</div>
               </td>
@@ -581,8 +630,8 @@
 {/snippet}
 
 {#if detail !== null}
-  {@const team = session.teams[session.names[String(detail)]?.[3] ?? session.human]}
-  <PlayerDetail league={session.league} id={detail} colors={team.colors} teamName={team.name} onclose={() => (detail = null)} />
+  {@const team = session.teams[session.names[String(detail)]?.[3] ?? session.human] ?? null}
+  <PlayerDetail league={session.league} id={detail} colors={team?.colors} teamName={team?.name} onclose={() => (detail = null)} />
 {/if}
 
 {#snippet around(locked: boolean)}

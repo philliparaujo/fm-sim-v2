@@ -13,7 +13,10 @@
 //!   `DRIFT_BLOCKED` of the weight and one beating his block at
 //!   `DRIFT_WINNING`, by up to `DRIFT_STEP` a decision. Range and step
 //!   scale with his feel, so a passer with presence moves earlier and
-//!   farther, and the pocket moves as it collapses.
+//!   farther, and the pocket moves as it collapses. He gives ground
+//!   sideways, not back: a push straight back moves him `DRIFT_BACK` as
+//!   far, spots past `SET_DEEP` cost `DEEP_COST` a yard, and he never goes
+//!   past `DEEPEST`.
 //! - Spots cost `MOVE_COST` a yard: he doesn't wander for pressure that
 //!   isn't real.
 //! - Leaving the pocket: he prefers the tackle box (`OUTSIDE_BOX` per yard
@@ -98,20 +101,20 @@ const MOVES: [(f32, f32); 20] = [
     (1.0, -1.5),
     (0.0, 2.0),
     (0.0, -2.0),
-    (-1.2, 0.0),
-    (-1.0, 1.8),
-    (-1.0, -1.8),
+    (-0.8, 0.0),
+    (-0.6, 1.8),
+    (-0.6, -1.8),
     (0.0, 4.0),
     (0.0, -4.0),
-    (-0.5, 5.5),
-    (-0.5, -5.5),
+    (0.0, 5.5),
+    (0.0, -5.5),
     (1.0, 3.5),
     (1.0, -3.5),
     // Escaping wide.
     (0.0, 7.0),
     (0.0, -7.0),
-    (-1.0, 8.5),
-    (-1.0, -8.5),
+    (0.5, 8.5),
+    (0.5, -8.5),
     (1.0, 6.0),
     (1.0, -6.0),
 ];
@@ -134,7 +137,7 @@ const DRIFT_STEP: f32 = 0.35;
 /// The average player's; each has his own (`Skills::extend`).
 pub(crate) const EXTEND: f32 = 2.5;
 /// Extending, he rolls on this far a decision toward the sideline, and
-/// stops this far from it.
+/// stops this far from it (and climbs, `ROLL_DEPTH`).
 const ROLL_STEP: f32 = 0.3;
 const ROLL_SIDELINE: f32 = 7.0;
 /// Scramble drill: a receiver who has settled within `DRILL_SETTLED` of
@@ -150,10 +153,21 @@ const DRILL_DEEP: f32 = 16.0;
 const MOVE_COST: f32 = 0.08;
 const ESCAPE_COST: f32 = 0.03;
 const MOVE_GAIN: f32 = 0.05;
-/// Tackle box half-width, and the depth band he stays in (yards behind the line).
+/// Tackle box half-width, and the depth band he stays in (yards behind the
+/// line): past `SET_DEEP` each yard costs `DEEP_COST`, and he never goes
+/// past `DEEPEST`. He escapes sideways, not back.
 const BOX: f32 = 4.5;
 const SHALLOWEST: f32 = 3.5;
-const DEEPEST: f32 = 11.0;
+const SET_DEEP: f32 = 8.0;
+const DEEP_COST: f32 = 0.3;
+const DEEPEST: f32 = 9.5;
+/// He slides away from rushers mostly sideways: a push straight back moves
+/// him `DRIFT_BACK` as far.
+const DRIFT_BACK: f32 = 0.3;
+/// Extending, he works back up toward `ROLL_DEPTH` behind the line,
+/// `ROLL_CLIMB` a decision.
+const ROLL_DEPTH: f32 = 6.0;
+const ROLL_CLIMB: f32 = 0.1;
 /// Blocked and stumbling defenders count this much slower to get to him;
 /// a blocked one beating his block (contest edge 0–1) up to `WIN_READ` of
 /// the delay less.
@@ -507,13 +521,14 @@ fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
     let penalty = |c: Vec2| {
         ((c.y - ball_y).abs() - BOX).max(0.0) * wide
             + (c.x - (los - SHALLOWEST)).max(0.0) * 0.6
-            + ((los - DEEPEST) - c.x).max(0.0) * 0.3
+            + ((los - SET_DEEP) - c.x).max(0.0) * DEEP_COST
     };
     let best = MOVES
         .iter()
         .map(|&(dx, dy)| {
             let mut c = me + Vec2::new(dx, dy);
             c.y = c.y.clamp(2.0, FIELD_WIDTH - 2.0);
+            c.x = c.x.max(los - DEEPEST);
             // The rush on the way there counts too.
             let there = time_to_hit(p, c).min(time_to_hit(p, me.lerp(c, 0.5)) + 0.1);
             (there - cost * me.distance(c) - penalty(c), c)
@@ -550,7 +565,11 @@ fn drift(p: &mut Play, me: Vec2) {
         return;
     }
     let (los, ball_y) = (p.los_x(), p.ball_y());
-    let mut spot = p.pocket + push.clamp_length(1.0) * (DRIFT_STEP * scale);
+    let mut push = push.clamp_length(1.0);
+    if push.x < 0.0 {
+        push.x *= DRIFT_BACK;
+    }
+    let mut spot = p.pocket + push * (DRIFT_STEP * scale);
     spot.x = spot.x.clamp(los - DEEPEST, los - SHALLOWEST);
     let half = if p.extending {
         FIELD_WIDTH
@@ -576,6 +595,10 @@ fn roll(p: &mut Play, me: Vec2) {
     let y = p.pocket.y + side * ROLL_STEP;
     if (stop - y) * side > 0.0 {
         p.pocket.y = y;
+    }
+    let up = p.los_x() - ROLL_DEPTH;
+    if p.pocket.x < up {
+        p.pocket.x = (p.pocket.x + ROLL_CLIMB).min(up);
     }
 }
 

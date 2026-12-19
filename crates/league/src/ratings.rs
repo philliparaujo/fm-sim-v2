@@ -28,7 +28,12 @@
 //! it). Every "around" attribute averages 0.5 at every position. A player's
 //! quality `q` (0 is an average starter, 1 per σ) moves the attributes his
 //! position's OVR uses (`ρ` = `QUALITY_CORR`, scaled by `QUALITY_SPREAD`);
-//! the others vary on their own.
+//! the others vary on their own. On top of that each player has a shape:
+//! his own noise over those key attributes, less its OVR-weighted mean,
+//! times `SPECIALIZE`, so where he is good and where he is only fine
+//! varies from player to player at the same quality without moving his
+//! OVR much. A star is a burner with ordinary hands or a technician who
+//! isn't fast, not 90 at everything.
 //!
 //! OVR ([`ovr`]): a weighted average of a set per position (`weights`; the
 //! lines have one per build, so a tackle is judged on pass blocking and
@@ -361,6 +366,10 @@ const FIRST_AROUND: Attr = Attr::Qkr;
 /// How strongly quality moves the attributes his OVR uses, and how far.
 const QUALITY_CORR: f32 = 0.75;
 const QUALITY_SPREAD: f32 = 1.3;
+/// How much a player's key attributes spread around his quality (σ of
+/// generation noise, on top of the `1 − ρ²` share every attribute has).
+/// 0 gives the old even stars; more makes them specialists.
+const SPECIALIZE: f32 = 0.4;
 const OVR_PER_SIGMA: f32 = 10.0;
 /// The median rostered player's OVR.
 pub const OVR_CENTER: f32 = 60.0;
@@ -968,10 +977,16 @@ pub fn from_quality(position: Position, style: Option<Style>, q: f32, noise: &Ra
     let m = mean(position, style);
     let used = weights(position, style);
     let own = (1.0 - QUALITY_CORR * QUALITY_CORR).sqrt();
+    let total: f32 = used.iter().map(|(_, w)| w).sum();
+    let level = used
+        .iter()
+        .map(|&(a, w)| w * noise[a as usize])
+        .sum::<f32>()
+        / total.max(1e-6);
     core::array::from_fn(|i| {
         let a = Attr::ALL[i];
         let z = if used.iter().any(|(u, _)| *u == a) {
-            QUALITY_SPREAD * QUALITY_CORR * q + own * noise[i]
+            QUALITY_SPREAD * QUALITY_CORR * q + own * noise[i] + SPECIALIZE * (noise[i] - level)
         } else {
             noise[i]
         };
@@ -1065,7 +1080,7 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
     let has = |m: Move| moves.contains(&m);
     let skills = Skills {
         arm: lerp(18.0, 32.0, at(Thp)),
-        accuracy: lerp(0.069, 0.0185, at(Tha)),
+        accuracy: lerp(0.0746, 0.02, at(Tha)),
         hands: (1.0 - (1.0 - hands) * (DROPS.0 - DROPS.1 * at(Cth))).clamp(0.1, 0.995),
         reach: reach + taller * 0.012,
         height: hand_height + taller * 0.033,
@@ -1191,6 +1206,34 @@ pub mod as_list {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stars_are_specialists() {
+        // A star's key ratings, in σ above his position's mean: they
+        // should spread well apart, not sit level at his quality.
+        let mut rng = Pcg32::new(7, 1);
+        for position in [Position::Wr, Position::Dl, Position::Cb, Position::Qb] {
+            let style = crate::team::style(position, 0);
+            let m = mean(position, style);
+            let used = weights(position, style);
+            let n = 400;
+            let mut sd = 0.0;
+            for _ in 0..n {
+                let r = generate(position, style, 2.0, &mut rng);
+                let z: Vec<f32> = used
+                    .iter()
+                    .map(|&(a, _)| (r[a as usize] - m[a as usize]) / a.spread())
+                    .collect();
+                let mu = z.iter().sum::<f32>() / z.len() as f32;
+                sd += (z.iter().map(|x| (x - mu).powi(2)).sum::<f32>() / z.len() as f32).sqrt();
+            }
+            let sd = sd / n as f32;
+            assert!(
+                sd > 0.75,
+                "{position:?}: a star's key ratings spread {sd:.2} σ"
+            );
+        }
+    }
 
     fn average(position: Position, style: Option<Style>) -> Profile {
         let (height, weight) = body_mean(position, style);

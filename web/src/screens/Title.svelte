@@ -1,7 +1,7 @@
 <script lang="ts">
   // Title: continue a saved run, start a new one (seed, team, and the
   // league's settings: its size, the season's length, the playoff bracket,
-  // the draft's length, injuries, fatigue),
+  // the draft's length, injuries, fatigue) or watch one without a team,
   // and the hall of fame (P5).
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
@@ -52,12 +52,13 @@
     pick = null;
   }
 
-  async function begin() {
-    if (pick === null) return;
+  /** A new run: with the picked team, or (`spectate`) none, every team the CPU's. */
+  async function begin(spectate = false) {
+    if (pick === null && !spectate) return;
     busy = true;
     try {
       const s = Math.max(0, Math.floor(seed));
-      const league = League.create(BigInt(s), pick, size, rounds, games, playoffs);
+      const league = League.create(BigInt(s), spectate ? -1 : (pick ?? -1), size, rounds, games, playoffs);
       league.setInjuries(injuries);
       league.setFatigue(fatigue);
       const session = new Session(league, await newSlot(), s);
@@ -170,7 +171,7 @@
           ><input type="checkbox" bind:checked={fatigue} /> Fatigue and rotation</label
         >
       </div>
-      <p class="muted small">Pick your team. Rosters are filled by the draft that follows.</p>
+      <p class="muted small">Pick your team, or just watch. Rosters are filled by the draft that follows.</p>
       <div class="teams">
         {#each teams as t (t.id)}
           <button
@@ -187,9 +188,14 @@
           </button>
         {/each}
       </div>
-      <button class="primary go" disabled={pick === null || busy} onclick={begin}>
-        {pick === null ? "Pick a team" : `Start with the ${teams[pick]?.name}`}
-      </button>
+      <div class="row starts">
+        <button class="primary go" disabled={pick === null || busy} onclick={() => begin()}>
+          {pick === null ? "Pick a team" : `Start with the ${teams[pick]?.name}`}
+        </button>
+        <button class="go watch" disabled={busy} onclick={() => begin(true)} title="Every team is the CPU's: watch the draft and the season, any game you like">
+          Watch a season without a team
+        </button>
+      </div>
     </section>
 
     <div class="side">
@@ -335,11 +341,18 @@
     outline-offset: 2px;
     transform: translateY(-2px);
   }
-  .go {
+  .starts {
     margin-top: 0.9rem;
-    width: 100%;
+    gap: 0.5rem;
+  }
+  .go {
+    flex: 2 1 14rem;
     padding: 0.6rem;
     font-size: 1rem;
+  }
+  .go.watch {
+    flex: 1 1 10rem;
+    font-size: 0.9rem;
   }
   .run,
   .hall {

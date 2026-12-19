@@ -3,9 +3,13 @@
 //!
 //! - **Focus:** `FOCUS_POINTS` points a week, each on a (position group,
 //!   attribute). Every player in the group gains `GAIN` × the intensity's
-//!   growth × his headroom (1.2 − rating, so stars grow slower). Points
-//!   stacked on one item shrink (`DIMINISH` per extra point), and no
-//!   attribute gains more than `WEEK_CAP` a week.
+//!   growth × his headroom (1.2 − rating, so stars grow slower) × the
+//!   season's wear on it: what practice has already added to that rating
+//!   this season divides the gain by 1 + added / `SEASON_SOFT`, so drilling
+//!   the same rating all season gives under half what it used to, and
+//!   spreading the work pays. Points stacked on one item shrink
+//!   (`DIMINISH` per extra point), and no attribute gains more than
+//!   `WEEK_CAP` a week.
 //! - **Intensity:** growth against fatigue and injury
 //!   ([`Intensity::growth`], [`Intensity::fresh`] — the energy the team
 //!   starts its game with — and [`Intensity::injury`], a player's chance of
@@ -24,12 +28,19 @@
 //!   Sunday, which tilts toward the game plan as the season runs out.
 //! - **Move unlocks:** a player whose ratings cross a move's threshold
 //!   (`ratings::Move`) learns it.
-//! - CPU teams plan their own week ([`cpu_plan`]): points on their weakest
-//!   starting groups' key attributes and normal intensity; a game plan
+//! - The staff's plan ([`cpu_plan`]), every CPU team's each week and the
+//!   human team's when it's on auto (`TrainingPlan::auto`, the default):
+//!   each point goes where it adds the most OVR to the starters, this
+//!   week, at normal intensity. A (group, rating) is worth, summed over the
+//!   group's starters, his slot's weight in team strength
+//!   (`team::starters`: the QB's most) × the rating's share of his OVR (his
+//!   own build's weights) × the gain it would give him (headroom and the
+//!   season's wear, as above), × how far the group trails the team's other
+//!   starters (`NEED` per OVR point, within `NEED_RANGE`). Points go one at a time to the best, a repeat counting
+//!   `DIMINISH` less, so the plan moves around as ratings grow. A game plan
 //!   once the regular season is past `CPU_GAME_PLAN` of the way, or when
-//!   the best install's factor reaches `CPU_GAME_PLAN_FACTOR`. A plan stays until it's changed, so
-//!   the human team practices every week whether or not it visits the
-//!   plan.
+//!   the best install's factor reaches `CPU_GAME_PLAN_FACTOR`. A human plan
+//!   off auto stays until it's changed.
 //! - The human team's week is written up ([`PracticeReport`]): who grew
 //!   and by how much, moves learned, practice injuries.
 //! - Focus choices ([`focus_options`]): a position's OVR attributes, most
@@ -48,6 +59,10 @@ pub const FOCUS_POINTS: usize = 3;
 const GAIN: f32 = 0.012;
 const DIMINISH: f32 = 0.6;
 const WEEK_CAP: f32 = 0.025;
+const SEASON_SOFT: f32 = 0.025;
+/// The staff's plan (see the module header).
+const NEED: f32 = 0.06;
+const NEED_RANGE: (f32, f32) = (0.5, 2.0);
 const INSTALL: f32 = 0.04;
 const INSTALL_RANGE: (f32, f32) = (0.5, 1.5);
 /// The CPU game-plans from this far through the regular season (and in
@@ -150,6 +165,20 @@ pub struct TrainingPlan {
     /// week's opponent.
     #[serde(default)]
     pub game_plan: bool,
+    /// The staff picks the focus each week ([`cpu_plan`]); intensity and
+    /// the game plan stay the team's.
+    #[serde(default)]
+    pub auto: bool,
+}
+
+/// One point's gain to `attr` for `p` (before stacking, intensity and the
+/// weekly cap): his headroom and the season's wear on it.
+fn gain(p: &Player, attr: Attr) -> f32 {
+    let r = p.ratings[attr as usize];
+    let added = p
+        .start_ratings()
+        .map_or(0.0, |s| (r - s[attr as usize]).max(0.0));
+    GAIN * (1.2 - r).max(0.0) / (1.0 + added / SEASON_SOFT)
 }
 
 impl TrainingPlan {
@@ -255,9 +284,7 @@ pub fn train(players: &mut [&mut Player], plan: &TrainingPlan) -> Vec<(u32, Move
                 continue;
             }
             let stacked: f32 = (0..n).map(|k| DIMINISH.powi(k as i32)).sum();
-            let r = p.ratings[f.attr as usize];
-            let g = GAIN * plan.intensity.growth() * stacked * (1.2 - r).max(0.0);
-            gained[f.attr as usize] += g;
+            gained[f.attr as usize] += gain(p, f.attr) * plan.intensity.growth() * stacked;
         }
         for (i, g) in gained.iter().enumerate() {
             if *g > 0.0 {
@@ -350,55 +377,81 @@ pub fn practice_injuries(players: &[&Player], intensity: Intensity, rng: &mut Pc
         .collect()
 }
 
-/// The CPU's plan: focus its weakest starting groups' key attributes, and
-/// a game plan late in the season (`progress`: the share of the regular
-/// season played, 1 in the playoffs) or against an opponent it pays well
-/// against.
+/// The staff's plan: each focus point where it adds the most to the
+/// starters' OVR (see the module header), and a game plan late in the
+/// season (`progress`: the share of the regular season played, 1 in the
+/// playoffs) or against an opponent it pays well against.
 pub fn cpu_plan(roster: &[&Player], opponent: &Tendencies, progress: f32) -> TrainingPlan {
-    let mut groups: Vec<(f32, Position)> = Position::ALL
-        .iter()
-        .filter(|&&p| !matches!(p, Position::K | Position::P))
-        .map(|&position| {
-            let mut ovrs: Vec<u8> = roster
-                .iter()
-                .filter(|p| p.position == position)
-                .map(|p| p.ovr())
-                .collect();
-            ovrs.sort_unstable_by(|a, b| b.cmp(a));
-            let n = crate::depth::starting(position).min(ovrs.len()).max(1);
-            let avg = ovrs.iter().take(n).map(|&o| f32::from(o)).sum::<f32>() / n as f32;
-            (avg, position)
-        })
-        .collect();
-    groups.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let key = |p: Position, k: usize| {
-        let mut w = focus_weights(p);
-        w.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        w[k.min(w.len() - 1)].0
-    };
-    let mut focus = vec![
-        Focus {
-            position: groups[0].1,
-            attr: key(groups[0].1, 0),
-        },
-        Focus {
-            position: groups[0].1,
-            attr: key(groups[0].1, 1),
-        },
-        Focus {
-            position: groups[1].1,
-            attr: key(groups[1].1, 0),
-        },
-    ];
     let game_plan = progress >= CPU_GAME_PLAN
         || install_factor(best_install(opponent), opponent) >= CPU_GAME_PLAN_FACTOR;
     let plan = TrainingPlan {
         focus: Vec::new(),
         intensity: Intensity::Normal,
         game_plan,
+        auto: true,
     };
-    focus.truncate(plan.points());
-    TrainingPlan { focus, ..plan }
+    TrainingPlan {
+        focus: staff_focus(roster, plan.points()),
+        ..plan
+    }
+}
+
+/// The staff's `points` focus points for this roster (see the module
+/// header).
+pub fn staff_focus(roster: &[&Player], points: usize) -> Vec<Focus> {
+    let starters = |position: Position| {
+        let mut group: Vec<&Player> = roster
+            .iter()
+            .copied()
+            .filter(|p| p.position == position && p.out == 0)
+            .collect();
+        group.sort_by_key(|p| (std::cmp::Reverse(p.ovr()), p.id));
+        group.truncate(crate::depth::starting(position).max(1));
+        group
+    };
+    let groups: Vec<(Position, Vec<&Player>)> = Position::ALL
+        .iter()
+        .filter(|&&p| !matches!(p, Position::K | Position::P))
+        .map(|&p| (p, starters(p)))
+        .filter(|(_, g)| !g.is_empty())
+        .collect();
+    let mean = |g: &[&Player]| g.iter().map(|p| f32::from(p.ovr())).sum::<f32>() / g.len() as f32;
+    let team = groups.iter().map(|(_, g)| mean(g)).sum::<f32>() / groups.len().max(1) as f32;
+    // Every (group, rating) a point could go to, and what it's worth.
+    let mut options: Vec<(Focus, f32)> = Vec::new();
+    for (position, group) in &groups {
+        let need = (1.0 + NEED * (team - mean(group))).clamp(NEED_RANGE.0, NEED_RANGE.1);
+        for attr in focus_options(*position) {
+            let slots = crate::team::starters(*position);
+            let value: f32 = group
+                .iter()
+                .zip(slots)
+                .map(|(p, slot)| {
+                    let w = ratings::weights(p.position, p.style);
+                    let total: f32 = w.iter().map(|x| x.1).sum();
+                    let weight = w.iter().find(|x| x.0 == attr).map_or(0.0, |x| x.1);
+                    slot * weight / total * gain(p, attr)
+                })
+                .sum();
+            let focus = Focus {
+                position: *position,
+                attr,
+            };
+            options.push((focus, value * need));
+        }
+    }
+    let mut focus: Vec<Focus> = Vec::new();
+    for _ in 0..points {
+        let worth = |(f, v): &(Focus, f32)| {
+            v * DIMINISH.powi(focus.iter().filter(|g| *g == f).count() as i32)
+        };
+        let best = options
+            .iter()
+            .max_by(|a, b| worth(a).total_cmp(&worth(b)))
+            .map(|(f, _)| *f);
+        focus.extend(best);
+    }
+    focus
 }
 
 #[cfg(test)]
@@ -425,6 +478,7 @@ mod tests {
                 ],
                 intensity,
                 game_plan: false,
+                auto: false,
             };
             train(&mut [&mut p], &plan);
             p.rating(Attr::Rte) - base.rating(Attr::Rte)
@@ -528,10 +582,60 @@ mod tests {
                 focus: vec![f; FOCUS_POINTS],
                 intensity: Intensity::Normal,
                 game_plan,
+                auto: false,
             };
             train(&mut [&mut p], &plan);
             p.rating(Attr::Rte) - base.rating(Attr::Rte)
         };
         assert!(route(true) < route(false));
+    }
+
+    #[test]
+    fn a_rating_drilled_all_season_wears() {
+        let mut rng = Pcg32::new(6, 6);
+        let mut p = wr(&mut rng);
+        let start = p.rating(Attr::Rte);
+        let plan = TrainingPlan {
+            focus: vec![Focus {
+                position: Position::Wr,
+                attr: Attr::Rte,
+            }],
+            ..Default::default()
+        };
+        train(&mut [&mut p], &plan);
+        let first = p.rating(Attr::Rte) - start;
+        for _ in 0..12 {
+            train(&mut [&mut p], &plan);
+        }
+        let before = p.rating(Attr::Rte);
+        train(&mut [&mut p], &plan);
+        let last = p.rating(Attr::Rte) - before;
+        assert!(last < first * 0.6, "{first} then {last}");
+    }
+
+    #[test]
+    fn the_staff_spreads_its_points_over_a_season() {
+        let mut rng = Pcg32::new(7, 7);
+        let mut roster: Vec<Player> = Vec::new();
+        for position in Position::ALL {
+            for k in 0..crate::depth::starting(position) {
+                let style = crate::depth::line_pattern(position).map(|l| l[k % l.len()]);
+                let id = roster.len() as u32 + 1;
+                roster.push(Player::generate(id, position, style, 0.0, &mut rng));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for week in 0..14 {
+            let plan = {
+                let refs: Vec<&Player> = roster.iter().collect();
+                cpu_plan(&refs, &Tendencies::default(), week as f32 / 14.0 * 0.4)
+            };
+            for f in &plan.focus {
+                seen.insert((f.position, f.attr));
+            }
+            let mut refs: Vec<&mut Player> = roster.iter_mut().collect();
+            train(&mut refs, &plan);
+        }
+        assert!(seen.len() >= 8, "the staff drilled only {seen:?}");
     }
 }

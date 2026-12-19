@@ -9,7 +9,9 @@
 //!
 //! The catch contest (plan §5.3), each tick the ball is in the air:
 //! - The passer's release carries his aim error (`passing::perturb`), worse
-//!   on the move (`ON_THE_MOVE`) or with a defender on him.
+//!   on the move (`ON_THE_MOVE` per yard/s of his speed, from THROW ON THE
+//!   RUN, and up to `ACROSS_BODY` more again throwing back across his
+//!   body) or with a defender on him.
 //! - Defenders pick the ball up after their `reaction` (later with their back
 //!   to the passer); rushers near him may get their hands up. Anyone tracking
 //!   it goes to meet it on its arc and jumps when that gets his hands to it.
@@ -212,10 +214,12 @@ const HB_ROLL: Vec2 = Vec2::new(2.0, 6.0);
 /// Ticks of offensive movement kept for man coverage's late view of it.
 const TRAIL_TICKS: usize = 24;
 
-/// Throw accuracy: spread grows per yard/s of the passer's own speed, and
-/// when an unblocked defender is on him (within 1.5 yards) or close (3).
+/// Throw accuracy: spread grows per yard/s of the passer's own speed (more
+/// throwing across his body), and when an unblocked defender is on him
+/// (within 1.5 yards) or close (3).
 /// The average player's; each has his own (`Skills::on_the_move`).
-pub(crate) const ON_THE_MOVE: f32 = 0.05;
+pub(crate) const ON_THE_MOVE: f32 = 0.08;
+const ACROSS_BODY: f32 = 1.0;
 const HIT_AS_HE_THROWS: f32 = 1.0;
 const CROWDED: f32 = 0.4;
 const THROW_AWAY_SPEED: f32 = 18.0;
@@ -2637,7 +2641,12 @@ impl Play {
             .map(|d| self.players.pos[d].distance(me))
             .fold(f32::INFINITY, f32::min);
         let sk = self.players.skills[qb];
-        let mut sigma = sk.accuracy * (1.0 + sk.on_the_move * carry.length());
+        // On the run: worse the faster he's going, and worse again throwing
+        // back across his body.
+        let throw_dir = (plan.catch.xy() - plan.from.xy()).normalized_or_zero();
+        let across = (-carry.xy().normalized_or_zero().dot(throw_dir)).max(0.0);
+        let mut sigma =
+            sk.accuracy * (1.0 + sk.on_the_move * carry.length() * (1.0 + ACROSS_BODY * across));
         if self.trick_passer {
             // A back throwing off a sweep: not his craft.
             sigma *= TRICK_SPREAD;

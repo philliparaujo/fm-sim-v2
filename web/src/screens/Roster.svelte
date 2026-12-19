@@ -2,7 +2,8 @@
   // Rosters on the table. One strip up top (the team, its record, and its
   // OVRs: overall, offense, defense and each position group, colored by
   // league rank, with the group's head count against what it wants, as
-  // the draft shows it), then the formation: starters as cards where they line
+  // the draft shows it, and what this season's practice has added to each:
+  // now against the same players at their season-start ratings), then the formation: starters as cards where they line
   // up, backups as small chips under them. The defense shows its base
   // eleven, with the nickel back set apart as the sub who comes on against
   // three receivers; the kicker, punter and returner fill the offense's
@@ -16,8 +17,9 @@
 
   let { session, rev, changed }: { session: Session; rev: number; changed: () => Promise<void> } = $props();
 
-  const mine = () => session.human;
-  let team = $state(mine());
+  /** Your team, or a spectator's first. */
+  const first = () => Math.max(0, session.human);
+  let team = $state(first());
   let detail = $state<number | null>(null);
 
   const t = $derived(after(rev, () => session.teams[team]));
@@ -35,11 +37,16 @@
     return { rank: better + 1, pct: n > 1 ? Math.round((100 * (n - 1 - better)) / (n - 1)) : 50 };
   }
   const groupOvr = (pos: string) => (x: Team) => x.ovr.groups.find(([p]) => p === pos)?.[1] ?? 0;
-  const BIG: [string, (x: Team) => number][] = [
-    ["Team", (x) => x.ovr.overall],
-    ["Offense", (x) => x.ovr.offense],
-    ["Defense", (x) => x.ovr.defense],
+  const BIG: [string, (x: Team) => number, (x: Team) => number][] = [
+    ["Team", (x) => x.ovr.overall, (x) => x.gains.overall],
+    ["Offense", (x) => x.ovr.offense, (x) => x.gains.offense],
+    ["Defense", (x) => x.ovr.defense, (x) => x.gains.defense],
   ];
+  const groupGain = (pos: string) => t.gains.groups.find(([p]) => p === pos)?.[1] ?? 0;
+  /** Whether a season gain shows: a tenth or more either way. */
+  const shows = (g: number) => Math.abs(g) >= 0.05;
+  /** A season gain as shown: "+1.4". */
+  const signed = (g: number) => (g >= 0 ? "+" : "−") + Math.abs(g).toFixed(1);
   const ord = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
 
   // ---- Formation ----
@@ -111,11 +118,13 @@
     <span class="bc rec">{record(t.record)}</span>
     <span class="muted small">{players.length} players</span>
     {#if hurt}<span class="hurt-count">{hurt} injured</span>{/if}
-    {#each BIG as [label, get] (label)}
+    {#each BIG as [label, get, gained] (label)}
       {@const r = rank(get)}
-      <div class="big" title="{label}: {ord(r.rank)} of {session.teams.length}">
+      {@const g = gained(t)}
+      <div class="big" title="{label}: {ord(r.rank)} of {session.teams.length}{shows(g) ? `; ${signed(g)} this season from practice` : ''}">
         <span class="bc">{label}</span>
         <Ovr ovr={get(t)} tier={rankColor(r.pct)} size="1.25rem" />
+        {#if shows(g)}<small class="gain" class:down={g < 0}>{signed(g)}</small>{/if}
         <small class="muted">{ord(r.rank)}</small>
       </div>
     {/each}
@@ -123,10 +132,12 @@
       {#each t.ovr.groups as [pos, ovr] (pos)}
         {@const r = rank(groupOvr(pos))}
         {@const n = needs.get(pos)}
-        <div class="group" title="{pos} starters: {ord(r.rank)} in the league">
+        {@const g = groupGain(pos)}
+        <div class="group" title="{pos} starters: {ord(r.rank)} in the league{shows(g) ? `; ${signed(g)} this season from practice` : ''}">
           <span class="bc">{pos}</span>
           <Ovr {ovr} tier={rankColor(r.pct)} size="0.85rem" />
           <small class="muted">{ord(r.rank)}</small>
+          <small class="gain" class:down={g < 0} class:none={!shows(g)}>{shows(g) ? signed(g) : "·"}</small>
           {#if n}<small><HeadCount need={n} label={false} /></small>{/if}
         </div>
       {/each}
@@ -222,6 +233,16 @@
     align-items: center;
     gap: 0.05rem;
     min-width: 2.2rem;
+  }
+  .gain {
+    color: #7ee29b;
+    font-weight: 700;
+  }
+  .gain.down {
+    color: #f08a7e;
+  }
+  .gain.none {
+    opacity: 0.35;
   }
   .group .bc {
     font-size: 0.75rem;

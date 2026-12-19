@@ -8,7 +8,9 @@
   // your roster's count at each position against what it wants (red
   // short, white enough, green plenty), your picks and the latest ones. A
   // prospect's full card steps through the list shown with arrows. After
-  // the draft: every pick in order, or grouped by team.
+  // the draft: every pick in order, or grouped by team. A spectator has no
+  // pick: the CPU's picks are watched one at a time or simmed to the end,
+  // with only the latest picks beside the pool.
   import HeadCount from "../components/HeadCount.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayerCard from "../components/PlayerCard.svelte";
@@ -189,21 +191,23 @@
           {#if watching}
             <button class="primary" onclick={() => (watching = false)}>Stop</button>
           {:else}
-            <button disabled={busy} onclick={() => (watching = true)} title="The CPU picks one at a time until you're on the clock">Watch to my pick</button>
+            <button disabled={busy} onclick={() => (watching = true)} title={session.spectator ? "The CPU picks one at a time to the end" : "The CPU picks one at a time until you're on the clock"}
+              >{session.spectator ? "Watch the draft" : "Watch to my pick"}</button
+            >
           {/if}
           <label class="pace" title="Seconds a pick">
             <select bind:value={pace} aria-label="Seconds a pick">
               {#each PACES as s (s)}<option value={s}>{s} s/pick</option>{/each}
             </select>
           </label>
-          <button disabled={busy || watching} onclick={simToMe}>Sim to my pick</button>
+          {#if !session.spectator}<button disabled={busy || watching} onclick={simToMe}>Sim to my pick</button>{/if}
         {/if}
         {#if myTurn && draft.suggestion}
           <button class="primary" disabled={busy} onclick={() => take(draft.suggestion ?? 0)}>
             Take the suggestion: {take_label}
           </button>
         {/if}
-        <button disabled={busy} onclick={auto}>Auto-draft the rest</button>
+        <button disabled={busy} onclick={auto}>{session.spectator ? "Sim the rest of the draft" : "Auto-draft the rest"}</button>
       </div>
       <div class="order">
         <span class="muted">Next:</span>
@@ -242,6 +246,7 @@
         {/if}
       </section>
       <aside class="felt-panel">
+        {#if !session.spectator}
         <h3 class="bc">Top needs</h3>
         {#each topNeeds as n, k (n.position)}
           <button class="need" onclick={() => ((filter = n.position), (shown = 60))} title="Show {n.position} prospects">
@@ -263,6 +268,7 @@
         {:else}
           <div class="muted">None yet</div>
         {/each}
+        {/if}
         <h3 class="bc">Latest picks</h3>
         {#each recent as p (p.overall)}
           {@const o = p.player ? ovrOf(p.player) : null}

@@ -2040,7 +2040,7 @@ fn pocket(n: u64, seed: u64) -> ExitCode {
         .map(|_| Squad::placeholder(&mut team_rng))
         .collect();
     println!(
-        "pocket ratings  dropbacks  sack%  sack/press  TTT   left box  thrown outside  scramble  comp%  yd/dropback  slipped"
+        "pocket ratings  dropbacks  sack%  sack/press  TTT   left box  thrown outside  scramble  comp%  yd/dropback  slipped  deepest  9+ deep  comp outside"
     );
     for rating in POCKET_TIERS {
         let squads = with_pocket(&base, rating);
@@ -2048,6 +2048,8 @@ fn pocket(n: u64, seed: u64) -> ExitCode {
         let (mut scrambles, mut attempts, mut completions) = (0u32, 0, 0);
         let (mut yards, mut ttt, mut thrown) = (0.0f32, 0.0f32, 0u32);
         let (mut reached, mut slipped) = (0u32, 0u32);
+        let (mut deepest_sum, mut very_deep) = (0.0f32, 0u32);
+        let (mut outside_att, mut outside_comp) = (0u32, 0u32);
         for i in 0..n {
             let mut play = random_play(seed, i, &squads);
             if !play.is_pass() {
@@ -2057,12 +2059,17 @@ fn pocket(n: u64, seed: u64) -> ExitCode {
             let ball_y = play.setup.ball_y;
             let (mut wide, mut threw_wide, mut was_pressured) = (false, false, false);
             let mut done = false;
+            let los = play.setup.los_x;
+            let mut deepest = 0.0f32;
             let mut seen = 0;
             while !play.is_over() {
                 play.step();
                 let backfield = play.phase == sim::play::Phase::Backfield;
                 let out = (play.players.pos[qb].y - ball_y).abs() > 4.5;
                 wide |= backfield && out;
+                if backfield && !done {
+                    deepest = deepest.max(los - play.players.pos[qb].x);
+                }
                 for e in &play.events[seen..] {
                     match e.kind {
                         EventKind::Pressure { .. } => was_pressured = true,
@@ -2084,10 +2091,16 @@ fn pocket(n: u64, seed: u64) -> ExitCode {
             }
             let r = play.result.clone().expect("over");
             dropbacks += 1;
+            deepest_sum += deepest;
+            very_deep += u32::from(deepest >= 9.0);
             sacks += u32::from(r.outcome == Outcome::Sack);
             pressured += u32::from(was_pressured);
             left += u32::from(wide);
             outside += u32::from(threw_wide);
+            if threw_wide && r.is_attempt() {
+                outside_att += 1;
+                outside_comp += u32::from(r.is_completion());
+            }
             scrambles += u32::from(r.scramble);
             attempts += u32::from(r.is_attempt());
             completions += u32::from(r.is_completion());
@@ -2099,7 +2112,7 @@ fn pocket(n: u64, seed: u64) -> ExitCode {
         }
         let pct = |a: u32, b: u32| 100.0 * a as f32 / b.max(1) as f32;
         println!(
-            "{rating:>14.2}  {dropbacks:>9}  {:>5.1}  {:>9.0}%  {:.2}  {:>7.1}%  {:>13.1}%  {:>7.1}%  {:>5.1}  {:>11.2}  {:>6.0}%",
+            "{rating:>14.2}  {dropbacks:>9}  {:>5.1}  {:>9.0}%  {:.2}  {:>7.1}%  {:>13.1}%  {:>7.1}%  {:>5.1}  {:>11.2}  {:>6.0}%  {:>6.1}  {:>6.1}%  {:>11.1}%",
             pct(sacks, dropbacks),
             pct(sacks, pressured),
             ttt / thrown.max(1) as f32,
@@ -2109,6 +2122,9 @@ fn pocket(n: u64, seed: u64) -> ExitCode {
             pct(completions, attempts),
             yards / dropbacks.max(1) as f32,
             pct(slipped, reached),
+            deepest_sum / dropbacks.max(1) as f32,
+            pct(very_deep, dropbacks),
+            pct(outside_comp, outside_att),
         );
     }
     ExitCode::SUCCESS
