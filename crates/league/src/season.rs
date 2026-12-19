@@ -1319,8 +1319,12 @@ mod tests {
 
     #[test]
     fn every_league_size_and_draft_runs_to_a_champion() {
-        for (teams, rounds) in [(8, 4), (16, 15)] {
-            let config = LeagueConfig::sized(teams, rounds).unwrap();
+        for (teams, rounds, games, playoffs) in [
+            (8, 4, None, None),
+            (16, 15, None, None),
+            (8, 4, Some(6), Some(2)),
+        ] {
+            let config = LeagueConfig::custom(teams, rounds, games, playoffs).unwrap();
             let mut run = Run::with_config(5, Some(1), config);
             run.fatigue = false;
             run.auto_draft();
@@ -1328,7 +1332,11 @@ mod tests {
                 assert_eq!(run.roster(t).len(), 40 + rounds, "team {t}");
             }
             let mut labels = Vec::new();
+            let mut weeks = 0;
             while run.stage != Stage::Done {
+                if run.stage == Stage::Regular {
+                    weeks += 1;
+                }
                 if run.stage == Stage::Playoffs {
                     labels.push(run.week_label());
                 }
@@ -1338,10 +1346,13 @@ mod tests {
             labels.dedup();
             let want: &[&str] = if teams == 16 {
                 &["Quarterfinals", "Semifinals", "Final"]
+            } else if playoffs == Some(2) {
+                &["Final"]
             } else {
                 &["Semifinals", "Final"]
             };
             assert_eq!(labels, want);
+            assert_eq!(weeks, run.config.regular_season_games());
         }
     }
 

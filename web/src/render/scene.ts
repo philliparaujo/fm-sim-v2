@@ -9,7 +9,8 @@
 // zoomed in, the offense attacking up the screen. The moving cameras ease
 // after the ball and jump to the new spot between plays.
 //
-// Layers: field, the line of scrimmage and line to gain (always on), debug
+// Layers: field (the home team's end zones and midfield, `setHome`), goal
+// posts, the line of scrimmage and line to gain (always on), debug
 // overlays drawn from the play's diagram (routes, zones, man matchups, run
 // path, the pass's aim point and flight; toggleable), then players and the
 // ball. Rings at a player's feet show who has the ball, who is blocked or
@@ -26,7 +27,7 @@
 
 import * as THREE from "three";
 import { H, P, type PlayEvent, type PlayInfo, type PlayLog, type Pose, type SimMeta, type Vec2 } from "../lib/sim";
-import { paintField } from "./fieldTexture";
+import { paintField, type FieldBrand } from "./fieldTexture";
 
 export type CameraMode = "all22" | "broadcast" | "game";
 
@@ -89,6 +90,7 @@ export class FieldScene {
   private man: [number, number][] = [];
   private mode: CameraMode = "all22";
   private aspect = 1;
+  private readonly turf: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshLambertMaterial>;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -113,17 +115,16 @@ export class FieldScene {
     apron.position.set(field.length / 2, -0.02, field.width / 2);
     this.scene.add(apron);
 
-    const texture = new THREE.CanvasTexture(paintField(field));
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     const turf = new THREE.Mesh(
       new THREE.PlaneGeometry(field.length, field.width),
-      new THREE.MeshLambertMaterial({ map: texture }),
+      new THREE.MeshLambertMaterial({ map: this.fieldTexture(null) }),
     );
     // Rotating -90° about X maps texture-down (canvas +y) to world +z, i.e. sim +y.
     turf.rotation.x = -Math.PI / 2;
     turf.position.set(field.length / 2, 0, field.width / 2);
     this.scene.add(turf);
+    this.turf = turf;
+    for (const x of [0, field.length]) this.scene.add(goalPost(x, field.width / 2, x === 0 ? -1 : 1));
 
     this.losLine = fieldLine(field.width, LOS_COLOR);
     this.firstDownLine = fieldLine(field.width, FIRST_DOWN_COLOR);
@@ -190,6 +191,21 @@ export class FieldScene {
     this.lookAt.set(field.length / 2, 0, field.width / 2);
     this.game = new THREE.PerspectiveCamera(GAME_CAM.fov, 1, 0.5, 500);
     this.setTeamColors(TEAM_COLORS);
+  }
+
+  private fieldTexture(brand: FieldBrand | null): THREE.CanvasTexture {
+    const texture = new THREE.CanvasTexture(paintField(this.meta.field, brand));
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    return texture;
+  }
+
+  /** Paints the home team's end zones and midfield logo (`null`: plain). */
+  setHome(brand: FieldBrand | null) {
+    const old = this.turf.material.map;
+    this.turf.material.map = this.fieldTexture(brand);
+    this.turf.material.needsUpdate = true;
+    old?.dispose();
   }
 
   /** Team 0's and team 1's colors (a league game's teams). */
@@ -779,4 +795,31 @@ function labelMaterial(text: string, color = "#ffffff"): THREE.SpriteMaterial {
     labelCache.set(key, material);
   }
   return material;
+}
+
+/** Goal posts: a gooseneck behind the end line at `x` (`back` the way out of
+ * the field), a crossbar 10 ft up, and uprights 18.5 ft apart. Yards. */
+function goalPost(x: number, y: number, back: number): THREE.Group {
+  const g = new THREE.Group();
+  const yellow = new THREE.MeshLambertMaterial({ color: "#f2d23c" });
+  const bar = (length: number, radius = 0.09) => new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 10), yellow);
+  const CROSSBAR = 10 / 3;
+  const WIDTH = 18.5 / 3;
+  const UPRIGHT = 9;
+  const OFFSET = 2;
+  const base = bar(CROSSBAR, 0.14);
+  base.position.set(x + back * OFFSET, CROSSBAR / 2, y);
+  const neck = bar(OFFSET, 0.12);
+  neck.rotation.z = Math.PI / 2;
+  neck.position.set(x + (back * OFFSET) / 2, CROSSBAR, y);
+  const cross = bar(WIDTH);
+  cross.rotation.x = Math.PI / 2;
+  cross.position.set(x, CROSSBAR, y);
+  g.add(base, neck, cross);
+  for (const side of [-1, 1]) {
+    const up = bar(UPRIGHT, 0.07);
+    up.position.set(x, CROSSBAR + UPRIGHT / 2, y + (side * WIDTH) / 2);
+    g.add(up);
+  }
+  return g;
 }

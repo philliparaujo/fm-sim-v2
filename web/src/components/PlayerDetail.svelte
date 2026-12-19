@@ -4,7 +4,9 @@
   // his position's OVR uses (each spoke his percentile among every player
   // at the position), the same ratings as bars with their grades, and his
   // strengths and weaknesses (key ratings in the top or bottom quarter).
-  // Then his season, his ball-carrier moves, his OVR at the other
+  // Then his season, what practice has added since it began (OVR then and
+  // now, each rating's gain, also drawn on the bars and in the chips, and
+  // moves learned), his ball-carrier moves, his OVR at the other
   // positions (with `onposition`, on your own team, a click moves him
   // there), and every rating by group, folded away. With a `list`, arrows
   // (and the arrow keys) step through it without closing.
@@ -35,6 +37,15 @@
   });
   const about = new Map(ratings().map((r) => [r.abbr, r.about]));
   const pct = $derived(new Map((p.percentiles?.ratings ?? []).map((r) => [r.attr, r.pct])));
+  const gain = $derived(new Map((p.gains?.ratings ?? []).map((r) => [r.attr, r.gain])));
+  /** Gains big enough to show (a tenth of a point rounds away). */
+  const grown = $derived(
+    (p.gains?.ratings ?? [])
+      .filter((r) => r.gain >= 0.1)
+      .sort((a, b) => Number(p.key.includes(b.attr)) - Number(p.key.includes(a.attr)) || b.gain - a.gain),
+  );
+  const nameOf = $derived(new Map(p.ratings.map((r) => [r.attr, r.name])));
+  const plus = (g: number | undefined) => (g !== undefined && g >= 0.1 ? `+${g.toFixed(1)}` : "");
   const sections = $derived(new Map((p.sections ?? []).map((s) => [s.group, s])));
   const groups = $derived.by(() => {
     const m = new Map<string, Rating[]>();
@@ -208,10 +219,15 @@
           <h3>Key ratings <small>rating · grade · pct at {p.group}</small></h3>
           {#each keys as r (r.attr)}
             {@const pc = pct.get(r.attr)}
+            {@const g = gain.get(r.attr) ?? 0}
             <div class="bar-row" title={about.get(r.attr) ?? r.name}>
               <span class="label">{r.name}</span>
-              <span class="bar"><span class="fill" style:width="{Math.max(2, Math.min(100, r.rating))}%" style:background={gradeColor(r.grade)}></span></span>
+              <span class="bar"
+                ><span class="fill" style:width="{Math.max(2, Math.min(100, r.rating - g))}%" style:background={gradeColor(r.grade)}></span
+                >{#if g >= 0.1}<span class="grew" style:width="{Math.min(g, 100 - r.rating + g)}%" title="+{g.toFixed(1)} this season"></span>{/if}</span
+              >
               <span class="value num">{r.rating}</span>
+              <span class="up num">{plus(g)}</span>
               <b class="grade" style:color={gradeColor(r.grade)}>{r.grade}</b>
               <span class="pct num {pctClass(pc)}">{pc === undefined ? "" : Math.round(pc)}</span>
             </div>
@@ -229,6 +245,15 @@
         <div class="season">
           <b class="bc">Season</b>
           {#each line as [k, label] (k)}<span><b>{Math.round(p.season?.[k] ?? 0)}</b> {label}</span>{/each}
+        </div>
+      {/if}
+
+      {#if p.gains && (grown.length || p.gains.moves.length)}
+        <div class="season gains">
+          <b class="bc">Practice</b>
+          <span title="His OVR when the season began, and now">OVR <b>{p.gains.ovr}</b> → <b>{p.ovr}</b>{#if p.ovr !== p.gains.ovr}<span class="up"> {p.ovr > p.gains.ovr ? "+" : ""}{p.ovr - p.gains.ovr}</span>{/if}</span>
+          {#each grown as r (r.attr)}<span class:key={p.key.includes(r.attr)}>{nameOf.get(r.attr) ?? r.attr} <span class="up">+{r.gain.toFixed(1)}</span></span>{/each}
+          {#each p.gains.moves as m (m)}<span>learned <b>{m}</b></span>{/each}
         </div>
       {/if}
 
@@ -292,6 +317,7 @@
                     <span class="value num">{r.rating}</span>
                     <b class="grade">{r.grade}</b>
                   </span>
+                  <span class="up num">{plus(gain.get(r.attr))}</span>
                   <span class="pct num">{pc === undefined ? "" : `${Math.round(pc)}%`}</span>
                 </div>
               {/each}
@@ -360,7 +386,7 @@
   }
   .bar-row {
     display: grid;
-    grid-template-columns: minmax(7rem, 10rem) 1fr 1.8rem 1.6rem 1.8rem;
+    grid-template-columns: minmax(7rem, 10rem) 1fr 1.8rem 2rem 1.6rem 1.8rem;
     gap: 0.4rem;
     align-items: center;
     font-size: 0.8rem;
@@ -371,11 +397,28 @@
     border-radius: 3px;
     background: #e5dec9;
     overflow: hidden;
+    display: flex;
   }
   .fill {
     display: block;
     height: 100%;
     border-radius: 3px;
+  }
+  /* This season's gain, after what he started with. */
+  .grew {
+    display: block;
+    height: 100%;
+    margin-left: -3px;
+    border-radius: 0 3px 3px 0;
+    background: repeating-linear-gradient(135deg, #1d8048 0 3px, #5fb37f 3px 6px);
+  }
+  .up {
+    color: #1d8048;
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+  .gains .key {
+    font-weight: 700;
   }
   .bar-row .value {
     text-align: right;
@@ -602,7 +645,7 @@
   }
   .rating {
     display: grid;
-    grid-template-columns: 2.6rem 1fr 4.2rem 2.4rem;
+    grid-template-columns: 2.6rem 1fr 4.2rem 2rem 2.4rem;
     gap: 0.35rem;
     align-items: center;
     font-size: 0.8rem;

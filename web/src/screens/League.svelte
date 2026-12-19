@@ -4,6 +4,8 @@
   // (any game's box score; filtered by team), every player's and team's
   // stats with the leaders, and the awards with the plays of the season.
   import BoxScore from "../components/BoxScore.svelte";
+  import GameLine from "../components/GameLine.svelte";
+  import PlayItem from "../components/PlayItem.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import StatsTables from "../components/StatsTables.svelte";
@@ -208,20 +210,14 @@
           <h3 class="bc">Week {w + 1}</h3>
           {#each games as g (g.home)}
             {@const s = g.result === null ? null : scores[g.result]}
-            {@const [hc, ac] = session.colors(g.home, g.away)}
-            {@const recs = going.get(`${w}-${g.home}`) ?? [record(session.teams[g.home].record), record(session.teams[g.away].record)]}
-            {@const won = s ? (s[4][0] > s[4][1] ? g.home : s[4][0] < s[4][1] ? g.away : -1) : null}
-            <button class="game" class:played={s !== null} disabled={g.result === null} onclick={() => (open = g.result)} title={s ? "Box score" : ""}>
-              {#each [[g.away, ac, recs[1], s?.[4][1]], [g.home, hc, recs[0], s?.[4][0]]] as [team, color, rec, pts], k (k)}
-                <span class="side" class:lost={won !== null && won !== -1 && won !== team} class:won={won === team} class:me={team === session.human}>
-                  <TeamTag team={session.teams[team as number]} color={color as string} />
-                  <small class="muted">{rec}</small>
-                  {#if s}<b class="pts">{pts}</b>{/if}
-                </span>
-                {#if k === 0}<span class="muted at">{s ? "" : "at"}</span>{/if}
-              {/each}
-              {#if session.divisional(g.home, g.away)}<span class="div-tag" title="Division game">DIV</span>{/if}
-            </button>
+            <GameLine
+              {session}
+              home={g.home}
+              away={g.away}
+              score={s ? s[4] : null}
+              records={going.get(`${w}-${g.home}`)}
+              onclick={g.result === null ? undefined : () => (open = g.result)}
+            />
           {/each}
         </section>
       {/each}
@@ -304,12 +300,14 @@
     <section class="felt-panel plays">
       <h2 class="bc">Plays of the season</h2>
       {#each plays as p, k (p.i)}
-        <button class="play" onclick={() => onplays(p.i)}>
-          <span class="rank bc">{k + 1}</span>
-          <TeamTag team={session.teams[p.team]} />
-          <span class="what"><b>{p.reason}</b> <span class="muted">· {p.label}</span><br /><small>{namedSummary(session, p.record.summary, p.roles)}</small></span>
-          <span class="watch">▶</span>
-        </button>
+        <PlayItem
+          team={session.teams[p.team]}
+          rank={k + 1}
+          reason={p.reason}
+          when={p.label}
+          summary={namedSummary(session, p.record.summary, p.roles)}
+          onclick={() => onplays(p.i)}
+        />
       {/each}
     </section>
   {/if}
@@ -440,47 +438,6 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr));
     gap: 0.8rem;
-  }
-  .game {
-    display: flex;
-    align-items: center;
-    gap: 0.3rem;
-    width: 100%;
-    margin-bottom: 0.25rem;
-    padding: 0.3rem 0.4rem;
-    background: rgba(0, 0, 0, 0.25);
-    font-variant-numeric: tabular-nums;
-  }
-  .game:disabled {
-    opacity: 1;
-    cursor: default;
-  }
-  .game .side {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-  }
-  .game .side small {
-    font-size: 0.7rem;
-    min-width: 2rem;
-  }
-  .game .side .pts {
-    min-width: 1.3rem;
-    text-align: right;
-  }
-  .game .side.won .pts {
-    color: var(--gold);
-  }
-  .game .side.lost {
-    opacity: 0.5;
-  }
-  .game .side.me :global(.team-tag) {
-    outline: 1px solid var(--gold);
-  }
-  .game .at {
-    min-width: 0.9rem;
-    font-size: 0.75rem;
-    text-align: center;
   }
   .awards {
     display: grid;
@@ -622,26 +579,6 @@
     height: 0.55rem;
     margin: 0 0.15rem 0 0.4rem;
     border-radius: 2px;
-  }
-  .plays .play {
-    display: grid;
-    grid-template-columns: 1.3rem auto 1fr auto;
-    gap: 0.45rem;
-    align-items: center;
-    width: 100%;
-    margin-bottom: 0.25rem;
-    padding: 0.3rem 0.45rem;
-    text-align: left;
-    background: rgba(0, 0, 0, 0.22);
-  }
-  .play .rank {
-    color: var(--gold);
-  }
-  .play small {
-    color: var(--muted);
-  }
-  .play .watch {
-    color: var(--gold);
   }
   .small {
     font-size: 0.78rem;

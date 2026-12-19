@@ -6,6 +6,8 @@
   // one after another; any camera, any speed, again from the snap.
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
+  import PlayItem from "../components/PlayItem.svelte";
+  import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import { sound } from "../lib/audio";
   import { after, matchColors, namedSummary, parse, tierColor, type Clip, type SavedPlay, type Session } from "../lib/league";
@@ -63,7 +65,10 @@
     seenEvents = -1;
     heard = 0;
     const p = plays.find((x) => x.i === i);
-    if (p) scene.setTeamColors(matchColors(session.teams[p.home], session.teams[p.away]));
+    if (p) {
+      scene.setTeamColors(matchColors(session.teams[p.home], session.teams[p.away]));
+      scene.setHome(session.teams[p.home] ?? null);
+    }
     const raw = JSON.parse(clip.playInfo()) as PlayInfo;
     info = raw;
     scene.setPlay({
@@ -194,11 +199,6 @@
     };
   });
 
-  const periodLabel = (p: number) => (p <= 4 ? ["1ST", "2ND", "3RD", "4TH"][p - 1] : p === 5 ? "OT" : `${p - 4}OT`);
-  const clockLabel = (s: number) => {
-    const n = Math.max(0, Math.ceil(s));
-    return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
-  };
   const CAMS: [CameraMode, string][] = [
     ["broadcast", "Broadcast"],
     ["game", "Game"],
@@ -213,15 +213,15 @@
       {#if (list as SavedPlay[]).length}
         <h2 class="bc">{title}{title === "Plays of the week" && week[0] ? ` · ${week[0].label}` : ""}</h2>
         {#each list as SavedPlay[] as p, k (p.i)}
-          <button class="item" class:on={p.i === current} onclick={() => load(p.i)}>
-            <span class="rank bc">{k + 1}</span>
-            <TeamTag team={session.teams[p.team]} />
-            <span class="what">
-              <b>{p.reason}</b>
-              <span class="muted">{title === "Plays of the season" ? `${p.label} · ` : ""}Q{p.record.period} {p.record.clock}</span>
-              <small>{namedSummary(session, p.record.summary, p.roles)}</small>
-            </span>
-          </button>
+          <PlayItem
+            team={session.teams[p.team]}
+            rank={k + 1}
+            active={p.i === current}
+            reason={p.reason}
+            when="{title === 'Plays of the season' ? `${p.label} · ` : ''}Q{p.record.period} {p.record.clock}"
+            summary={namedSummary(session, p.record.summary, p.roles)}
+            onclick={() => load(p.i)}
+          />
         {/each}
       {/if}
     {:else}
@@ -233,17 +233,16 @@
       <canvas bind:this={canvas}></canvas>
       {#if play}
         <div class="tag bc">{play.latest ? "Play of the week" : "Play of the season"} · {play.reason}</div>
-        <div class="bug bc">
-          {#each [1, 0] as k (k)}
-            {@const team = session.teams[k === 0 ? play.home : play.away]}
-            <span class="side" style:background={colors[k]}>
-              <TeamTag {team} color={colors[k]} size="1.1rem" />
-              <b>{board.score[k]}</b>
-            </span>
-          {/each}
-          <span class="clock">{periodLabel(board.period)} {clockLabel(board.clock)}</span>
-          {#if info}<span class="sit">{info.situation}</span>{/if}
-        </div>
+        <ScoreBug
+          teams={[session.teams[play.home], session.teams[play.away]]}
+          {colors}
+          score={[board.score[0], board.score[1]]}
+          period={board.period}
+          clock={board.clock}
+          situation={info?.situation ?? ""}
+          possession={info?.possession ?? null}
+          human={session.human}
+        />
         {#if done}
           <div class="lower">
             <TeamTag team={session.teams[play.team]} />
@@ -296,36 +295,6 @@
     font-size: 1rem;
     color: var(--gold);
   }
-  .item {
-    display: grid;
-    grid-template-columns: 1.1rem auto 1fr;
-    gap: 0.4rem;
-    align-items: start;
-    width: 100%;
-    margin-bottom: 0.25rem;
-    padding: 0.35rem 0.4rem;
-    text-align: left;
-    background: rgba(255, 255, 255, 0.03);
-  }
-  .item.on {
-    border-color: var(--gold);
-    background: rgba(232, 197, 71, 0.12);
-  }
-  .item .rank {
-    color: var(--gold);
-  }
-  .item .what {
-    display: grid;
-    gap: 0.05rem;
-    min-width: 0;
-  }
-  .item .what .muted {
-    font-size: 0.75rem;
-  }
-  .item small {
-    font-size: 0.75rem;
-    color: #c9d2cb;
-  }
   .main {
     display: flex;
     flex-direction: column;
@@ -351,41 +320,6 @@
     color: #111;
     font-size: 0.95rem;
     box-shadow: 0 2px 6px #0008;
-  }
-  .bug {
-    position: absolute;
-    left: 50%;
-    bottom: 0.8rem;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: stretch;
-    background: #111;
-    box-shadow: 0 3px 10px #000a;
-    font-size: 1.1rem;
-  }
-  .bug .side {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.2rem 0.6rem;
-    background: rgba(0, 0, 0, 0.2);
-  }
-  .bug .side b {
-    min-width: 1.6rem;
-    text-align: right;
-    color: #fff;
-    text-shadow: 0 1px 2px #000;
-  }
-  .bug .clock,
-  .bug .sit {
-    display: flex;
-    align-items: center;
-    padding: 0 0.7rem;
-    color: #fff;
-  }
-  .bug .sit {
-    background: #2a2a2a;
-    color: var(--gold);
   }
   .lower {
     position: absolute;

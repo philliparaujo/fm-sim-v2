@@ -430,6 +430,35 @@ mod tests {
     }
 
     #[test]
+    fn the_season_gains_are_what_practice_added() {
+        let mut rng = Pcg32::new(5, 5);
+        let mut p = wr(&mut rng);
+        let g = p.season_gains().expect("new players keep their start");
+        assert_eq!((g.ovr, g.attrs.len(), g.moves.len()), (p.ovr(), 0, 0));
+        let before = p.rating(Attr::Rte);
+        let plan = TrainingPlan {
+            focus: vec![
+                Focus {
+                    position: Position::Wr,
+                    attr: Attr::Rte
+                };
+                3
+            ],
+            ..Default::default()
+        };
+        for _ in 0..10 {
+            train(&mut [&mut p], &plan);
+        }
+        let attrs = p.season_gains().unwrap().attrs;
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(attrs[0].0, Attr::Rte);
+        assert!((attrs[0].1 - (p.rating(Attr::Rte) - before)).abs() < 1e-6);
+        // A save from before the start was kept has no gains to show.
+        p.start.clear();
+        assert!(p.season_gains().is_none());
+    }
+
+    #[test]
     fn installs_pay_more_against_what_the_opponent_likes() {
         let passing = Tendencies {
             pass: 0.66,

@@ -1,8 +1,11 @@
-//! League shape: teams, divisions, the playoff bracket and the draft's
-//! length. A new run picks a size from `TEAM_OPTIONS` ([`LeagueConfig::sized`]:
-//! divisions of 4; a 4-team playoff, 8 from 16 teams) and a draft of
-//! `ROUND_OPTIONS` rounds. The schedule generator works for any even team
-//! count split into equal-sized, even divisions.
+//! League shape: teams, divisions, the season's length, the playoff
+//! bracket and the draft's length. A new run picks a size from
+//! `TEAM_OPTIONS` (divisions of 4), a season of `GAME_OPTIONS` games (or
+//! the standard: everyone once, division rivals twice), a bracket of
+//! `PLAYOFF_OPTIONS` teams (fewer than the league; the standard is 4, 8
+//! from 16 teams) and a draft of `ROUND_OPTIONS` rounds
+//! ([`LeagueConfig::custom`]). The schedule generator works for any even
+//! team count split into equal-sized, even divisions.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +13,11 @@ use serde::{Deserialize, Serialize};
 pub const TEAM_OPTIONS: [usize; 3] = [8, 12, 16];
 /// Draft lengths a new run can pick (rounds).
 pub const ROUND_OPTIONS: [usize; 5] = [4, 6, 9, 12, 15];
+/// Season lengths a new run can pick (regular-season games), besides the
+/// standard for its size.
+pub const GAME_OPTIONS: [usize; 7] = [6, 8, 10, 12, 14, 17, 20];
+/// Playoff brackets a new run can pick (teams; fewer than the league).
+pub const PLAYOFF_OPTIONS: [usize; 3] = [2, 4, 8];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeagueConfig {
@@ -20,6 +28,10 @@ pub struct LeagueConfig {
     /// Rounds in the draft.
     #[serde(default = "standard_rounds")]
     pub draft_rounds: usize,
+    /// Regular-season games; `None` is the standard length
+    /// ([`LeagueConfig::standard_games`]).
+    #[serde(default)]
+    pub games: Option<usize>,
 }
 
 fn standard_rounds() -> usize {
@@ -34,12 +46,30 @@ impl LeagueConfig {
             divisions: 3,
             playoff_teams: 4,
             draft_rounds: crate::draft::ROUNDS,
+            games: None,
         }
     }
 
     /// `teams` (one of `TEAM_OPTIONS`) in divisions of 4, with a
     /// `rounds`-round draft (one of `ROUND_OPTIONS`).
     pub fn sized(teams: usize, rounds: usize) -> Result<Self, String> {
+        Self::custom(teams, rounds, None, None)
+    }
+
+    /// The standard bracket for a league of `teams`.
+    pub fn standard_playoff_teams(teams: usize) -> usize {
+        if teams >= 16 { 8 } else { 4 }
+    }
+
+    /// `sized`, with a season of `games` (one of `GAME_OPTIONS`, `None` for
+    /// the standard) and a bracket of `playoff_teams` (one of
+    /// `PLAYOFF_OPTIONS`, fewer than `teams`; `None` for the standard).
+    pub fn custom(
+        teams: usize,
+        rounds: usize,
+        games: Option<usize>,
+        playoff_teams: Option<usize>,
+    ) -> Result<Self, String> {
         if !TEAM_OPTIONS.contains(&teams) {
             return Err(format!("a league has {TEAM_OPTIONS:?} teams, not {teams}"));
         }
@@ -48,11 +78,27 @@ impl LeagueConfig {
                 "a draft has {ROUND_OPTIONS:?} rounds, not {rounds}"
             ));
         }
+        if let Some(g) = games
+            && !GAME_OPTIONS.contains(&g)
+        {
+            return Err(format!("a season has {GAME_OPTIONS:?} games, not {g}"));
+        }
+        let playoff_teams = playoff_teams.unwrap_or(Self::standard_playoff_teams(teams));
+        if !PLAYOFF_OPTIONS.contains(&playoff_teams) || playoff_teams >= teams {
+            return Err(format!(
+                "a {teams}-team league's playoffs take {:?} teams, not {playoff_teams}",
+                PLAYOFF_OPTIONS
+                    .iter()
+                    .filter(|&&n| n < teams)
+                    .collect::<Vec<_>>()
+            ));
+        }
         let c = Self {
             teams,
             divisions: teams / 4,
-            playoff_teams: if teams >= 16 { 8 } else { 4 },
+            playoff_teams,
             draft_rounds: rounds,
+            games,
         };
         c.validate()?;
         Ok(c)
@@ -62,9 +108,14 @@ impl LeagueConfig {
         self.teams / self.divisions
     }
 
-    /// Full round robin (teams − 1) plus a second meeting with each division rival.
-    pub fn regular_season_games(&self) -> usize {
+    /// The standard season: a full round robin (teams − 1) plus a second
+    /// meeting with each division rival.
+    pub fn standard_games(&self) -> usize {
         (self.teams - 1) + (self.division_size() - 1)
+    }
+
+    pub fn regular_season_games(&self) -> usize {
+        self.games.unwrap_or(self.standard_games())
     }
 
     pub fn playoff_rounds(&self) -> usize {
@@ -109,6 +160,13 @@ mod tests {
             LeagueConfig::standard()
         );
         assert!(LeagueConfig::sized(10, 9).is_err());
+        let c = LeagueConfig::custom(8, 9, Some(6), Some(2)).unwrap();
+        assert_eq!((c.regular_season_games(), c.playoff_rounds()), (6, 1));
+        assert!(
+            LeagueConfig::custom(8, 9, None, Some(8)).is_err(),
+            "all eight"
+        );
+        assert!(LeagueConfig::custom(12, 9, Some(13), None).is_err());
         assert_eq!(LeagueConfig::sized(16, 9).unwrap().playoff_rounds(), 3);
     }
 

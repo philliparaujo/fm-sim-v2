@@ -5,7 +5,9 @@
   // ahead, last week's players and plays of the week, and the division. At
   // the end of the run: the champion, the awards, and your entry in the
   // hall of fame (P5).
+  import GameLine from "../components/GameLine.svelte";
   import Ovr from "../components/Ovr.svelte";
+  import PlayItem from "../components/PlayItem.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import { addHall } from "../lib/store";
@@ -21,6 +23,7 @@
     POSITION_KEYS,
     ratings,
     playoffRounds,
+    roundLabel,
     record,
     statLine,
     type Awards,
@@ -122,13 +125,17 @@
   const intensityMatters = $derived(st.injuries || st.fatigue);
   const ptsOf = (id: number, l: PlayerLine) => points(l, session.names[String(id)]?.[2] ?? "").toFixed(1);
   const schedule = $derived(after(rev, () => parse<Schedule>(session.league.schedule())));
+  /** Your games from last week's on. */
   const ahead = $derived(
     st.stage === "Regular"
       ? schedule.games
-          .filter((g) => g.week >= st.week && (g.home === session.human || g.away === session.human))
+          .filter((g) => g.week >= st.week - 1 && (g.home === session.human || g.away === session.human))
           .sort((a, b) => a.week - b.week)
       : [],
   );
+  type Score = [number, number | null, number, number, [number, number]];
+  const scores = $derived(after(rev, () => parse<Score[]>(session.league.scores())));
+  const scoreOf = (week: number, home: number) => scores.find((x) => x[1] === null && x[0] === week && x[2] === home)?.[4] ?? null;
   const recordOf = (t: number) => {
     const s = standings.find((x) => x.team === t);
     return s ? record([s.wins, s.losses, s.ties]) : "0-0";
@@ -201,13 +208,12 @@
   }
 
   // ---- The end of the run ----
-  type Score = [number, number | null, number, number, [number, number]];
   function finish(): string {
     if (st.champion === session.human) return "Champions";
     if (!st.seeds.includes(session.human)) return "Missed the playoffs";
-    const scores = parse<Score[]>(session.league.scores());
     const last = scores.filter((g) => g[1] !== null && (g[2] === session.human || g[3] === session.human)).pop();
-    return last && last[1] !== null && last[1] >= 1 ? "Lost in the final" : "Lost in the semifinals";
+    const rounds = playoffRounds(st.playoffTeams || 4);
+    return `Lost in the ${roundLabel(last?.[1] ?? 0, rounds).toLowerCase()}`;
   }
   const AWARDS: [PlayerAward, string][] = [
     ["mvp", "MVP"],
@@ -470,18 +476,10 @@
           <section class="felt-panel">
             <h2 class="bc">Schedule</h2>
             <div class="sched">
-              {#each ahead.slice(0, 6) as g (g.week)}
-                {@const home = g.home === session.human}
-                {@const opp = session.teams[home ? g.away : g.home]}
-                <div class="game" class:now={g.week === st.week}>
-                  <span class="muted wk">Wk {g.week + 1}</span>
-                  <span class="vs">{home ? "vs" : "at"}</span>
-                  <TeamTag team={opp} />
-                  <span class="muted">{recordOf(opp.id)}</span>
-                  {#if session.divisional(session.human, opp.id)}<span class="div-tag" title="Division game">DIV</span>{/if}
-                </div>
+              {#each ahead.slice(0, 7) as g (g.week)}
+                <GameLine {session} home={g.home} away={g.away} score={scoreOf(g.week, g.home)} label="Wk {g.week + 1}" active={g.week === st.week} />
               {/each}
-              {#if ahead.length > 6}<div class="muted small">…and {ahead.length - 6} more</div>{/if}
+              {#if ahead.length > 7}<div class="muted small">…and {ahead.length - 7} more</div>{/if}
             </div>
           </section>
         {/if}
@@ -519,12 +517,14 @@
           <section class="felt-panel">
             <h2 class="bc">Plays of the week <span class="muted small">{weekPlays[0].label}</span></h2>
             {#each weekPlays as p, k (p.i)}
-              <button class="wplay" onclick={() => onplays(p.i)}>
-                <span class="rank bc">{k + 1}</span>
-                <TeamTag team={session.teams[p.team]} />
-                <span class="what"><b>{p.reason}</b> <span class="muted">Q{p.record.period} {p.record.clock}</span><br /><small>{namedSummary(session, p.record.summary, p.roles)}</small></span>
-                <span class="go">▶</span>
-              </button>
+              <PlayItem
+                team={session.teams[p.team]}
+                rank={k + 1}
+                reason={p.reason}
+                when="Q{p.record.period} {p.record.clock}"
+                summary={namedSummary(session, p.record.summary, p.roles)}
+                onclick={() => onplays(p.i)}
+              />
             {/each}
           </section>
         {/if}
@@ -591,18 +591,10 @@
     {#if locked}<p class="muted small">Watch other games after practice.</p>{/if}
     <div class="around">
       {#each otherGames as [[home, away], k] (k)}
-        {@const h = session.teams[home]}
-        {@const a = session.teams[away]}
-        <div class="around-game">
-          <TeamTag team={a} /> <span class="muted">{recordOf(away)}</span>
-          <span class="muted">at</span>
-          <TeamTag team={h} /> <span class="muted">{recordOf(home)}</span>
-          {#if st.stage === "Regular" && session.divisional(home, away)}<span class="div-tag" title="Division game">DIV</span>{/if}
-          <span class="watch-buttons">
-            <button disabled={locked || busy} onclick={() => watchOther(k, "full")}>Watch</button>
-            <button disabled={locked || busy} onclick={() => watchOther(k, "key")}>Key moments</button>
-          </span>
-        </div>
+        <GameLine {session} {home} {away} records={[recordOf(home), recordOf(away)]} division={st.stage === "Regular"}>
+          <button disabled={locked || busy} onclick={() => watchOther(k, "full")}>Watch</button>
+          <button disabled={locked || busy} onclick={() => watchOther(k, "key")}>Key moments</button>
+        </GameLine>
       {/each}
     </div>
   {/if}
@@ -658,26 +650,9 @@
     line-height: 1;
   }
   .around {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
     margin-bottom: 0.6rem;
   }
-  .around-game {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.3rem 0.5rem;
-    background: rgba(0, 0, 0, 0.2);
-    border-radius: 4px;
-  }
-  .around-game .watch-buttons {
-    margin-left: auto;
-    display: flex;
-    gap: 0.3rem;
-  }
-  .around-game .watch-buttons button {
+  .around :global(.actions button) {
     padding: 0.15rem 0.5rem;
     font-size: 0.85rem;
   }
@@ -729,37 +704,12 @@
   td.neg {
     color: #f08a7a;
   }
-  .wplay {
-    display: grid;
-    grid-template-columns: 1.1rem auto 1fr auto;
-    gap: 0.45rem;
-    align-items: center;
-    width: 100%;
-    margin-bottom: 0.25rem;
-    padding: 0.3rem 0.45rem;
-    text-align: left;
-    background: rgba(0, 0, 0, 0.22);
-    font-size: 0.85rem;
-  }
-  .wplay .rank,
-  .wplay .go {
-    color: var(--gold);
-  }
-  .wplay small {
-    color: var(--muted);
-  }
   .fp {
     margin-left: 0.3rem;
     font-size: 0.8rem;
   }
   .fp b {
     color: var(--gold);
-  }
-  .wk {
-    min-width: 2.6rem;
-  }
-  .vs {
-    min-width: 1.2rem;
   }
   .summary {
     display: grid;
@@ -934,20 +884,6 @@
   .line {
     font-size: 0.75rem;
     white-space: normal;
-  }
-  .sched {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-  }
-  .game {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: 0.88rem;
-  }
-  .game.now {
-    color: var(--gold);
   }
   .pow {
     padding: 0.25rem 0;

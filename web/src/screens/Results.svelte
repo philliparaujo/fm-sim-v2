@@ -1,8 +1,10 @@
 <script lang="ts">
   // After a week: a box score (yours first; click any game around the
-  // league to open its box score instead) and every other score.
+  // league to open its box score instead) and every score, with each
+  // team's record after it.
   import BoxScore from "../components/BoxScore.svelte";
-  import { ink, playoffRounds, roundLabel, type GameResult, type Session } from "../lib/league";
+  import GameLine from "../components/GameLine.svelte";
+  import { playoffRounds, roundLabel, type GameResult, type Session } from "../lib/league";
 
   type Props = { session: Session; results: GameResult[]; oncontinue: () => void };
   let { session, results, oncontinue }: Props = $props();
@@ -44,19 +46,16 @@
       <section class="felt-panel">
         <h2 class="bc">Around the league <span class="muted small">click a game for its box score</span></h2>
         {#each results as g (g.home)}
-          {@const h = session.teams[g.home]}
-          {@const a = session.teams[g.away]}
-          {@const [hc, ac] = session.colors(g.home, g.away)}
-          <button class="game" class:on={g === shown} class:me={g === mine} onclick={() => (picked = g)}>
-            <span class="t" style:background={ac} style:color={ink(ac)}>{a.abbr}</span>
-            <b class:win={g.score[1] > g.score[0]}>{g.score[1]}</b>
-            <span class="at">at</span>
-            <span class="t" style:background={hc} style:color={ink(hc)}>{h.abbr}</span>
-            <b class:win={g.score[0] > g.score[1]}>{g.score[0]}</b>
-            {#if g.periods > 4}<span class="muted">OT</span>{/if}
-            {#if session.divisional(g.home, g.away)}<span class="div-tag" title="Division game">DIV</span>{/if}
-            {#if g === mine}<span class="you">You</span>{/if}
-          </button>
+          <GameLine
+            {session}
+            home={g.home}
+            away={g.away}
+            score={g.score}
+            ot={g.periods > 4}
+            division={g.round === null}
+            active={g === shown}
+            onclick={() => (picked = g)}
+          />
         {/each}
       </section>
     </aside>
@@ -109,50 +108,9 @@
     flex-direction: column;
     gap: 1rem;
   }
-  .game {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    width: 100%;
-    margin-bottom: 0.2rem;
-    padding: 0.25rem 0.4rem;
-    font-variant-numeric: tabular-nums;
-    text-align: left;
-    background: rgba(0, 0, 0, 0.2);
-    border: 1px solid transparent;
-  }
-  .game.on {
-    outline: 2px solid var(--gold);
-    outline-offset: -2px;
-    background: rgba(227, 182, 76, 0.12);
-  }
-  .you {
-    margin-left: auto;
-    font-size: 0.7rem;
-    color: var(--gold);
-  }
   .small {
     font-size: 0.72rem;
     font-family: system-ui, sans-serif;
-  }
-  .t {
-    padding: 0 0.35rem;
-    border-radius: 2px;
-    font-weight: 700;
-    min-width: 2.8rem;
-    text-align: center;
-  }
-  .game b {
-    min-width: 1.6rem;
-    text-align: right;
-    color: var(--muted);
-  }
-  .game b.win {
-    color: #fff;
-  }
-  .at {
-    color: var(--muted);
-    font-size: 0.8rem;
   }
   @media (max-width: 820px) {
     .cols {

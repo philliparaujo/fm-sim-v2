@@ -1,11 +1,14 @@
 <script lang="ts">
   // A game's box score: the line score, the team stats side by side, and
   // each side's players: a summary (the starting QB, the leading rusher and
-  // the two leading receivers), then passing, rushing, receiving, defense
-  // and kicking, with each player's OVR. Teams show in the colors they wore
-  // on the field, as on the score bug.
-  import { ink, type PlayerLine, type Session, type TeamStats } from "../lib/league";
+  // the two leading receivers), then passing, rushing, receiving, defense,
+  // kicking and returns in the season tables' columns (`statcols`), with
+  // each player's OVR and fantasy-style points. Teams show in the colors
+  // they wore on the field, as on the score bug.
+  import { points, type PlayerLine, type Session, type TeamStats } from "../lib/league";
+  import { fmt, STAT_CATS } from "../lib/statcols";
   import Ovr from "./Ovr.svelte";
+  import TeamTag from "./TeamTag.svelte";
 
   type Props = {
     session: Session;
@@ -35,88 +38,15 @@
     ["4th down", (s) => pct(s.fourth_conversions, s.fourth_downs)],
     ["Turnovers", (s) => `${s.interceptions + s.fumbles_lost}`],
     ["Fumbles–lost", (s) => `${s.fumbles ?? 0}-${s.fumbles_lost}`],
+    ["Red zone TDs", (s) => pct(s.red_zone_tds ?? 0, s.red_zone_trips ?? 0)],
     ["Punts", (s) => (s.punts ? `${s.punts}, ${(s.punt_yards / s.punts).toFixed(1)} avg` : "0")],
     ["Field goals", (s) => pct(s.fg_made, s.fg_attempts)],
     ["Returns", (s) => `${s.kick_returns + s.punt_returns}-${n(s.kick_return_yards + s.punt_return_yards)}`],
     ["Possession", (s) => time(s.possession)],
   ];
 
-  type Section = { title: string; cols: [string, (l: PlayerLine) => string][]; keep: (l: PlayerLine) => boolean; sort: (l: PlayerLine) => number };
-  const SECTIONS: Section[] = [
-    {
-      title: "Passing",
-      keep: (l) => l.pass_attempts > 0,
-      sort: (l) => l.pass_attempts,
-      cols: [
-        ["C/Att", (l) => `${l.completions}/${l.pass_attempts}`],
-        ["Yds", (l) => `${n(l.pass_yards)}`],
-        ["TD", (l) => `${l.pass_tds}`],
-        ["Int", (l) => `${l.interceptions_thrown}`],
-        ["Sk", (l) => `${l.sacked}`],
-      ],
-    },
-    {
-      title: "Rushing",
-      keep: (l) => l.rushes > 0,
-      sort: (l) => l.rush_yards,
-      cols: [
-        ["Car", (l) => `${l.rushes}`],
-        ["Yds", (l) => `${n(l.rush_yards)}`],
-        ["Avg", (l) => (l.rush_yards / l.rushes).toFixed(1)],
-        ["TD", (l) => `${l.rush_tds}`],
-        ["Long", (l) => `${n(l.rush_long)}`],
-      ],
-    },
-    {
-      title: "Receiving",
-      keep: (l) => l.targets > 0,
-      sort: (l) => l.receiving_yards,
-      cols: [
-        ["Tgt", (l) => `${l.targets}`],
-        ["Rec", (l) => `${l.receptions}`],
-        ["Yds", (l) => `${n(l.receiving_yards)}`],
-        ["TD", (l) => `${l.receiving_tds}`],
-        ["Long", (l) => `${n(l.receiving_long)}`],
-        ["YAC", (l) => `${n(l.yards_after_catch)}`],
-      ],
-    },
-    {
-      title: "Defense",
-      keep: (l) => l.tackles + l.sacks + l.interceptions + l.passes_defended + l.forced_fumbles > 0,
-      sort: (l) => l.tackles + 3 * l.sacks + 4 * l.interceptions,
-      cols: [
-        ["Tkl", (l) => `${l.tackles}`],
-        ["TFL", (l) => `${l.tackles_for_loss}`],
-        ["Sk", (l) => `${l.sacks}`],
-        ["Int", (l) => `${l.interceptions}`],
-        ["PD", (l) => `${l.passes_defended}`],
-      ],
-    },
-    {
-      title: "Kicking",
-      keep: (l) => l.fg_attempts + l.xp_attempts + l.punts > 0,
-      sort: (l) => l.fg_attempts + l.punts,
-      cols: [
-        ["FG", (l) => pct(l.fg_made, l.fg_attempts)],
-        ["XP", (l) => pct(l.xp_made, l.xp_attempts)],
-        ["Long", (l) => `${n(l.fg_long)}`],
-        ["Punts", (l) => `${l.punts}`],
-        ["Avg", (l) => (l.punts ? (l.punt_yards / l.punts).toFixed(1) : "–")],
-      ],
-    },
-    {
-      title: "Returns",
-      keep: (l) => l.kick_returns + l.punt_returns > 0,
-      sort: (l) => l.kick_return_yards + l.punt_return_yards,
-      cols: [
-        ["KR", (l) => `${l.kick_returns}-${n(l.kick_return_yards)}`],
-        ["PR", (l) => `${l.punt_returns}-${n(l.punt_return_yards)}`],
-        ["TD", (l) => `${l.return_tds}`],
-        ["", () => ""],
-        ["", () => ""],
-      ],
-    },
-  ];
+  /** A game's columns: the season tables' own, less the per-game ones. */
+  const SECTIONS = STAT_CATS.map((c) => ({ ...c, cols: c.cols.filter((x) => !x.season) }));
   /** The tab: -1 is the summary. */
   let section = $state(-1);
 
@@ -159,7 +89,7 @@
     <tbody>
       {#each [0, 1] as side (side)}
         <tr>
-          <td><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span></td>
+          <td><TeamTag team={t[side]} color={worn[side]} /></td>
           {#each Array.from({ length: periods }, (_, i) => i) as p (p)}<td>{stats[side].by_period[p] ?? 0}</td>{/each}
           <td><b>{score[side]}</b></td>
         </tr>
@@ -171,7 +101,7 @@
     <thead>
       <tr>
         <th></th>
-        {#each [0, 1] as side (side)}<th><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span></th>{/each}
+        {#each [0, 1] as side (side)}<th><TeamTag team={t[side]} color={worn[side]} /></th>{/each}
       </tr>
     </thead>
     <tbody>
@@ -183,8 +113,8 @@
 
   <div class="tabs">
     <button class:active={section === -1} onclick={() => (section = -1)}>Summary</button>
-    {#each SECTIONS as s, k (s.title)}
-      <button class:active={section === k} onclick={() => (section = k)}>{s.title}</button>
+    {#each SECTIONS as s, k (s.key)}
+      <button class:active={section === k} onclick={() => (section = k)}>{s.label}</button>
     {/each}
   </div>
   {#if section === -1}
@@ -192,7 +122,7 @@
       <table class="stats players summary">
         <thead>
           <tr>
-            <th colspan="2"><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span> leaders</th>
+            <th colspan="2"><TeamTag team={t[side]} color={worn[side]} /> leaders</th>
             <th>OVR</th>
             <th></th>
           </tr>
@@ -215,22 +145,26 @@
   {:else}
   {#each [0, 1] as side (side)}
     {@const s = SECTIONS[section]}
-    {@const rows = lines[side].filter(s.keep).sort((a, b) => s.sort(b) - s.sort(a))}
+    {@const sortCol = s.cols.find((c) => c.key === s.sort)}
+    {@const rows = lines[side].filter(s.has).sort((a, b) => (sortCol ? sortCol.get(b) - sortCol.get(a) : 0))}
     <table class="stats players">
       <thead>
         <tr>
-          <th><span class="team" style:background={worn[side]} style:color={ink(worn[side])}>{t[side].abbr}</span> {s.title}</th>
+          <th><TeamTag team={t[side]} color={worn[side]} /> {s.label}</th>
           <th>OVR</th>
-          {#each s.cols as [h], k (k)}<th>{h}</th>{/each}
+          {#each s.cols as c (c.key)}<th title={c.title ?? ""}>{c.label}</th>{/each}
+          <th class="pts" title="Fantasy-style points">Pts</th>
         </tr>
       </thead>
       <tbody>
         {#each rows as l (l.id)}
           {@const o = session.ovr(l.id)}
+          {@const pos = session.names[String(l.id)]?.[2] ?? ""}
           <tr>
-            <td>{session.name(l.id)} <span class="muted">{session.names[String(l.id)]?.[2] ?? ""}</span></td>
+            <td>{session.name(l.id)} <span class="muted">{pos}</span></td>
             <td>{#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}</td>
-            {#each s.cols as [, f], k (k)}<td>{f(l)}</td>{/each}
+            {#each s.cols as c (c.key)}<td>{fmt(c.get(l), c.digits)}</td>{/each}
+            <td class="pts">{points(l, pos).toFixed(1)}</td>
           </tr>
         {:else}
           <tr><td class="muted">None</td></tr>
@@ -247,13 +181,8 @@
     flex-direction: column;
     gap: 0.8rem;
   }
-  .team {
-    display: inline-block;
-    min-width: 2.6rem;
-    padding: 0.05rem 0.4rem;
-    border-radius: 3px;
-    font-weight: 800;
-    text-align: center;
+  .pts {
+    color: var(--gold);
   }
   .tabs {
     display: flex;

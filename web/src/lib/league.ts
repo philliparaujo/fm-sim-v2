@@ -84,6 +84,8 @@ export type PlayerView = {
   sections?: { group: string; key: boolean; grade: string; pct: number }[];
   /** A ball carrier's unlockable moves: [rating, needed, his] for each requirement. */
   moveList?: { name: string; has: boolean; about: string; needs: [string, number, number][] }[];
+  /** The season's practice: his OVR at the start, each rating's gain (0–100 scale) and the moves he learned. Null for saves that didn't keep his start. */
+  gains?: { ovr: number; ratings: { attr: string; gain: number }[]; moves: string[] } | null;
   season?: PlayerLine | null;
   postseason?: PlayerLine | null;
 };

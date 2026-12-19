@@ -1,6 +1,9 @@
-// Paints the field markings onto a canvas used as the turf texture.
-// Texture space matches sim space: x along the field, y sideline to sideline
-// (y = 0 is the top sideline in the All-22 view).
+// Paints the field markings onto a canvas used as the turf texture: stripes,
+// lines, hashes, yard numbers with arrows toward the nearer goal line, and,
+// for a league game, the home team's end zones (its color and name) and its
+// abbreviation at midfield. Texture space matches sim space: x along the
+// field, y sideline to sideline (y = 0 is the top sideline in the All-22
+// view).
 
 import type { FieldDims } from "../lib/sim";
 
@@ -11,7 +14,10 @@ const TURF_B = "#2a6231";
 const ENDZONE = "#1d4f45";
 const LINE = "rgba(255,255,255,0.92)";
 
-export function paintField(field: FieldDims): HTMLCanvasElement {
+/** The home team, to paint its end zones and midfield. */
+export type FieldBrand = { abbr: string; name: string; colors: [string, string] };
+
+export function paintField(field: FieldDims, brand: FieldBrand | null = null): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(field.length * PX_PER_YARD);
   canvas.height = Math.round(field.width * PX_PER_YARD);
@@ -27,9 +33,54 @@ export function paintField(field: FieldDims): HTMLCanvasElement {
     ctx.fillStyle = i % 2 === 0 ? TURF_A : TURF_B;
     ctx.fillRect(px(x), 0, px(5), canvas.height);
   }
-  ctx.fillStyle = ENDZONE;
+  ctx.fillStyle = brand ? brand.colors[0] : ENDZONE;
   ctx.fillRect(0, 0, px(field.endzone), canvas.height);
   ctx.fillRect(px(goalRight), 0, px(field.endzone), canvas.height);
+  if (brand) {
+    // The name runs along each end zone, reading toward the field.
+    ctx.save();
+    ctx.fillStyle = brand.colors[1];
+    ctx.strokeStyle = "rgba(255,255,255,0.85)";
+    ctx.lineWidth = px(0.12);
+    ctx.font = `800 ${px(field.endzone * 0.55)}px "Barlow Condensed", "Arial Narrow", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const name = brand.name.toUpperCase();
+    for (const [x, turn] of [
+      [field.endzone / 2, -Math.PI / 2],
+      [field.length - field.endzone / 2, Math.PI / 2],
+    ] as const) {
+      ctx.save();
+      ctx.translate(px(x), canvas.height / 2);
+      ctx.rotate(turn);
+      const fit = Math.min(1, (px(field.width) * 0.8) / ctx.measureText(name).width);
+      ctx.scale(fit, 1);
+      ctx.fillText(name, 0, 0);
+      ctx.strokeText(name, 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+    // Midfield: the abbreviation in a ring.
+    const mid = px(field.length / 2);
+    const r = px(5.5);
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = brand.colors[0];
+    ctx.beginPath();
+    ctx.arc(mid, canvas.height / 2, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = px(0.35);
+    ctx.strokeStyle = brand.colors[1];
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 ${px(4.2)}px "Barlow Condensed", "Arial Narrow", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    // Reads from the near (bottom) sideline, like the yard numbers there.
+    ctx.fillText(brand.abbr, mid, canvas.height / 2 + px(0.2));
+    ctx.restore();
+  }
 
   ctx.strokeStyle = LINE;
   const line = (x0: number, y0: number, x1: number, y1: number, widthYards: number) => {
@@ -69,9 +120,24 @@ export function paintField(field: FieldDims): HTMLCanvasElement {
     const x = px(goalLeft + yl);
     drawNumber(ctx, label, x, px(field.width - 9), 0);
     drawNumber(ctx, label, x, px(9), Math.PI);
+    // Arrows point to the nearer goal line (none at midfield).
+    if (yl !== 50) {
+      const toward = yl < 50 ? -1 : 1;
+      for (const y of [field.width - 9, 9]) arrow(ctx, x + toward * px(2.15), px(y + (y > field.width / 2 ? -0.55 : 0.55)), toward, px(0.45));
+    }
   }
 
   return canvas;
+}
+
+/** A small triangle pointing along x (`toward` ±1), `size` from tip to base. */
+function arrow(ctx: CanvasRenderingContext2D, x: number, y: number, toward: number, size: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + toward * size, y);
+  ctx.lineTo(x, y - size * 0.6);
+  ctx.lineTo(x, y + size * 0.6);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function drawNumber(

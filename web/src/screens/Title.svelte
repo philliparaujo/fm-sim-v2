@@ -1,6 +1,7 @@
 <script lang="ts">
   // Title: continue a saved run, start a new one (seed, team, and the
-  // league's settings: its size, the draft's length, injuries, fatigue),
+  // league's settings: its size, the season's length, the playoff bracket,
+  // the draft's length, injuries, fatigue),
   // and the hall of fame (P5).
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
@@ -17,9 +18,22 @@
   let pick = $state<number | null>(null);
   let injuries = $state(true);
   let fatigue = $state(true);
-  const options = parse<{ teams: number[]; rounds: number[]; standard: [number, number] }>(League.leagueOptions());
+  const options = parse<{
+    teams: number[];
+    rounds: number[];
+    games: number[];
+    playoffs: number[];
+    standard: [number, number];
+    byTeams: Record<string, [number, number]>;
+  }>(League.leagueOptions());
   let size = $state(options.standard[0]);
   let rounds = $state(options.standard[1]);
+  // 0: the standard for the league's size.
+  let games = $state(0);
+  let playoffs = $state(0);
+  const standardGames = $derived(options.byTeams[size]?.[0] ?? 14);
+  const standardPlayoffs = $derived(options.byTeams[size]?.[1] ?? 4);
+  const playoffChoices = $derived(options.playoffs.filter((n) => n < size));
   let busy = $state(false);
 
   async function refresh() {
@@ -31,7 +45,8 @@
   }
 
   function preview() {
-    const l = League.create(BigInt(Math.max(0, Math.floor(seed))), -1, size, rounds);
+    if (playoffs >= size) playoffs = 0;
+    const l = League.create(BigInt(Math.max(0, Math.floor(seed))), -1, size, rounds, games, playoffs);
     teams = parse<Team[]>(l.teams());
     l.free();
     pick = null;
@@ -42,7 +57,7 @@
     busy = true;
     try {
       const s = Math.max(0, Math.floor(seed));
-      const league = League.create(BigInt(s), pick, size, rounds);
+      const league = League.create(BigInt(s), pick, size, rounds, games, playoffs);
       league.setInjuries(injuries);
       league.setFatigue(fatigue);
       const session = new Session(league, await newSlot(), s);
@@ -127,7 +142,21 @@
         <label
           >Teams
           <select bind:value={size} onchange={preview}>
-            {#each options.teams as n (n)}<option value={n}>{n} ({n / 4} divisions, {n >= 16 ? 8 : 4}-team playoff)</option>{/each}
+            {#each options.teams as n (n)}<option value={n}>{n} ({n / 4} divisions)</option>{/each}
+          </select>
+        </label>
+        <label
+          >Season
+          <select bind:value={games} onchange={preview}>
+            <option value={0}>{standardGames} games (standard)</option>
+            {#each options.games.filter((n) => n !== standardGames) as n (n)}<option value={n}>{n} games</option>{/each}
+          </select>
+        </label>
+        <label
+          >Playoffs
+          <select bind:value={playoffs} onchange={preview}>
+            <option value={0}>{standardPlayoffs} teams (standard)</option>
+            {#each playoffChoices.filter((n) => n !== standardPlayoffs) as n (n)}<option value={n}>{n} teams</option>{/each}
           </select>
         </label>
         <label

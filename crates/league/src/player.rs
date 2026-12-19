@@ -81,6 +81,20 @@ pub struct Player {
     pub drafted: Option<DraftSlot>,
     /// Games still to miss through injury.
     pub out: u8,
+    /// His ratings when he was made, which is where his season started:
+    /// only practice changes them. Empty in saves from before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start: Vec<f32>,
+}
+
+/// A player's season of practice ([`Player::season_gains`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeasonGains {
+    /// His OVR at the start, at his position now.
+    pub ovr: u8,
+    /// Each rating that grew, and by how much (0–1 scale).
+    pub attrs: Vec<(Attr, f32)>,
+    pub moves: Vec<Move>,
 }
 
 impl Player {
@@ -122,6 +136,7 @@ impl Player {
             rookie: false,
             drafted: None,
             out: 0,
+            start: r.to_vec(),
         };
         p.unlock();
         p
@@ -152,6 +167,33 @@ impl Player {
 
     pub fn ovr(&self) -> u8 {
         ratings::ovr(self.position, &self.ratings)
+    }
+
+    /// His ratings at the season's start, if the save kept them.
+    pub fn start_ratings(&self) -> Option<Ratings> {
+        self.start.clone().try_into().ok()
+    }
+
+    /// What the season has done for him. `None` if the save didn't keep
+    /// his start.
+    pub fn season_gains(&self) -> Option<SeasonGains> {
+        let start = self.start_ratings()?;
+        let attrs = Attr::ALL
+            .iter()
+            .map(|&a| (a, self.rating(a) - start[a as usize]))
+            .filter(|&(_, g)| g > 1e-6)
+            .collect();
+        let moves = self
+            .moves
+            .iter()
+            .copied()
+            .filter(|m| !m.earned(&start))
+            .collect();
+        Some(SeasonGains {
+            ovr: ratings::ovr(self.position, &start),
+            attrs,
+            moves,
+        })
     }
 
     /// The position as shown: DE and DT, OT, OG and C for the lines.

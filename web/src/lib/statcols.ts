@@ -1,0 +1,127 @@
+// The stat columns every table uses, the season's and a game's box score
+// alike: each category (passing, rushing, receiving, defense, kicking,
+// returns) with who has a line in it, its default sort, and its columns.
+// A column marked `season` (per game) only makes sense over a season.
+
+import type { PlayerLine } from "./league";
+
+export type Col = { key: string; label: string; get: (l: PlayerLine) => number; digits?: number; title?: string; season?: boolean };
+export type Cat = { key: string; label: string; has: (l: PlayerLine) => boolean; sort: string; cols: Col[] };
+export const v = (l: PlayerLine, k: string) => l[k] ?? 0;
+export const per = (a: number, b: number) => (b ? a / b : 0);
+/** NFL passer rating. */
+export function rating(l: PlayerLine): number {
+  const att = v(l, "pass_attempts");
+  if (!att) return 0;
+  const c = (x: number) => Math.max(0, Math.min(2.375, x));
+  const a = c((v(l, "completions") / att - 0.3) * 5);
+  const b = c((v(l, "pass_yards") / att - 3) * 0.25);
+  const t = c((v(l, "pass_tds") / att) * 20);
+  const i = c(2.375 - (v(l, "interceptions_thrown") / att) * 25);
+  return ((a + b + t + i) / 6) * 100;
+}
+const col = (key: string, label: string, digits = 0, title?: string): Col => ({ key, label, get: (l) => v(l, key), digits, title });
+
+export const STAT_CATS: Cat[] = [
+  {
+    key: "passing",
+    label: "Passing",
+    has: (l) => v(l, "pass_attempts") > 0,
+    sort: "pass_yards",
+    cols: [
+      col("completions", "Cmp"),
+      col("pass_attempts", "Att"),
+      { key: "pct", label: "Pct", get: (l) => 100 * per(v(l, "completions"), v(l, "pass_attempts")), digits: 1 },
+      col("pass_yards", "Yds"),
+      { key: "ypa", label: "Y/A", get: (l) => per(v(l, "pass_yards"), v(l, "pass_attempts")), digits: 1 },
+      col("pass_tds", "TD"),
+      col("interceptions_thrown", "INT"),
+      col("sacked", "Sk", 0, "Times sacked"),
+      { key: "rate", label: "Rate", get: rating, digits: 1, title: "Passer rating" },
+      { key: "ypg", label: "Yds/G", get: (l) => per(v(l, "pass_yards"), l.games), digits: 1, season: true },
+    ],
+  },
+  {
+    key: "rushing",
+    label: "Rushing",
+    has: (l) => v(l, "rushes") > 0,
+    sort: "rush_yards",
+    cols: [
+      col("rushes", "Att"),
+      col("rush_yards", "Yds"),
+      { key: "ypc", label: "Avg", get: (l) => per(v(l, "rush_yards"), v(l, "rushes")), digits: 1 },
+      col("rush_tds", "TD"),
+      col("rush_long", "Long"),
+      col("fumbles", "Fum"),
+      { key: "ypg", label: "Yds/G", get: (l) => per(v(l, "rush_yards"), l.games), digits: 1, season: true },
+    ],
+  },
+  {
+    key: "receiving",
+    label: "Receiving",
+    has: (l) => v(l, "targets") > 0,
+    sort: "receiving_yards",
+    cols: [
+      col("targets", "Tgt"),
+      col("receptions", "Rec"),
+      col("receiving_yards", "Yds"),
+      { key: "ypr", label: "Avg", get: (l) => per(v(l, "receiving_yards"), v(l, "receptions")), digits: 1 },
+      col("receiving_tds", "TD"),
+      col("receiving_long", "Long"),
+      col("yards_after_catch", "YAC"),
+      col("drops", "Drops"),
+      { key: "ypg", label: "Yds/G", get: (l) => per(v(l, "receiving_yards"), l.games), digits: 1, season: true },
+    ],
+  },
+  {
+    key: "defense",
+    label: "Defense",
+    has: (l) => v(l, "tackles") + v(l, "sacks") + v(l, "interceptions") + v(l, "passes_defended") > 0,
+    sort: "tackles",
+    cols: [
+      col("tackles", "Tkl"),
+      col("tackles_for_loss", "TFL"),
+      col("sacks", "Sk"),
+      col("pressures", "Pres", 0, "Pressures"),
+      col("interceptions", "INT"),
+      col("passes_defended", "PD", 0, "Passes defended"),
+      col("forced_fumbles", "FF"),
+      col("fumble_recoveries", "FR"),
+      col("defensive_tds", "TD"),
+    ],
+  },
+  {
+    key: "kicking",
+    label: "Kicking",
+    has: (l) => v(l, "fg_attempts") + v(l, "xp_attempts") + v(l, "punts") > 0,
+    sort: "fg_made",
+    cols: [
+      col("fg_made", "FGM"),
+      col("fg_attempts", "FGA"),
+      { key: "fgpct", label: "FG%", get: (l) => 100 * per(v(l, "fg_made"), v(l, "fg_attempts")), digits: 1 },
+      col("fg_long", "Long"),
+      col("xp_made", "XPM"),
+      col("xp_attempts", "XPA"),
+      col("punts", "Punts"),
+      { key: "pavg", label: "P Avg", get: (l) => per(v(l, "punt_yards"), v(l, "punts")), digits: 1 },
+    ],
+  },
+  {
+    key: "returns",
+    label: "Returns",
+    has: (l) => v(l, "kick_returns") + v(l, "punt_returns") > 0,
+    sort: "kick_return_yards",
+    cols: [
+      col("kick_returns", "KR"),
+      col("kick_return_yards", "KR Yds"),
+      { key: "kravg", label: "KR Avg", get: (l) => per(v(l, "kick_return_yards"), v(l, "kick_returns")), digits: 1 },
+      col("punt_returns", "PR"),
+      col("punt_return_yards", "PR Yds"),
+      { key: "pravg", label: "PR Avg", get: (l) => per(v(l, "punt_return_yards"), v(l, "punt_returns")), digits: 1 },
+      col("return_tds", "TD"),
+    ],
+  },
+];
+
+/** A column's value as shown. */
+export const fmt = (x: number, digits = 0) => (digits ? x.toFixed(digits) : String(Math.round(x)));

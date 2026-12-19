@@ -77,6 +77,9 @@
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
   import BoxScore from "../components/BoxScore.svelte";
+  import PlayItem from "../components/PlayItem.svelte";
+  import ScoreBug from "../components/ScoreBug.svelte";
+  import TeamTag from "../components/TeamTag.svelte";
   import { sound } from "../lib/audio";
   import { describe } from "../lib/describe";
   import {
@@ -158,7 +161,7 @@
     const rec = record(session.teams[id]?.record);
     if (st.stage === "Playoffs") {
       const seed = st.seeds.indexOf(id);
-      return seed >= 0 ? `#${seed + 1} seed · ${rec}` : rec;
+      return seed >= 0 ? `#${seed + 1} · ${rec}` : rec;
     }
     return st.stage === "Regular" && st.week >= 1 ? rec : "";
   }
@@ -185,6 +188,7 @@
     colors = matchColors(session.teams[home], session.teams[away]);
     scene = new FieldScene(canvas, m);
     scene.setTeamColors(colors);
+    scene.setHome(session.teams[home] ?? null);
     scene.setMode(camera);
     scene.setOverlays(false);
     scene.setCallouts(true);
@@ -552,11 +556,6 @@
     };
   });
 
-  const periodLabel = (p: number) => (p <= 4 ? ["1ST", "2ND", "3RD", "4TH"][p - 1] : p === 5 ? "OT" : `${p - 4}OT`);
-  const clockLabel = (s: number) => {
-    const n = Math.max(0, Math.ceil(s));
-    return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
-  };
   const modeLabel = { full: "Live", key: "Key moments", highlights: "Highlights" } as const;
   const SPEEDS = [0.5, 1, 2, 4, 8];
 </script>
@@ -604,26 +603,19 @@
       {/if}
 
       <!-- The score bug. -->
-      <div class="bug bc">
-        {#each [1, 0] as k (k)}
-          <div class="side" class:mine={teams[k] === session.human} style:background={colors[k]} style:color={ink(colors[k])}>
-            {#if teams[k] === session.human}<span class="you" title="Your team">YOU</span>{/if}
-            <span class="name">
-              <span class="abbr">{t[k].abbr}</span>
-              {#if subs[k]}<span class="rec">{subs[k]}</span>{/if}
-            </span>
-            <span class="tos">
-              {#each [0, 1, 2] as n (n)}<i class:used={n >= info.timeouts[k]}></i>{/each}
-            </span>
-            <span class="pts">{board.score[k]}</span>
-            {#if board.possession === k && board.stage !== STAGE.final}<span class="ball">◆</span>{/if}
-          </div>
-        {/each}
-        <div class="clock">
-          {#if board.stage === STAGE.final && !clip}FINAL{:else}{periodLabel(board.period)} <b>{clockLabel(board.clock)}</b>{/if}
-        </div>
-        {#if board.stage !== STAGE.final || clip}<div class="down">{info.situation}</div>{/if}
-      </div>
+      <ScoreBug
+        teams={[t[0], t[1]]}
+        {colors}
+        score={[board.score[0], board.score[1]]}
+        period={board.period}
+        clock={board.clock}
+        final={board.stage === STAGE.final && !clip}
+        situation={info.situation}
+        timeouts={[info.timeouts[0], info.timeouts[1]]}
+        possession={board.possession}
+        {subs}
+        human={session.human}
+      />
 
       {#if feed.length && camera !== "all22"}
         <ol class="feed">{#each feed as line, k (k)}<li>{line}</li>{/each}</ol>
@@ -677,7 +669,7 @@
         <div class="sheet">
           <div class="score bc">
             {#each [1, 0] as k (k)}
-              <span class="team" style:background={colors[k]} style:color={ink(colors[k])}>{t[k].abbr} <b>{box.score[k]}</b></span>
+              <span class="team" style:background={colors[k]} style:color={ink(colors[k])}>{t[k].abbr} <b>{box.score[k]}</b>{#if subs[k]}<small>{subs[k]}</small>{/if}</span>
             {/each}
             <span class="label">Final</span>
           </div>
@@ -703,9 +695,14 @@
         {:else if panel === "reel"}
           <h3 class="bc">Highlights</h3>
           {#each reel as c, k (k)}
-            <button class="play" onclick={() => playClip(k)}>
-              <b>{c.reason}</b> · Q{c.record.period} {c.record.clock} · {t[c.record.team]?.abbr} · {named(c.record.summary, c.roles)}
-            </button>
+            <PlayItem
+              team={t[c.record.team]}
+              color={colors[c.record.team]}
+              reason={c.reason}
+              when="Q{c.record.period} {c.record.clock}"
+              summary={named(c.record.summary, c.roles)}
+              onclick={() => playClip(k)}
+            />
           {:else}
             <p class="muted">No highlights yet.</p>
           {/each}
@@ -715,7 +712,7 @@
           {#each [...log].reverse() as r (r.index)}
             <div class="pbp">
               <span class="muted">Q{r.period} {r.clock}</span>
-              <span class="chip" style:background={colors[r.team]}></span>
+              <TeamTag team={t[r.team]} color={colors[r.team]} />
               <span>{r.situation ? `${r.situation}: ` : ""}{r.play} — {r.summary}</span>
               <span class="num">{r.score[1]}-{r.score[0]}</span>
             </div>
@@ -838,102 +835,6 @@
     font-style: normal;
     margin: 0 0.2rem;
   }
-  .bug {
-    position: absolute;
-    left: 50%;
-    bottom: 0.8rem;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: stretch;
-    background: #111;
-    box-shadow: 0 4px 14px #000a;
-    font-size: 1.15rem;
-    white-space: nowrap;
-  }
-  .side {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    padding: 0.25rem 0.7rem;
-    min-width: 7.5rem;
-  }
-  .side .name {
-    display: flex;
-    flex-direction: column;
-    line-height: 1.05;
-  }
-  .side .abbr {
-    font-size: 1.25rem;
-    font-weight: 800;
-  }
-  .side .rec {
-    font-size: 0.68rem;
-    font-weight: 600;
-    opacity: 0.85;
-    white-space: nowrap;
-  }
-  .side .pts {
-    margin-left: auto;
-    font-size: 1.6rem;
-    font-weight: 800;
-    min-width: 1.6rem;
-    text-align: right;
-  }
-  .side.mine {
-    box-shadow: inset 0 -4px 0 var(--gold);
-  }
-  .side .you {
-    position: absolute;
-    left: 50%;
-    top: -1.25rem;
-    transform: translateX(-50%);
-    padding: 0 0.5rem;
-    background: var(--gold);
-    color: #111;
-    font-size: 0.8rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    line-height: 1.25rem;
-    border-radius: 3px 3px 0 0;
-  }
-  .side .ball {
-    position: absolute;
-    left: 0.15rem;
-    top: 0.05rem;
-    font-size: 0.6rem;
-    color: var(--gold);
-  }
-  .tos {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .tos i {
-    display: block;
-    width: 0.8rem;
-    height: 3px;
-    background: currentColor;
-  }
-  .tos i.used {
-    opacity: 0.2;
-  }
-  .clock {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0 0.8rem;
-    background: #1d2420;
-    color: #fff;
-  }
-  .down {
-    display: flex;
-    align-items: center;
-    padding: 0 0.8rem;
-    background: var(--gold);
-    color: #111;
-    font-weight: 700;
-  }
   .lower {
     position: absolute;
     left: 50%;
@@ -1053,7 +954,14 @@
     margin-bottom: 0.7rem;
   }
   .score .team {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
     padding: 0.2rem 0.9rem;
+  }
+  .score .team small {
+    font-size: 0.8rem;
+    opacity: 0.85;
   }
   .score .label {
     display: flex;
@@ -1086,25 +994,14 @@
     margin: 0 0 0.5rem;
     color: var(--gold);
   }
-  .play {
-    display: block;
-    width: 100%;
-    text-align: left;
-    margin-bottom: 0.3rem;
-  }
   .pbp {
     display: grid;
-    grid-template-columns: 4.6rem 0.6rem 1fr 3rem;
+    grid-template-columns: 4.6rem auto 1fr 3rem;
     gap: 0.4rem;
     align-items: baseline;
     font-size: 0.8rem;
     padding: 0.2rem 0;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  }
-  .chip {
-    width: 0.6rem;
-    height: 0.6rem;
-    border-radius: 2px;
   }
   .error {
     position: absolute;
@@ -1142,23 +1039,6 @@
     margin-left: auto;
   }
   @media (max-width: 640px) {
-    .bug {
-      font-size: 0.9rem;
-      bottom: 0.4rem;
-    }
-    .side {
-      min-width: 5.2rem;
-      padding: 0.2rem 0.45rem;
-    }
-    .side .abbr {
-      font-size: 1rem;
-    }
-    .side .pts {
-      font-size: 1.25rem;
-    }
-    .down {
-      display: none;
-    }
     .lower {
       bottom: 3.2rem;
     }

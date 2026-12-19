@@ -1,6 +1,7 @@
 //! Regular-season schedule: a full round robin (every pair meets once), then a
-//! round robin inside each division (division rivals meet a second time).
-//! Every team plays exactly once per week. Team order is shuffled from the run
+//! round robin inside each division (division rivals meet a second time),
+//! and again from the top for a longer season, cut off at the league's
+//! number of games. Every team plays exactly once per week. Team order is shuffled from the run
 //! seed, so divisions and matchups differ every run.
 
 use serde::{Deserialize, Serialize};
@@ -55,19 +56,25 @@ pub fn generate(config: &LeagueConfig, rng: &mut Pcg32) -> Schedule {
     };
 
     let full = round_robin(&order);
-    for (week, round) in full.iter().enumerate() {
-        for &(a, b) in round {
-            add(week, a, b);
+    let division_rounds: Vec<_> = divisions.iter().map(|d| round_robin(d)).collect();
+    // Each week's pairings: the full round robin's rounds, then the
+    // divisions', over and over.
+    let mut weeks: Vec<Vec<(usize, usize)>> = Vec::new();
+    while weeks.len() < config.regular_season_games() {
+        weeks.extend(full.iter().cloned());
+        for r in 0..config.division_size() - 1 {
+            weeks.push(
+                division_rounds
+                    .iter()
+                    .flat_map(|d| d[r].iter().copied())
+                    .collect(),
+            );
         }
     }
-
-    let division_rounds: Vec<_> = divisions.iter().map(|d| round_robin(d)).collect();
-    for r in 0..config.division_size() - 1 {
-        let week = full.len() + r;
-        for rounds in &division_rounds {
-            for &(a, b) in &rounds[r] {
-                add(week, a, b);
-            }
+    weeks.truncate(config.regular_season_games());
+    for (week, round) in weeks.iter().enumerate() {
+        for &(a, b) in round {
+            add(week, a, b);
         }
     }
 
@@ -115,6 +122,23 @@ mod tests {
                 seen[g.away] += 1;
             }
             assert!(seen.iter().all(|&n| n == 1), "week {week}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn any_season_length_plays_everyone_every_week() {
+        for (teams, games) in [(8, 6), (8, 20), (16, 10), (12, 17)] {
+            let c = LeagueConfig::custom(teams, 9, Some(games), None).unwrap();
+            let s = generate(&c, &mut Pcg32::new(5, 1));
+            assert_eq!(s.weeks(), games);
+            for week in 0..games {
+                let mut seen = vec![0u8; teams];
+                for g in s.games_in_week(week) {
+                    seen[g.home] += 1;
+                    seen[g.away] += 1;
+                }
+                assert!(seen.iter().all(|&n| n == 1), "{teams} teams, week {week}");
+            }
         }
     }
 

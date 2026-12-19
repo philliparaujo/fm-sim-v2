@@ -1,0 +1,67 @@
+<script lang="ts">
+  // One saved play or highlight in a list, the same everywhere (the week's
+  // and the season's plays, a game's highlight reel): its rank, the team
+  // that made it, why it stood out and when, what happened, and ▶ to watch.
+  import TeamTag from "./TeamTag.svelte";
+  import type { Team } from "../lib/league";
+
+  type Props = {
+    team: Team;
+    /** The colors the team wore, to match the field. */
+    color?: string;
+    reason: string;
+    when: string;
+    summary: string;
+    rank?: number;
+    active?: boolean;
+    onclick: () => void;
+  };
+  let { team, color = undefined, reason, when, summary, rank = undefined, active = false, onclick }: Props = $props();
+</script>
+
+<button class="play-item" class:on={active} class:ranked={rank !== undefined} {onclick}>
+  {#if rank !== undefined}<span class="rank bc">{rank}</span>{/if}
+  <TeamTag {team} {color} />
+  <span class="what">
+    <span><b>{reason}</b> <span class="muted">{when}</span></span>
+    <small>{summary}</small>
+  </span>
+  <span class="go">▶</span>
+</button>
+
+<style>
+  .play-item {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 0.45rem;
+    align-items: start;
+    width: 100%;
+    margin-bottom: 0.25rem;
+    padding: 0.35rem 0.45rem;
+    text-align: left;
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .play-item.ranked {
+    grid-template-columns: 1.1rem auto 1fr auto;
+  }
+  .play-item.on {
+    border-color: var(--gold);
+    background: rgba(232, 197, 71, 0.12);
+  }
+  .rank,
+  .go {
+    color: var(--gold);
+  }
+  .what {
+    display: grid;
+    gap: 0.1rem;
+    min-width: 0;
+  }
+  .what .muted {
+    font-size: 0.75rem;
+  }
+  small {
+    font-size: 0.78rem;
+    color: #c9d2cb;
+  }
+</style>

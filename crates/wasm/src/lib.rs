@@ -335,25 +335,52 @@ impl League {
         }
     }
 
-    /// A new league of `teams` teams and a `rounds`-round draft (see
-    /// `leagueOptions`); throws for a size it doesn't offer.
-    pub fn create(seed: u64, human: i32, teams: usize, rounds: usize) -> Result<League, JsError> {
+    /// A new league of `teams` teams, a `rounds`-round draft, a season of
+    /// `games` games (0 for the standard) and a bracket of `playoffs` teams
+    /// (0 for the standard); see `leagueOptions`. Throws for a shape it
+    /// doesn't offer.
+    pub fn create(
+        seed: u64,
+        human: i32,
+        teams: usize,
+        rounds: usize,
+        games: usize,
+        playoffs: usize,
+    ) -> Result<League, JsError> {
+        let some = |n: usize| (n > 0).then_some(n);
         let config =
-            league::config::LeagueConfig::sized(teams, rounds).map_err(|e| JsError::new(&e))?;
+            league::config::LeagueConfig::custom(teams, rounds, some(games), some(playoffs))
+                .map_err(|e| JsError::new(&e))?;
         Ok(League {
             run: Run::with_config(seed, team_arg(human), config),
         })
     }
 
-    /// JSON: the league sizes and draft lengths a new run can pick, and
-    /// the standard ones: {teams: [..], rounds: [..], standard: [teams, rounds]}.
+    /// JSON: the league sizes, draft lengths, season lengths and brackets
+    /// a new run can pick, and the standard ones: {teams, rounds, games,
+    /// playoffs, standard: [teams, rounds], byTeams: {teams: [standard
+    /// games, standard playoff teams]}}.
     #[wasm_bindgen(js_name = leagueOptions)]
     pub fn league_options() -> String {
-        let s = league::config::LeagueConfig::standard();
+        use league::config::{LeagueConfig, TEAM_OPTIONS};
+        let s = LeagueConfig::standard();
+        let by: serde_json::Map<String, Value> = TEAM_OPTIONS
+            .iter()
+            .filter_map(|&n| LeagueConfig::sized(n, s.draft_rounds).ok())
+            .map(|c| {
+                (
+                    c.teams.to_string(),
+                    json!([c.standard_games(), c.playoff_teams]),
+                )
+            })
+            .collect();
         to_json(&json!({
-            "teams": league::config::TEAM_OPTIONS,
+            "teams": TEAM_OPTIONS,
             "rounds": league::config::ROUND_OPTIONS,
+            "games": league::config::GAME_OPTIONS,
+            "playoffs": league::config::PLAYOFF_OPTIONS,
             "standard": [s.teams, s.draft_rounds],
+            "byTeams": by,
         }))
     }
 
@@ -496,6 +523,14 @@ impl League {
         } else {
             json!([])
         };
+        // The season's practice: OVR then and now, what grew, moves learned.
+        view["gains"] = p.season_gains().map_or(Value::Null, |g| {
+            json!({
+                "ovr": g.ovr,
+                "ratings": g.attrs.iter().map(|(a, g)| json!({ "attr": a.abbr(), "gain": (g * 1000.0).round() / 10.0 })).collect::<Vec<_>>(),
+                "moves": g.moves.iter().map(|m| m.label()).collect::<Vec<_>>(),
+            })
+        });
         view["season"] = json!(self.run.season.get(&id));
         view["postseason"] = json!(self.run.postseason.get(&id));
         to_json(&view)
