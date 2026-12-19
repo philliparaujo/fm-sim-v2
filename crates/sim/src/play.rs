@@ -1464,11 +1464,16 @@ impl Play {
 
     fn interact(&mut self, prev_ball: Vec3) {
         if let Some((h, d, until)) = self.falling {
-            if self.tick >= until {
-                self.falling = None;
-                self.down(h, d);
+            if self.holder == Some(h) {
+                if self.tick >= until {
+                    self.falling = None;
+                    self.down(h, d);
+                }
+                return;
             }
-            return;
+            // He got rid of it as he went down: the two land, and the play
+            // goes on without them.
+            self.falling = None;
         }
         match self.phase {
             Phase::Snap { arrive } if self.tick >= arrive => {
@@ -1519,7 +1524,11 @@ impl Play {
                         self.check_tackles(h);
                     }
                 }
-                if self.phase == Phase::Backfield && self.holder == Some(self.qb) {
+                // A QB going down sees no more pressure; a throw already in
+                // its motion still comes out as he's hit (and the play goes
+                // on, see the top of this function).
+                let going_down = self.falling.is_some();
+                if self.phase == Phase::Backfield && self.holder == Some(self.qb) && !going_down {
                     self.check_pressure();
                     if self.scramble && self.players.pos[self.qb].x > self.los_x() {
                         self.cross_line();
@@ -2882,19 +2891,29 @@ impl Play {
             }
             Outcome::Safety => "Safety".to_string(),
             _ => {
+                // Nobody holding it at the whistle: it was fumbled out.
+                let fumbled = r.carrier.is_none();
                 let finish = match r.outcome {
                     Outcome::Touchdown => ", touchdown".to_string(),
+                    Outcome::OutOfBounds if fumbled => ", fumbled out of bounds".to_string(),
                     Outcome::OutOfBounds => ", out of bounds".to_string(),
                     _ => String::new(),
                 };
+                // The last man to have it.
+                let had = r.carrier.or_else(|| {
+                    self.events.iter().rev().find_map(|e| match e.kind {
+                        EventKind::Fumble { carrier, .. } => Some(carrier),
+                        _ => None,
+                    })
+                });
                 if r.is_completion() {
                     format!(
                         "Pass to {} complete for {}{finish}",
-                        who(r.carrier),
+                        who(had.or(r.target)),
                         yards(r.yards)
                     )
                 } else {
-                    format!("{} runs for {}{finish}", who(r.carrier), yards(r.yards))
+                    format!("{} runs for {}{finish}", who(had), yards(r.yards))
                 }
             }
         })

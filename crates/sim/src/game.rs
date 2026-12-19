@@ -433,6 +433,14 @@ pub struct TeamStats {
     /// Seconds with the ball.
     pub possession: f32,
     pub drives: u32,
+    /// Drives with a snap inside the opponent's 20, and those that ended
+    /// in a touchdown, or in any score (a touchdown or a field goal).
+    #[serde(default)]
+    pub red_zone_trips: u32,
+    #[serde(default)]
+    pub red_zone_tds: u32,
+    #[serde(default)]
+    pub red_zone_scores: u32,
 }
 
 impl TeamStats {
@@ -511,6 +519,8 @@ pub struct Game {
     wear: [TeamWear; 2],
     memory: [Memory; 2],
     warned: bool,
+    /// This drive has snapped inside the opponent's 20.
+    red_zone: bool,
     receives_second_half: usize,
     overtime: Option<Overtime>,
     presnap: PreSnap,
@@ -577,6 +587,7 @@ impl Game {
             wear: team_wear,
             memory: [Memory::default(), Memory::default()],
             warned: false,
+            red_zone: false,
             receives_second_half: winner,
             overtime: None,
             presnap: PreSnap::default(),
@@ -950,6 +961,10 @@ impl Game {
 
     fn scrimmage_play(&mut self, offense: OffenseCall, defense: DefenseCall) -> Play {
         let (o, d) = (self.offense, self.defense());
+        if self.downs.yard >= RED_ZONE && !self.red_zone {
+            self.red_zone = true;
+            self.stats[o].red_zone_trips += 1;
+        }
         let mut setup = PlaySetup::new(
             ENDZONE_DEPTH + self.downs.yard,
             self.downs.ball_y,
@@ -1632,6 +1647,9 @@ impl Game {
                 match k.outcome {
                     KickOutcome::Good => {
                         s.fg_made += 1;
+                        if std::mem::take(&mut self.red_zone) {
+                            s.red_zone_scores += 1;
+                        }
                         s.fg_long = s.fg_long.max(k.distance);
                         self.score(kicking, 3);
                         if !self.over {
@@ -1711,6 +1729,7 @@ impl Game {
         self.next = Next::Scrimmage;
         self.clock_state = Clock::Stopped;
         self.stats[team].drives += 1;
+        self.red_zone = false;
         if changed {
             self.possession_changed();
         }
@@ -1743,6 +1762,10 @@ impl Game {
     }
 
     fn touchdown(&mut self, team: usize) {
+        if std::mem::take(&mut self.red_zone) && team == self.offense {
+            self.stats[team].red_zone_tds += 1;
+            self.stats[team].red_zone_scores += 1;
+        }
         self.score(team, 6);
         if self.over {
             return;

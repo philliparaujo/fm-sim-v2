@@ -8,19 +8,21 @@
 //! base64, about 12 KB a play.
 //!
 //! What makes a play worth saving is [`rating`]: yards gained, points
-//! scored, takeaways and sacks, the moves and broken tackles that beat a
-//! defender, all scaled up when the game is close late. A game keeps its
+//! scored, takeaways (more in the red zone) and sacks (a strip sack is
+//! both), the moves and broken tackles that beat a defender, all scaled up
+//! when the game is close late, and again for a play that ties it, takes
+//! the lead, or takes the ball from a team trying to. A game keeps its
 //! best `KEEP` plays rated at least `MIN_RATING` (`Game::saved`, when the
 //! game's `highlights` config is on).
 //!
 //! Tuning knobs: the rating's weights (`PER_YARD`, `TOUCHDOWN`, `SCORE`,
-//! `TAKEAWAY`, `SACK`, `ESCAPE`), its late-game factors (`CLOSE`,
+//! `TAKEAWAY`, `POINTS_OFF`, `SACK`, `ESCAPE`), its late-game factors (`CLOSE`,
 //! `CLOSE_MARGIN`, `LEAD_CHANGE`, `TWO_MINUTE`), `MIN_RATING` and `KEEP`.
 
 use serde::{Deserialize, Serialize};
 
 use crate::events::{Event, EventKind, Outcome, PlayKind};
-use crate::game::{PlayRecord, TWO_MINUTES, TWO_POINT_LABEL};
+use crate::game::{PlayRecord, RED_ZONE, TWO_MINUTES, TWO_POINT_LABEL};
 use crate::highlights::Rules;
 use crate::kicking::KickKind;
 use crate::play::{Play, PlaySetup};
@@ -35,6 +37,8 @@ const TOUCHDOWN: f32 = 20.0;
 /// A field goal or a safety.
 const SCORE: f32 = 6.0;
 const TAKEAWAY: f32 = 18.0;
+/// A takeaway in the red zone: points off the board.
+const POINTS_OFF: f32 = 10.0;
 const SACK: f32 = 8.0;
 /// Each move or broken tackle that beat a defender.
 const ESCAPE: f32 = 5.0;
@@ -67,10 +71,23 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
             _ => 0.0,
         };
     }
+    // A strip sack: the passer lost it before he threw.
+    let strip = r.kind == PlayKind::Pass
+        && r.turnover
+        && !events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Throw { .. }))
+        && events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Fumble { .. }));
+    let red_zone = r.downs.is_some_and(|d| d.yard >= RED_ZONE);
     if r.turnover {
         v += TAKEAWAY;
+        if red_zone {
+            v += POINTS_OFF;
+        }
     }
-    if r.outcome == Outcome::Sack {
+    if r.outcome == Outcome::Sack || strip {
         v += SACK;
     }
     let escapes = events
@@ -84,7 +101,12 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
         v *= CLOSE;
         let after = i32::from(r.score[0]) - i32::from(r.score[1]);
         // Tied up, or the lead changed hands (or a tie broken).
-        if (after == 0 && margin != 0) || after.signum() != margin.signum() && after != 0 {
+        let changed =
+            (after == 0 && margin != 0) || after.signum() != margin.signum() && after != 0;
+        // A takeaway from a team that was behind or tied: it kept the lead.
+        let offense_margin = if r.team == 0 { margin } else { -margin };
+        let saved = r.turnover && offense_margin <= 0;
+        if changed || saved {
             v *= LEAD_CHANGE;
         }
         if r.seconds <= TWO_MINUTES {
@@ -401,6 +423,44 @@ mod tests {
             let bytes: Vec<u8> = (0..n).map(|i| i.wrapping_mul(97).wrapping_add(n)).collect();
             assert_eq!(unbase64(&base64(&bytes)).as_deref(), Some(&bytes[..]));
         }
+    }
+
+    fn record(kind: PlayKind, outcome: Outcome, yards: f32, yard: f32) -> PlayRecord {
+        PlayRecord {
+            index: 0,
+            period: 2,
+            clock: String::new(),
+            team: 1,
+            situation: "1st & 10".into(),
+            play: String::new(),
+            summary: String::new(),
+            score: [10, 7],
+            downs: Some(crate::game::Downs::first(yard, 26.0)),
+            converted: false,
+            before: [10, 7],
+            seconds: 600.0,
+            kind,
+            outcome,
+            yards,
+            turnover: outcome == Outcome::FumbleLost,
+        }
+    }
+
+    #[test]
+    fn a_late_strip_sack_in_the_red_zone_beats_a_long_run() {
+        let ev = |kind| Event { tick: 0, kind };
+        let mut strip = record(PlayKind::Pass, Outcome::FumbleLost, -7.0, 85.0);
+        // 4th quarter, four minutes left, the offense down three.
+        strip.period = 4;
+        strip.seconds = 240.0;
+        let events = [ev(EventKind::Fumble { carrier: 0, by: 12 })];
+        let run = record(PlayKind::Run, Outcome::Tackle, 45.0, 30.0);
+        assert!(
+            rating(&strip, &events) > rating(&run, &[]),
+            "{} vs {}",
+            rating(&strip, &events),
+            rating(&run, &[])
+        );
     }
 
     #[test]

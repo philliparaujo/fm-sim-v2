@@ -25,7 +25,8 @@
 //! - Pursuers take intercept angles (the point where they'd meet the
 //!   carrier if both hold their line, `PURSUIT_HORIZON`); the ball carrier picks the heading
 //!   (of 17) that gains the most ground without running into a tackler who
-//!   can get there first, misjudged by his `vision`. The designed hole pulls
+//!   can get there first, counting the open ground upfield of where that
+//!   lane runs out (`TURN_UP`), misjudged by his `vision`. The designed hole pulls
 //!   him only while it's open (`DESIGN_OPEN`). He runs flat out into
 //!   daylight and throttles back (`PATIENCE`) when his lane closes within
 //!   `OPEN_LANE` seconds, so he can cut. A scrambling QB runs the same way.
@@ -33,6 +34,8 @@
 //!   and the ball (`STALK`) and mirror him instead of charging. Backs and
 //!   tight ends attack their man (a kick-out, a lead block).
 //! - Duels with the ball carrier are in `duel`.
+//! - Nobody but the ball carrier runs out of the field of play: a goal past
+//!   a boundary pulls up just inside it ([`in_field`]).
 //! - Kick plays (`kicking`): cover men run their lanes to the ball,
 //!   returners get under it, and return blockers set up, then block like
 //!   run blockers once there's a returner (dropping a man who's got behind
@@ -49,7 +52,7 @@ use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Position, Side};
 use crate::qb;
 use crate::run_game;
 use crate::trench;
-use crate::units::{DT, FIELD_WIDTH};
+use crate::units::{DT, FIELD_WIDTH, TOTAL_LENGTH};
 
 /// A back checking for the blitz picks up a free rusher this close to him
 /// or the QB, and chips an engaged one this close.
@@ -64,6 +67,8 @@ pub(crate) const HELP_RANGE: f32 = 3.0;
 /// (seconds).
 /// The average player's; each has his own (`Skills::pursuit`).
 pub(crate) const PURSUIT_HORIZON: f32 = 2.0;
+/// How far inside the boundary (yards) a goal past it pulls up.
+const IN_FIELD: f32 = 0.5;
 /// A ball carrier runs flat out when his lane stays clear for `OPEN_LANE`
 /// seconds or more, and down to `PATIENCE` of his speed when it's shut.
 const OPEN_LANE: f32 = 0.4;
@@ -109,10 +114,26 @@ pub(crate) fn think(p: &mut Play) {
     }
     duel::commit(p);
     for i in 0..ON_FIELD {
-        p.players.goal[i] = decide(p, i);
+        p.players.goal[i] = decide(p, i).map(|g| if p.holder == Some(i) { g } else { in_field(g) });
     }
     if p.phase == Phase::Backfield && p.holder == Some(p.qb) && p.is_pass() && p.wrap.is_none() {
         qb::think(p);
+    }
+}
+
+/// Nobody but the ball carrier heads out of the field of play: a goal past
+/// a sideline or an end line (a deep man staying over a route into the end
+/// zone, a pursuit angle on a ball sailing out) pulls up `IN_FIELD` inside
+/// it.
+fn in_field(g: Goal) -> Goal {
+    let point = Vec2::new(
+        g.point.x.clamp(IN_FIELD, TOTAL_LENGTH - IN_FIELD),
+        g.point.y.clamp(IN_FIELD, FIELD_WIDTH - IN_FIELD),
+    );
+    if point == g.point {
+        g
+    } else {
+        Goal::arrive(point)
     }
 }
 
@@ -596,6 +617,12 @@ fn steer(p: &Play, c: usize) -> Goal {
 
 /// Lane samples: seconds along each heading at the runner's top speed.
 const LANE_SAMPLES: [f32; 6] = [0.2, 0.4, 0.6, 0.85, 1.1, 1.4];
+/// From the end of each lane, seconds straight upfield checked for open
+/// ground; that ground counts at `TURN_UP` of a yard gained now, after a
+/// `TURN_UP_CUT`-second cut.
+const TURN_UP_SAMPLES: [f32; 3] = [0.3, 0.6, 1.0];
+const TURN_UP: f32 = 0.5;
+const TURN_UP_CUT: f32 = 0.15;
 
 /// Picks a runner's heading: of 17 headings within 80° of straight ahead,
 /// the one that gains the most ground before a tackler can meet him there,
@@ -622,6 +649,7 @@ pub(crate) fn lane(p: &Play, c: usize) -> (Vec2, f32) {
             let heading = Vec2::new(dir * cos(angle), sin(angle));
             let mut gained = 0.0;
             let mut space = 0.0;
+            let mut end = None;
             for t in LANE_SAMPLES {
                 let q = me + heading * (speed * t);
                 if q.y < 0.5 || q.y > FIELD_WIDTH - 0.5 {
@@ -633,6 +661,21 @@ pub(crate) fn lane(p: &Play, c: usize) -> (Vec2, f32) {
                 }
                 gained = (q.x - me.x) * dir;
                 space = margin.min(1.0);
+                end = Some((q, t));
+            }
+            // Where the lane runs out he can turn upfield: the ground
+            // that's open there counts too, so open grass wide beats a
+            // crease straight ahead that's about to close.
+            if let Some((q, t)) = end {
+                let up = Vec2::new(dir, 0.0);
+                let mut beyond = 0.0;
+                for s in TURN_UP_SAMPLES {
+                    if margin_at(p, c, q + up * (speed * s), t + TURN_UP_CUT + s) < 0.0 {
+                        break;
+                    }
+                    beyond = speed * s;
+                }
+                gained += TURN_UP * beyond;
             }
             (heading, gained, space)
         })

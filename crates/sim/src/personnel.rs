@@ -380,83 +380,103 @@ impl Squad {
                 .map(|&(_, pr)| pr)
         };
         let mut used = [0usize; Position::ALL.len()];
-        roles
-            .iter()
-            .map(|role| {
-                if let (Role::Ret(_), Some(r)) = (role, self.returner) {
-                    return r;
-                }
-                if *role == Role::Fb && !from_back {
-                    if let Some(f) = fullback {
-                        return f;
-                    }
-                    // The tight end after the formation's own, else the
-                    // running back after its own.
-                    let tes = roles.iter().filter(|r| r.is_tight_end()).count();
-                    let rbs = roles
-                        .iter()
-                        .filter(|r| matches!(r, Role::Rb | Role::Rb2))
-                        .count();
-                    if let Some(p) = at(Position::Te).nth(tes) {
-                        return p;
-                    }
-                    let backs: Vec<Profile> = at(Position::Rb).collect();
-                    if let Some(&p) = backs.get(rbs).or(backs.last()) {
-                        return p;
-                    }
-                }
+        // Special teams put nobody on twice: the named returner returns
+        // (the other kickoff returner is the next man back), the kicker and
+        // the punter (who holds) are the starters, and the rest come from
+        // the back of each position, skipping anyone on already.
+        let mut chosen: Vec<u32> = Vec::new();
+        let mut out = Vec::with_capacity(roles.len());
+        for role in roles {
+            let p = if from_back {
                 let position = role.position();
-                // The line takes its slots in the depth chart's end,
-                // tackle, tackle, end order, so a three-man front still
-                // puts ends at end.
-                if *role == Role::Nt && !from_back {
-                    // The next lineman, else the linebacker after the
-                    // package's own.
-                    let lbs = roles
-                        .iter()
-                        .filter(|r| r.position() == Position::Lb)
-                        .count();
-                    if let Some(p) = at(Position::Dl)
-                        .nth(4)
-                        .or_else(|| at(Position::Lb).nth(lbs))
-                    {
-                        return p;
-                    }
+                match (role, self.returner) {
+                    (Role::Ret(_), Some(r)) if !chosen.contains(&r.id) => Some(r),
+                    (Role::K | Role::P, _) => at(position).next(),
+                    _ => at(position).rfind(|p| !chosen.contains(&p.id)),
                 }
-                // Receivers and tight ends by rank, whatever order the
-                // formation lists them in: X is WR1, Z WR2, H WR3, A WR4; Y
-                // is TE1, U TE2.
-                let rank = |order: &[Role]| {
-                    order
-                        .iter()
-                        .take_while(|r| *r != role)
-                        .filter(|r| roles.contains(r))
-                        .count()
-                };
-                let nth = match role {
-                    Role::DeL => 0,
-                    Role::DtL => 1,
-                    Role::DtR => 2,
-                    Role::DeR => 3,
-                    Role::Nt => 4,
-                    Role::X | Role::Z | Role::H | Role::A if !from_back => {
-                        rank(&[Role::X, Role::Z, Role::H, Role::A])
-                    }
-                    Role::Y | Role::U if !from_back => rank(&[Role::Y, Role::U]),
-                    _ => {
-                        used[position as usize] += 1;
-                        used[position as usize] - 1
-                    }
-                };
-                let mut at_position = at(position);
-                let count = at_position.clone().count();
-                assert!(count > 0, "squad has no {}", position.label());
-                let nth = nth.min(count - 1);
-                at_position
-                    .nth(if from_back { count - 1 - nth } else { nth })
-                    .expect("index clamped to the position's depth")
-            })
-            .collect()
+                .or_else(|| at(position).next_back())
+                .unwrap_or_else(|| panic!("squad has no {}", position.label()))
+            } else {
+                self.starter(role, roles, fullback, &at, &mut used)
+            };
+            chosen.push(p.id);
+            out.push(p);
+        }
+        out
+    }
+
+    /// The player for `role` on an offense or defense.
+    fn starter<I: Iterator<Item = Profile> + Clone>(
+        &self,
+        role: &Role,
+        roles: &[Role],
+        fullback: Option<Profile>,
+        at: &impl Fn(Position) -> I,
+        used: &mut [usize; Position::ALL.len()],
+    ) -> Profile {
+        if *role == Role::Fb {
+            if let Some(f) = fullback {
+                return f;
+            }
+            // The tight end after the formation's own, else the running
+            // back after its own.
+            let tes = roles.iter().filter(|r| r.is_tight_end()).count();
+            let rbs = roles
+                .iter()
+                .filter(|r| matches!(r, Role::Rb | Role::Rb2))
+                .count();
+            if let Some(p) = at(Position::Te).nth(tes) {
+                return p;
+            }
+            let backs: Vec<Profile> = at(Position::Rb).collect();
+            if let Some(&p) = backs.get(rbs).or(backs.last()) {
+                return p;
+            }
+        }
+        let position = role.position();
+        // The line takes its slots in the depth chart's end, tackle, tackle,
+        // end order, so a three-man front still puts ends at end.
+        if *role == Role::Nt {
+            // The next lineman, else the linebacker after the package's own.
+            let lbs = roles
+                .iter()
+                .filter(|r| r.position() == Position::Lb)
+                .count();
+            if let Some(p) = at(Position::Dl)
+                .nth(4)
+                .or_else(|| at(Position::Lb).nth(lbs))
+            {
+                return p;
+            }
+        }
+        // Receivers and tight ends by rank, whatever order the formation
+        // lists them in: X is WR1, Z WR2, H WR3, A WR4; Y is TE1, U TE2.
+        let rank = |order: &[Role]| {
+            order
+                .iter()
+                .take_while(|r| *r != role)
+                .filter(|r| roles.contains(r))
+                .count()
+        };
+        let nth = match role {
+            Role::DeL => 0,
+            Role::DtL => 1,
+            Role::DtR => 2,
+            Role::DeR => 3,
+            Role::Nt => 4,
+            Role::X | Role::Z | Role::H | Role::A => rank(&[Role::X, Role::Z, Role::H, Role::A]),
+            Role::Y | Role::U => rank(&[Role::Y, Role::U]),
+            _ => {
+                used[position as usize] += 1;
+                used[position as usize] - 1
+            }
+        };
+        let mut at_position = at(position);
+        let count = at_position.clone().count();
+        assert!(count > 0, "squad has no {}", position.label());
+        at_position
+            .nth(nth.min(count - 1))
+            .expect("index clamped to the position's depth")
     }
 }
 
@@ -508,6 +528,54 @@ mod tests {
         // Three tight ends' worth of slots with two: the FB is the second RB.
         let heavy = squad.fill(&[Role::Rb, Role::Fb, Role::Y, Role::U]);
         assert_eq!(heavy[1], rbs[1]);
+    }
+
+    #[test]
+    fn kick_units_play_the_starting_kicker_and_nobody_twice() {
+        let mut rng = Pcg32::new(1, 1);
+        let mut squad = Squad::placeholder(&mut rng);
+        // A backup kicker and punter behind the starters.
+        for position in [Position::K, Position::P] {
+            let mut p = Profile::placeholder(position, &mut rng);
+            p.id = 900 + position as u32;
+            squad.players.push((position, p));
+        }
+        // The named returner is a receiver at the back of the chart.
+        let last_wr = squad
+            .players
+            .iter()
+            .rev()
+            .find(|(p, _)| *p == Position::Wr)
+            .map(|&(_, p)| p)
+            .unwrap();
+        squad.returner = Some(last_wr);
+        let first = |position: Position| {
+            squad
+                .players
+                .iter()
+                .find(|(p, _)| *p == position)
+                .map(|&(_, p)| p.id)
+                .unwrap()
+        };
+        for kind in [
+            crate::kicking::KickKind::Kickoff,
+            crate::kicking::KickKind::Punt,
+            crate::kicking::KickKind::FieldGoal,
+        ] {
+            let roles = crate::kicking::roles(kind);
+            for unit in [&roles[..11], &roles[11..]] {
+                let on = squad.reserves(unit);
+                let mut ids: Vec<u32> = on.iter().map(|p| p.id).collect();
+                for (role, p) in unit.iter().zip(&on) {
+                    if matches!(role, Role::K | Role::P) {
+                        assert_eq!(p.id, first(role.position()), "{kind:?}: the starter");
+                    }
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                assert_eq!(ids.len(), 11, "{kind:?}: eleven different players");
+            }
+        }
     }
 
     #[test]

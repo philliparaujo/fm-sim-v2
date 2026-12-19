@@ -34,7 +34,9 @@
 //!   (`BAIL_STEP`), so he can still come up on a run. Every zone defender also drifts toward where the QB is
 //!   looking (`EYES_*`), so looking a defender off works.
 //! - Nobody covers past the end line: every coverage spot stays
-//!   `END_LINE_ROOM` inside it.
+//!   `END_LINE_ROOM` inside it, and a deep defender's cushion shrinks with
+//!   the room his receiver has left (`END_SQUEEZE`), so near the goal line
+//!   he plays the end zone instead of standing at the back of it.
 
 use crate::defense::Zone;
 use crate::events::EventKind;
@@ -94,6 +96,9 @@ const DEEP_ALERT: f32 = 6.0;
 /// downfield. He never comes up past his landmark before the throw.
 const OVER_THE_TOP: f32 = 3.5;
 const OVER_THE_TOP_PER_SPEED: f32 = 0.2;
+/// In the end zone a deep defender's cushion is at most this share of the
+/// room his receiver has left before the end line.
+const END_SQUEEZE: f32 = 0.5;
 /// How far across a deep defender leans from his landmark toward the
 /// middle of the deep threats in his band (0 = stays home, 1 = on them).
 const DEEP_SHADE: f32 = 0.3;
@@ -174,7 +179,12 @@ pub(crate) fn zone_goal(p: &Play, d: usize, z: &Zone) -> Goal {
         let (mut lo, mut hi, mut speed) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32);
         for r in threats {
             let (rp, rv) = (p.players.pos[r], p.players.vel[r]);
-            over = over.max(rp.x + OVER_THE_TOP + OVER_THE_TOP_PER_SPEED * rv.x.max(0.0));
+            // He can only go so deep: the cushion shrinks to `END_SQUEEZE`
+            // of the room the receiver has left before the end line.
+            let room = (TOTAL_LENGTH - END_LINE_ROOM - rp.x).max(0.0);
+            let cushion =
+                (OVER_THE_TOP + OVER_THE_TOP_PER_SPEED * rv.x.max(0.0)).min(END_SQUEEZE * room);
+            over = over.max(rp.x + cushion);
             let y = rp.y + rv.y * DEEP_LEAD;
             lo = lo.min(y);
             hi = hi.max(y);

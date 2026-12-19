@@ -5,7 +5,12 @@
 //!   also sets where the receiver will be (the lead). The solver keeps only
 //!   throws the passer's `arm` can make, relative to his own running velocity.
 //!   It scores each throw by the worst defender along the flight: someone who
-//!   can get a hand up in the throwing lane, or close on the catch point.
+//!   can get a hand up in the throwing lane, or close on the catch point
+//!   (at the catch point he breaks on the ball once he reads it,
+//!   `READ_FACING`, from at least `BREAK_START` of his speed, and speeds up
+//!   as his body really does, so a defender sitting five yards off a
+//!   settled curl is behind on a quick throw; in the lane he's assumed flat
+//!   out).
 //!   The best throw is the plan; its score is how open the throw is.
 //! - [`perturb`] is accuracy. The release velocity's yaw, pitch and speed each
 //!   get Gaussian error from the passer's `accuracy`, made worse by pressure
@@ -63,6 +68,10 @@ const RELEASE_ZONE: f32 = 1.5;
 /// facing him, or with his back turned.
 const READ_FACING: f32 = 0.3;
 const READ_BACK: f32 = 0.6;
+/// At the catch point a defender breaking on the ball is already moving
+/// toward it at no less than this share of his top speed (he's been playing
+/// the receiver), and speeds up from there.
+const BREAK_START: f32 = 0.75;
 /// A blocked defender is slower to get his hands free.
 const ENGAGED_READ: f32 = 0.3;
 /// A defender who can get a hand on the ball in the lane, well before the
@@ -224,15 +233,53 @@ fn lane_threat(
                 continue;
             }
             let carry_on = (dp + dv * s).distance(b.xy());
-            let break_on = dp.distance(b.xy()) - speed * (s - react).max(0.0);
+            // Breaking on it: in the lane, flat out once he reacts; at the
+            // catch point he carries on until he reacts, then turns to the
+            // ball and runs at it, speeding up as his body can.
+            let at_catch = k * 4 >= SAMPLES * 3;
+            let break_on = if !at_catch {
+                dp.distance(b.xy()) - speed * (s - react).max(0.0)
+            } else if s > react {
+                let start = dp + dv * react;
+                let to = b.xy() - start;
+                let along = dv.dot(to.normalized_or_zero()).max(BREAK_START * speed);
+                let ph = &players.phys[d];
+                to.length() - run_distance(along, speed, ph.accel, ph.cut, s - react)
+            } else {
+                f32::INFINITY
+            };
             let mut m = carry_on.min(break_on) - sk.reach;
-            if m < 0.0 && k * 4 < SAMPLES * 3 {
+            if m < 0.0 && !at_catch {
                 m *= LANE_WEIGHT;
             }
             worst = worst.min(m);
         }
     }
     worst
+}
+
+/// How far a player gets in `t` seconds running in one direction, starting
+/// at `v0` along it (negative: moving the other way, so he brakes at `cut`
+/// first), speeding up at `accel` to `top`.
+fn run_distance(v0: f32, top: f32, accel: f32, cut: f32, t: f32) -> f32 {
+    let mut t = t;
+    let mut v = v0.min(top);
+    let mut gone = 0.0;
+    if v < 0.0 {
+        let stop = -v / cut;
+        if t <= stop {
+            return v * t + 0.5 * cut * t * t;
+        }
+        gone = -0.5 * v * v / cut;
+        t -= stop;
+        v = 0.0;
+    }
+    let up = (top - v) / accel;
+    if t <= up {
+        gone + v * t + 0.5 * accel * t * t
+    } else {
+        gone + v * up + 0.5 * accel * up * up + top * (t - up)
+    }
 }
 
 /// Applies the passer's aim error to a release velocity given relative to

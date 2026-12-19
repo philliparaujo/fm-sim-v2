@@ -128,11 +128,11 @@ const LEAD_STEPS: usize = 40;
 /// high at first, lowering as he holds it; lower still when hot or about to
 /// be hit; whatever is catchable when it's time to get rid of it.
 /// The average player's; each has his own (`Skills::open_bar`).
-pub(crate) const OPEN_EARLY: f32 = 1.3;
+pub(crate) const OPEN_EARLY: f32 = 1.5;
 const OPEN_DECAY: f32 = 0.5;
-const OPEN_LATE: f32 = 0.0;
-const OPEN_PRESSURED: f32 = -0.3;
-const OPEN_DESPERATE: f32 = -0.8;
+const OPEN_LATE: f32 = 0.2;
+const OPEN_PRESSURED: f32 = -0.1;
+const OPEN_DESPERATE: f32 = -0.6;
 /// A throw longer than `DEEP_FROM` yards needs `DEEP_NEED` more room per
 /// extra yard.
 const DEEP_FROM: f32 = 15.0;

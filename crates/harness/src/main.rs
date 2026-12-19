@@ -1728,6 +1728,12 @@ fn report_bands(results: &[(Summary, f64)]) -> [f32; 7] {
         per(t.plays as f32),
     );
     println!(
+        "red zone {:.1} trips/team  TD {:.0}% [NFL ~55-60%]  scored {:.0}% [~85%]",
+        per(t.red_zone_trips as f32),
+        pct(t.red_zone_tds, t.red_zone_trips),
+        pct(t.red_zone_scores, t.red_zone_trips),
+    );
+    println!(
         "passing  comp {:.1}% [62-67]  Y/A {:.2} [6.5-7.5]  INT {:.1}% [2-3]  sack {:.1}% [6-8]  {:.0} yds/team  {:.1} TD",
         pct(t.completions, t.pass_attempts),
         t.pass_yards / t.pass_attempts.max(1) as f32,
@@ -1839,6 +1845,9 @@ fn add_stats(t: &mut TeamStats, s: &TeamStats) {
     t.spikes += s.spikes;
     t.possession += s.possession;
     t.drives += s.drives;
+    t.red_zone_trips += s.red_zone_trips;
+    t.red_zone_tds += s.red_zone_tds;
+    t.red_zone_scores += s.red_zone_scores;
 }
 
 /// Points a scoring play is worth in the expected-points table (a

@@ -14,7 +14,10 @@
 //! one (the middle linebacker first).
 //!
 //! Each defender gets one [`Assignment`]: rush, a man, or a zone. A zone is a
-//! landmark plus the radius he patrols. The coverage shell decides who plays
+//! landmark plus the radius he patrols. Near the goal line every spot is
+//! squeezed into the room behind the line ([`compressed`]): deep ones stay
+//! `DEEP_ROOM` inside the end line, underneath ones and corners' cushions
+//! shrink. The coverage shell decides who plays
 //! deep; underneath zones go to the remaining defenders left to right. How
 //! each assignment is played (mirroring, press, reading the QB's eyes) is in
 //! `coverage`.
@@ -88,11 +91,27 @@ impl Zone {
         Self {
             kind,
             spot: Vec2::new(
-                (los_x + depth).min(TOTAL_LENGTH - 1.0),
+                los_x + compressed(depth, los_x, kind.is_deep()),
                 y.clamp(2.0, FIELD_WIDTH - 2.0),
             ),
             radius,
         }
+    }
+}
+
+/// Near the goal line the field is short. A deep spot stays `DEEP_ROOM`
+/// inside the end line; an underneath one (and a corner's cushion) shrinks
+/// with the room behind the line, full depth from `ROOM_FULL` yards of it.
+const DEEP_ROOM: f32 = 4.0;
+const ROOM_FULL: f32 = 20.0;
+
+/// `depth` past the line of scrimmage, squeezed into the room there is.
+fn compressed(depth: f32, los_x: f32, deep: bool) -> f32 {
+    let room = TOTAL_LENGTH - los_x;
+    if deep {
+        depth.min(room - DEEP_ROOM)
+    } else {
+        depth * (room / ROOM_FULL).min(1.0)
     }
 }
 
@@ -234,11 +253,14 @@ fn corner_spot(
         Coverage::Cover3 => (7.0, -0.8),
         Coverage::Cover4 | Coverage::Cover6 => (7.0, 0.5),
     };
-    Vec2::new(los_x + depth, rec.y + inside * leverage)
+    Vec2::new(
+        los_x + compressed(depth, los_x, false),
+        rec.y + inside * leverage,
+    )
 }
 
 fn safety_spot(role: Role, coverage: Coverage, s: f32, los_x: f32, ball_y: f32) -> Vec2 {
-    let at = |depth: f32, y: f32| Vec2::new((los_x + depth).min(TOTAL_LENGTH - 1.0), y);
+    let at = |depth: f32, y: f32| Vec2::new(los_x + compressed(depth, los_x, depth > 10.0), y);
     let strong_side = role == Role::Ss;
     match coverage {
         Coverage::Cover2 | Coverage::Cover2Man | Coverage::Cover4 | Coverage::Cover6 => {
