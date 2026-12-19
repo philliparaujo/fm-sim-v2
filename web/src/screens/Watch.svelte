@@ -119,8 +119,6 @@
   /** Jersey numbers on the tokens instead of roles (roles by default). */
   let numbers = $state(localStorage.getItem("fm-sim-labels") === "numbers");
   let info = $state<PlayInfo | null>(null);
-  /** This play's gain has had its crowd reaction. */
-  let cheered = false;
   let feed = $state<string[]>([]);
   let board = $state({ period: 1, clock: 900, score: [0, 0], possession: 0, stage: 0 });
   let decision = $state<Decision | null>(null);
@@ -238,7 +236,6 @@
       heard = 0;
       info = JSON.parse(b.playInfo()) as PlayInfo;
       scene.setPlay(labeled(info));
-      cheered = false;
       sound.mood({ homeOffense: info.possession === 0, down: downOf(info.situation), period: info.period, margin: info.score[0] - info.score[1] });
       feed = [];
       if (panel === "plays") log = parse<PlayRecord[]>(b.log());
@@ -259,10 +256,6 @@
       if (onScreen) hear(playLog.events.slice(heard));
       heard = playLog.events.length;
       if (onScreen && playLog.result && playLog.summary) showResult(playLog);
-      if (onScreen && playLog.result && !cheered && speed <= 4) {
-        cheered = true;
-        sound.gained(playLog.result.yards, info.possession === 0);
-      }
       // The play is in the books as soon as it ends: an open box score shows it.
       if (panel === "box" && playLog.result && !clip) box = parse<Box>(b.boxScore());
     }
@@ -489,6 +482,8 @@
         }
         scene.update(prev, curr, Math.min(accumulator / dt, 1), elapsed, paused ? 0 : elapsed * speed);
         scene.render();
+        // The crowd follows the play, when it's watched at a speed it can.
+        sound.follow(!paused && speed <= 4 ? curr : null, meta);
       }
       raf = requestAnimationFrame(frame);
     };

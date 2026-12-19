@@ -33,7 +33,10 @@
 //!   how often the opponent has shown each family; each run gap's success;
 //!   the opponent's pass rate; and, on defense, the success each own
 //!   coverage family has allowed. A rate above or below `PRIOR` multiplies
-//!   a call's weight by exp(`MEMORY_PULL` × difference).
+//!   a call's weight by exp(`MEMORY_PULL` × difference). Trick plays (the
+//!   flea flicker and halfback pass) keep their small weight whatever the
+//!   memory or the `deep` tilt says: a surprise stops working if it's
+//!   called because it worked.
 //! - Counters: quick concepts against a defense that brings pressure
 //!   (`BLITZ_ANSWER`); more runs against two-deep shells (`TWO_HIGH_RUN`);
 //!   on defense, two-deep shells against a passing team and eight in the
@@ -528,6 +531,9 @@ impl OffenseWeights {
             .enumerate()
             .map(|(i, c)| {
                 let depth = c.depth();
+                if c.trick.is_run_fake() {
+                    return c.weight;
+                }
                 let mut w = c.weight * exp((tend.deep - 0.5) * (depth - 9.0) / 4.0);
                 if let Some(s) = sit {
                     if s.down >= 3 && depth < s.distance {

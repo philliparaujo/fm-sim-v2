@@ -44,6 +44,9 @@
 //!   from behind, far less for a carrier protecting the ball, far more for a
 //!   passer in the pocket with the ball out (`FUMBLE_POCKET`). The loose ball
 //!   and its recovery are in `play`.
+//! - A passer in the pocket slips a rusher more the more he felt him coming
+//!   (`SLIP` per unit of his `feel` over the average's), and one wrapped up
+//!   with the throw all but out (`DELIVER`) still gets it off.
 //!
 //! Tuning knobs are the constants below.
 
@@ -52,6 +55,7 @@ use crate::events::EventKind;
 use crate::math::{Vec2, logistic};
 use crate::play::{Phase, Play};
 use crate::players::{Goal, Side};
+use crate::qb;
 use crate::units::{DECISION_INTERVAL, DT, FIELD_WIDTH, GRAVITY, seconds_to_ticks};
 
 /// A defender this close and closing starts a duel; one trailing within
@@ -105,6 +109,12 @@ const ENGAGED_GRAB_WINNING: f32 = 0.45;
 const ENGAGED_GRIP: f32 = 0.5;
 /// A carrier who slips a blocked defender's grab keeps this share of speed.
 const GRABBED_SPEED: f32 = 0.65;
+/// Score for a passer in the pocket per unit of his feel over the
+/// average's (as a share of it): one who feels the rush slips sacks.
+const SLIP: f32 = 1.2;
+/// A passer wrapped up this close (seconds) to releasing still gets it
+/// off.
+const DELIVER: f32 = 0.12;
 /// Seconds before a defender who missed can try again.
 /// The average player's; each has his own (`Skills::retry`).
 pub(crate) const RETRY: f32 = 0.8;
@@ -667,6 +677,10 @@ fn score(p: &Play, h: usize, d: usize, duel: Duel, stretch: f32) -> f32 {
         // Chased down from behind: an arm at his back.
         s += 0.2;
     }
+    if in_pocket(p, h) {
+        // A passer who felt him coming slips him.
+        s += SLIP * (p.players.skills[h].feel / qb::FEEL - 1.0);
+    }
     s
 }
 
@@ -853,8 +867,12 @@ fn start_wrap(p: &mut Play, h: usize, d: usize, grip: f32) {
         grip,
         since: p.tick,
     });
-    if in_pocket(p, h) {
-        // No throwing with a man hanging on.
+    // No throwing with a man hanging on, unless the ball is all but out:
+    // then it comes out as he's hit.
+    if in_pocket(p, h)
+        && p.windup
+            .is_some_and(|(at, _)| at > p.tick + seconds_to_ticks(DELIVER))
+    {
         p.windup = None;
     }
 }

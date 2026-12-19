@@ -264,6 +264,22 @@ impl Route {
         }
     }
 
+    /// Adds a waypoint after the last (a scramble drill): the old last one
+    /// becomes a break, the new one where he settles.
+    pub fn extend_to(&mut self, to: Vec2) {
+        let k = self.points.len() - 1;
+        let before = if k == 0 {
+            self.start
+        } else {
+            self.points[k - 1]
+        };
+        let d_in = (self.points[k] - before).normalized_or_zero();
+        let d_out = (to - self.points[k]).normalized_or_zero();
+        self.turn[k] = 1.0 - d_in.dot(d_out).clamp(-1.0, 1.0);
+        self.points.push(to);
+        self.turn.push(f32::INFINITY);
+    }
+
     /// Speed to carry through waypoint `k` for a receiver with top speed
     /// `top`, turning grip `cut` and route skill `skill`: fast enough to
     /// make the turn within the break radius, and no faster.
@@ -444,6 +460,13 @@ pub enum PassTrick {
     FleaFlicker,
     /// A toss sweep the back pulls up and throws.
     HalfbackPass,
+}
+
+impl PassTrick {
+    /// A pass dressed up as a run: the trick plays.
+    pub fn is_run_fake(self) -> bool {
+        matches!(self, Self::FleaFlicker | Self::HalfbackPass)
+    }
 }
 
 use Read::{Back, Strong, Weak};
@@ -789,7 +812,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.0,
         progression: &[Strong(0), Strong(1), Weak(0), Strong(2)],
         trick: PassTrick::HalfbackPass,
-        weight: 0.08,
+        weight: 0.04,
     },
     // New concepts go last: saved plays name a concept by its index.
     PassConcept {

@@ -16,13 +16,23 @@
 //   within `CLOSE_MARGIN`. A play that's good for the home team swells it
 //   (`HOME_ROAR` × the size); one that's good for the visitors quiets it to
 //   `HUSH` of its rest, with a far smaller cheer from the visiting fans
-//   (`AWAY_ROAR`). `hear` reads a play's events for both game screens, and
-//   `gained` cheers a long gain (`GAIN_REACT` yards and up).
+//   (`AWAY_ROAR`). `hear` reads a play's events for both game screens.
+// - The crowd follows the play as it happens (`follow`, every tick): a
+//   runner past the line with room in front of him builds it (fully at
+//   `LIVE_GAIN` yards and `LIVE_ROOM` of room), a deep ball in the air holds
+//   its breath (`LIVE_AIR` up to `LIVE_DEEP` yards downfield), a rusher
+//   closing on the passer (within `LIVE_RUSH` yards) gets the defense's fans
+//   going, and a takeaway return is all theirs. Good for the home team,
+//   a second, brighter layer of cheering rises (`LIVE_ROAR` × that); good
+//   for the visitors, the home crowd sinks (to `HUSH`) under a small
+//   visiting cheer (`AWAY_ROAR`). It rises with `LIVE_RISE` and settles with
+//   `LIVE_FALL` (time constants, s), so a long run swells all the way to
+//   the touchdown, and the event reactions land on top of it.
 //
 // Volume and mute persist in localStorage. The context starts on the first
 // user gesture (`unlock`), as browsers require.
 
-import type { PlayEvent } from "./sim";
+import { H, P, STAGE, type PlayEvent, type SimMeta } from "./sim";
 
 const KEY = "fm-sim-audio";
 const LEVEL = { snap: 0.5, catch: 0.35, hit: 0.55, kick: 0.5, ui: 0.18 };
@@ -38,9 +48,14 @@ const CROWD_MAX = 0.32;
 const HOME_ROAR = 0.4;
 const AWAY_ROAR = 0.08;
 const HUSH = 0.35;
-/** A gain this long or more gets a reaction, scaled up to `BIG_GAIN`. */
-const GAIN_REACT = 15;
-const BIG_GAIN = 40;
+const LIVE_ROAR = 0.3;
+const LIVE_GAIN = 30;
+const LIVE_ROOM = 8;
+const LIVE_AIR = 0.45;
+const LIVE_DEEP = 40;
+const LIVE_RUSH = 3.5;
+const LIVE_RISE = 0.35;
+const LIVE_FALL = 0.9;
 
 type Settings = { volume: number; muted: boolean };
 export type UiSound = "click" | "confirm" | "tab" | "toggle" | "open" | "close";
@@ -55,6 +70,12 @@ class Sound {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private crowdGain: GainNode | null = null;
+  /** The home crowd's dip under a visitors' play, on the bed. */
+  private duck: GainNode | null = null;
+  /** The live layer's cheering (`follow`). */
+  private liveGain: GainNode | null = null;
+  private liveSrc: AudioBufferSourceNode | null = null;
+  private liveTarget = [0, 1];
   private noise: AudioBuffer | null = null;
   private rest = CROWD_REST;
   settings: Settings = { volume: 0.7, muted: false };
@@ -240,15 +261,38 @@ class Sound {
       const g = ctx.createGain();
       g.gain.value = 0.0001;
       g.gain.setTargetAtTime(this.rest, ctx.currentTime, 0.8);
-      src.connect(lp).connect(bp).connect(g).connect(this.master);
+      const duck = ctx.createGain();
+      src.connect(lp).connect(bp).connect(g).connect(duck).connect(this.master);
       src.start();
       this.crowdGain = g;
+      this.duck = duck;
       (g as GainNode & { src?: AudioBufferSourceNode }).src = src;
+      // The live layer: brighter, the sound of people on their feet.
+      const live = ctx.createBufferSource();
+      live.buffer = this.noise;
+      live.loop = true;
+      live.playbackRate.value = 1.07;
+      const band = ctx.createBiquadFilter();
+      band.type = "bandpass";
+      band.frequency.value = 700;
+      band.Q.value = 0.7;
+      const lg = ctx.createGain();
+      lg.gain.value = 0.0001;
+      live.connect(band).connect(lg).connect(this.master);
+      live.start(ctx.currentTime, 0.9);
+      this.liveGain = lg;
+      this.liveSrc = live;
+      this.liveTarget = [0, 1];
     } else if (!on && this.crowdGain) {
       const g = this.crowdGain as GainNode & { src?: AudioBufferSourceNode };
       g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
       g.src?.stop(ctx.currentTime + 1.5);
+      this.liveGain?.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
+      this.liveSrc?.stop(ctx.currentTime + 1.5);
       this.crowdGain = null;
+      this.duck = null;
+      this.liveGain = null;
+      this.liveSrc = null;
       this.rest = CROWD_REST;
     }
   }
@@ -354,11 +398,18 @@ class Sound {
     }
   }
 
-  /** A finished play's gain: a long one moves the crowd, for the side that made it. */
-  gained(yards: number, homeOffense: boolean) {
-    if (yards < GAIN_REACT) return;
-    const k = Math.min(yards - GAIN_REACT, BIG_GAIN - GAIN_REACT) / (BIG_GAIN - GAIN_REACT);
-    this.react(homeOffense, 0.4 + 0.6 * k);
+  /** The live play, every tick (see the header). Pass `null` to let it settle (paused, or watching too fast to follow). */
+  follow(s: Float32Array | null, meta: SimMeta) {
+    const ctx = this.ctx;
+    if (!ctx || !this.liveGain || !this.duck) return;
+    const { forHome, level } = s ? excitement(s, meta) : { forHome: true, level: 0 };
+    const target = forHome ? [LIVE_ROAR * level, 1] : [AWAY_ROAR * level, 1 - (1 - HUSH) * level];
+    const [live, duck] = this.liveTarget;
+    if (Math.abs(target[0] - live) < 0.005 && Math.abs(target[1] - duck) < 0.01) return;
+    const at = ctx.currentTime;
+    this.liveGain.gain.setTargetAtTime(Math.max(target[0], 0.0001), at, target[0] > live ? LIVE_RISE : LIVE_FALL);
+    this.duck.gain.setTargetAtTime(target[1], at, target[1] < duck ? LIVE_RISE : LIVE_FALL);
+    this.liveTarget = target;
   }
 }
 
@@ -368,4 +419,49 @@ export const sound = new Sound();
 export function downOf(situation: string): number {
   const m = /^([1-4])(st|nd|rd|th)\b/i.exec(situation);
   return m ? Number(m[1]) : 0;
+}
+
+/** How exciting the live play is (0–1), and for whom (see the header). */
+function excitement(s: Float32Array, meta: SimMeta): { forHome: boolean; level: number } {
+  const calm = { forHome: true, level: 0 };
+  if (s[H.stage] !== STAGE.live) return calm;
+  const { header, stride } = meta.layout;
+  const n = s[H.players];
+  const at = (i: number, k: number) => s[header + i * stride + k];
+  const clamp = (x: number) => Math.min(1, Math.max(0, x));
+  const los = s[H.losX];
+  // Offense attacks toward the line to gain.
+  const dir = Math.sign(s[H.firstDownX] - los) || 1;
+  const offenseTeam = s[H.offenseSlots];
+  const half = n / 2;
+  let c = -1;
+  for (let i = 0; i < n; i++) if (at(i, P.flags) & meta.flags.carrier) c = i;
+  if (c < 0) {
+    // A pass in the air: the deeper, the more they hold their breath.
+    if (s[H.ballState] !== 1) return calm;
+    const deep = clamp(((s[H.ballX] - los) * dir) / LIVE_DEEP);
+    return { forHome: offenseTeam === 0, level: LIVE_AIR * deep * deep };
+  }
+  const offense = c < half;
+  const team = offense ? offenseTeam : 1 - offenseTeam;
+  const cx = at(c, P.x);
+  const cy = at(c, P.y);
+  let near = Infinity;
+  for (let i = offense ? half : 0; i < (offense ? n : half); i++) {
+    if (at(i, P.flags) & meta.flags.engaged) continue;
+    near = Math.min(near, Math.hypot(at(i, P.x) - cx, at(i, P.y) - cy));
+  }
+  const room = clamp((near - 1.5) / LIVE_ROOM);
+  if (!offense) {
+    // A takeaway coming back the other way.
+    return { forHome: team === 0, level: 0.5 + 0.5 * room };
+  }
+  const gain = (cx - los) * dir;
+  if (gain <= 0) {
+    // Behind the line: a rusher closing on him gets the defense's fans up.
+    const rush = clamp(1 - near / LIVE_RUSH);
+    return { forHome: team !== 0, level: 0.4 * rush };
+  }
+  const speed = clamp(Math.hypot(at(c, P.vx), at(c, P.vy)) / 8);
+  return { forHome: team === 0, level: clamp(Math.pow(clamp(gain / LIVE_GAIN), 0.8) * (0.4 + 0.6 * room) + 0.25 * room * speed) };
 }

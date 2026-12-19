@@ -80,7 +80,8 @@
 //!   halfback pass's sweep, which looks more like a run). The flea flicker hands off, and the
 //!   back pitches it back `FLEA_PITCH` later; the halfback pass is a toss
 //!   sweep whose back pulls up and throws (he is the passer from then on;
-//!   the defense sees it once he has set, `HB_SET` after he has it).
+//!   the defense sees it once he has set, `HB_SET` after he has it), and
+//!   his throw spreads `TRICK_SPREAD` more than his accuracy alone.
 //!
 //! Kick plays (`kicking`) are plays too: [`PlaySetup::kick`] lines up the
 //! kicking and receiving units, and the kick, the catch and the return run
@@ -198,8 +199,11 @@ const QB_DRAW_GO: f32 = 0.5;
 const QB_POWER_GO: f32 = 0.35;
 const FLEA_PITCH: f32 = 0.55;
 const FAKE_BITE: f32 = 0.25;
-const SWEEP_BITE: f32 = 0.6;
+const SWEEP_BITE: f32 = 0.3;
 const HB_SET: f32 = 0.4;
+/// A back throwing the halfback pass sprays it this much more than his
+/// accuracy alone.
+const TRICK_SPREAD: f32 = 1.2;
 /// The offense lines up strong to the wide side of the field this often
 /// (strong to either side at random from the middle).
 const STRONG_TO_FIELD: f32 = 0.75;
@@ -590,6 +594,10 @@ pub struct Play {
     pub(crate) pocket: Vec2,
     /// He has taken his step up after the drop.
     pub(crate) climbed: bool,
+    /// He has left the tackle box and is extending the play (`qb`).
+    pub(crate) extending: bool,
+    /// Receivers (bits by player index) who have run their scramble drill.
+    pub(crate) drilled: u32,
     pub(crate) progression: Vec<usize>,
     pub(crate) read_index: usize,
     pub(crate) read_since: u32,
@@ -821,6 +829,8 @@ impl Play {
             aim: None,
             pocket: spots[qb],
             climbed: false,
+            extending: false,
+            drilled: 0,
             progression: Vec::new(),
             read_index: 0,
             read_since: 0,
@@ -856,6 +866,11 @@ impl Play {
             OffensePlay::Pass { concept } => PASS_CONCEPTS[concept].trick,
             _ => PassTrick::None,
         }
+    }
+
+    /// The passer (or the QB on a run).
+    pub fn passer(&self) -> usize {
+        self.qb
     }
 
     /// Whether a back is blocking (stayed in, or picked up a rusher).
@@ -2623,6 +2638,10 @@ impl Play {
             .fold(f32::INFINITY, f32::min);
         let sk = self.players.skills[qb];
         let mut sigma = sk.accuracy * (1.0 + sk.on_the_move * carry.length());
+        if self.trick_passer {
+            // A back throwing off a sweep: not his craft.
+            sigma *= TRICK_SPREAD;
+        }
         if near < 1.5 {
             sigma *= 1.0 + HIT_AS_HE_THROWS * sk.poise;
         } else if near < 3.0 {

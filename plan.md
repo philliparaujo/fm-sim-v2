@@ -1001,4 +1001,21 @@ Phase 8 playtest fixes, round 3.
 - `world`'s replay test rebuilt plays from the setup `Play::new` had already adjusted (it features receivers), which only matched by luck; it now rebuilds from the setup the game saves for highlights, over 40 plays of three seeds.
 - Bands after all of it (8 runs): 22.8 points, 3rd down 38.6%, comp 64.6%, Y/A 7.06, INT 2.2%, sack 7.9%, YPC 4.22.
 
+### Phase 8 playtest fixes, round 9
+
+- **The pocket, rebuilt** (`qb`, measured by `harness pocket`, which runs the same plays with every passer's pocket ratings low, average and high). Before, better pocket ratings meant *more* sacks (5.4% → 12.8%) and fewer yards: COMPOSURE set how close the rush could get before he threw, and a calm passer let it get inside his own throwing motion; POCKET PRESENCE and IMPROVISATION did almost nothing because the QB left the tackle box on 3% of dropbacks. Now:
+  - He reads a rusher beating his block as nearly free (`WIN_READ`) and slides away from rushers within `DRIFT_RANGE` (6 yd), range and step scaled by his feel (PKT, spread now ±50%).
+  - Spots cost `MOVE_COST` a yard, so he doesn't wander for pressure that isn't real; once the rush is within `ESCAPE_AT` of his feel the box stops holding him and ground is cheap (`ESCAPE_COST`), with wide escapes out to 8.5 yd and the rush halfway there counted. An improviser leaves the box more readily.
+  - Out of the box he's extending: `EXTEND` 2.5 s more (was 2.0), rolling toward the sideline (`ROLL_STEP`), throwing on the move to anyone open in front of him, and his receivers run a scramble drill (short routes go up, deep ones come back, all toward his side; `Route::extend_to`).
+  - Every passer releases `PANIC` (0.03 s) beyond his throwing motion; a throw all but out when he's wrapped up still comes out (`duel::DELIVER`); inside the box with nobody catchable he can't throw it away (grounding), so he holds on and tries to escape.
+  - COMPOSURE is now `nerves`: under fire a jumpy passer forces throws (`NERVES_FORCE`) and sees less of the field (`NERVES_VIEW`).
+  - A rusher who reaches him can be slipped, more by a passer with feel (`duel::SLIP`). Scrambles are rarer (`SCRAMBLE_ODDS` 0.1).
+  - Low / average / high pocket ratings: sacks 8.3 / 5.3 / 4.6%, yards per dropback 5.65 / 5.96 / 6.40, leaves the box 11 / 22 / 33%, time to throw 2.60 / 2.76 / 2.96 s.
+- **Ball security**: average BSC 80 for backs (was 60), 65 for receivers and tight ends (50, 55). Fumbles stay in the NFL range (1.1 a team a game).
+- **MVP favors passers** (`stats::MVP_PASSER` ×1.5 on a QB's offense score, as v1 did); a QB won 5 of 6 test seasons.
+- **Trick plays** (`calling`): the flea flicker and halfback pass keep their small weight whatever memory or the deep tilt says (they were called more because they worked); the halfback pass's weight is 0.04 (was 0.08), only 30% of the secondary bites on its sweep (was 60%), and the back's throw spreads `TRICK_SPREAD` 1.2× more. It went from 11.6 Y/A, the best play in the book, to 8.3 (28% complete, boom or bust).
+- **The crowd follows the play** (`audio.follow`, every tick): a runner past the line with room swells it, a deep ball in the air builds it, a rusher closing on the passer gets the defense's fans up, a takeaway return is all theirs; the home crowd sinks under a visitors' big play. Event reactions (the touchdown roar) land on top. The end-of-play "long gain" cheer is gone; the live layer does it as it happens.
+- **Plays of the week and season count down** (`Plays.svelte`): "Play them all" and Next run from the last up to #1, and each list has a "Count down" button.
+- Bands after all of it (8 runs): 24.6 points, 3rd down 40.9%, comp 65.7%, Y/A 7.29, INT 2.5%, sack 6.1%, YPC 4.27.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

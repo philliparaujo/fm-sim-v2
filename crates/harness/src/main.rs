@@ -8,6 +8,10 @@
 //!   and technique, yards after contact, fumbles), and balance tables:
 //!   pass concepts, routes and run concepts against each coverage, and run
 //!   concepts against each front.
+//! - `pocket [n] [seed]`: the same plays with every passer's pocket
+//!   ratings low, average and high, and what changes: sacks, pressure
+//!   that becomes a sack, time to throw, leaving the tackle box, throws
+//!   from outside it, scrambles and yards per dropback.
 //! - `play [seed] [index]`: prints one scrimmage play's calls and event log.
 //! - `trace [seed] [index]`: replays that play and prints, every 0.1 s, the
 //!   ball, the pass target (or carrier) and the two defenders nearest him.
@@ -76,6 +80,7 @@ fn main() -> ExitCode {
     };
     match args.first().map(String::as_str) {
         Some("plays") => plays(arg_u64(1, 20_000), arg_u64(2, 1)),
+        Some("pocket") => pocket(arg_u64(1, 20_000), arg_u64(2, 1)),
         Some("play") => print_play(arg_u64(1, 1), arg_u64(2, 0)),
         Some("trace") => trace(arg_u64(1, 1), arg_u64(2, 0)),
         Some("field") => field(arg_u64(1, 1), arg_u64(2, 0), arg_u64(3, 3)),
@@ -100,7 +105,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: harness <plays [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
+                "usage: harness <plays [n] [seed] | pocket [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
                  determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
@@ -1983,6 +1988,129 @@ fn print_game(seed: u64) -> ExitCode {
         "final {}-{} ({} periods, {} plays)",
         b.score[0], b.score[1], b.periods, b.plays
     );
+    ExitCode::SUCCESS
+}
+
+/// The pocket ratings `pocket` sets on every passer, low to high.
+const POCKET_TIERS: [f32; 3] = [0.15, 0.5, 0.85];
+
+/// Every squad's QBs given the pocket skills of a passer whose pocket
+/// ratings (PKT, BLD, CMP, IMP) are all `rating`, through the league's
+/// own mapping, the rest left as drawn.
+fn with_pocket(squads: &[Squad], rating: f32) -> Vec<Squad> {
+    use league::ratings::{self, Attr, Body};
+    use sim::players::Position;
+    let mut r = ratings::mean(Position::Qb, None);
+    for a in [Attr::Pkt, Attr::Bld, Attr::Cmp, Attr::Imp] {
+        r[a as usize] = rating;
+    }
+    let body = Body {
+        position: Position::Qb,
+        style: None,
+        height: 75.0,
+        weight: 220.0,
+    };
+    let pocket = ratings::profile(0, &body, &r, &[]).skills;
+    squads
+        .iter()
+        .map(|s| {
+            let mut s = s.clone();
+            for (position, profile) in &mut s.players {
+                if *position == Position::Qb {
+                    let sk = &mut profile.skills;
+                    sk.feel = pocket.feel;
+                    sk.blind = pocket.blind;
+                    sk.nerves = pocket.nerves;
+                    sk.extend = pocket.extend;
+                }
+            }
+            s
+        })
+        .collect()
+}
+
+/// `pocket [n] [seed]`: the same `n` random plays with every passer's
+/// pocket ratings at each of `POCKET_TIERS`, and what the pass game does
+/// with them: sacks, how often pressure becomes a sack, time to throw, how
+/// often he leaves the tackle box and throws from outside it, scrambles,
+/// and yards per dropback (sacks and scrambles counted).
+fn pocket(n: u64, seed: u64) -> ExitCode {
+    let mut team_rng = Pcg32::derive(seed, u64::MAX);
+    let base: Vec<Squad> = (0..SQUAD_POOL)
+        .map(|_| Squad::placeholder(&mut team_rng))
+        .collect();
+    println!(
+        "pocket ratings  dropbacks  sack%  sack/press  TTT   left box  thrown outside  scramble  comp%  yd/dropback  slipped"
+    );
+    for rating in POCKET_TIERS {
+        let squads = with_pocket(&base, rating);
+        let (mut dropbacks, mut sacks, mut pressured, mut left, mut outside) = (0u32, 0, 0, 0, 0);
+        let (mut scrambles, mut attempts, mut completions) = (0u32, 0, 0);
+        let (mut yards, mut ttt, mut thrown) = (0.0f32, 0.0f32, 0u32);
+        let (mut reached, mut slipped) = (0u32, 0u32);
+        for i in 0..n {
+            let mut play = random_play(seed, i, &squads);
+            if !play.is_pass() {
+                continue;
+            }
+            let qb = play.passer();
+            let ball_y = play.setup.ball_y;
+            let (mut wide, mut threw_wide, mut was_pressured) = (false, false, false);
+            let mut done = false;
+            let mut seen = 0;
+            while !play.is_over() {
+                play.step();
+                let backfield = play.phase == sim::play::Phase::Backfield;
+                let out = (play.players.pos[qb].y - ball_y).abs() > 4.5;
+                wide |= backfield && out;
+                for e in &play.events[seen..] {
+                    match e.kind {
+                        EventKind::Pressure { .. } => was_pressured = true,
+                        EventKind::Throw { .. } => {
+                            threw_wide |= out;
+                            done = true;
+                        }
+                        EventKind::Scramble { .. } => done = true,
+                        EventKind::Duel {
+                            carrier, result, ..
+                        } if !done && usize::from(carrier) == qb && result != "gang" => {
+                            reached += 1;
+                            slipped += u32::from(result == "escaped");
+                        }
+                        _ => {}
+                    }
+                }
+                seen = play.events.len();
+            }
+            let r = play.result.clone().expect("over");
+            dropbacks += 1;
+            sacks += u32::from(r.outcome == Outcome::Sack);
+            pressured += u32::from(was_pressured);
+            left += u32::from(wide);
+            outside += u32::from(threw_wide);
+            scrambles += u32::from(r.scramble);
+            attempts += u32::from(r.is_attempt());
+            completions += u32::from(r.is_completion());
+            yards += r.yards;
+            if let Some(t) = r.time_to_throw {
+                ttt += t;
+                thrown += 1;
+            }
+        }
+        let pct = |a: u32, b: u32| 100.0 * a as f32 / b.max(1) as f32;
+        println!(
+            "{rating:>14.2}  {dropbacks:>9}  {:>5.1}  {:>9.0}%  {:.2}  {:>7.1}%  {:>13.1}%  {:>7.1}%  {:>5.1}  {:>11.2}  {:>6.0}%",
+            pct(sacks, dropbacks),
+            pct(sacks, pressured),
+            ttt / thrown.max(1) as f32,
+            pct(left, dropbacks),
+            pct(outside, dropbacks),
+            pct(scrambles, dropbacks),
+            pct(completions, attempts),
+            yards / dropbacks.max(1) as f32,
+            pct(slipped, reached),
+        );
+    }
     ExitCode::SUCCESS
 }
 

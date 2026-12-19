@@ -66,8 +66,9 @@
 //! - `open_bar`: how open a throw must be at first, yards (`qb::OPEN_EARLY`);
 //!   `deep_need`: extra room per yard past 20 a long throw needs
 //!   (`qb::DEEP_NEED`). Together, how much risk he takes.
-//! - `panic`: seconds-to-hit at which he throws whatever's best or gets rid
-//!   of it (`qb::PANIC`); `extend`: extra seconds he holds the ball once out
+//! - `nerves` ×: how much pressure gets to him (1 is average): under fire
+//!   a jumpier passer forces throws (`qb::NERVES_FORCE`) and sees less of
+//!   the field (`qb::NERVES_VIEW`); `extend`: extra seconds he holds the ball once out
 //!   of the pocket (`qb::EXTEND`); `late`: seconds by which he gets the ball
 //!   out (`qb::LATE`).
 //! - `on_the_move`: aim spread added per yard/s of his own speed
@@ -193,7 +194,7 @@ pub struct Skills {
     pub read_time: f32,
     pub open_bar: f32,
     pub deep_need: f32,
-    pub panic: f32,
+    pub nerves: f32,
     pub extend: f32,
     pub late: f32,
     pub on_the_move: f32,
@@ -292,7 +293,7 @@ impl Default for Skills {
             read_time: qb::READ_TIME,
             open_bar: qb::OPEN_EARLY,
             deep_need: qb::DEEP_NEED,
-            panic: qb::PANIC,
+            nerves: 1.0,
             extend: qb::EXTEND,
             late: qb::LATE,
             on_the_move: play::ON_THE_MOVE,
@@ -394,9 +395,9 @@ impl Skills {
         // (tackle, hit, ball_security)
         let (tackle, hit, ball_security) = match position {
             Qb | K | P => (0.2, 0.1, 0.5),
-            Rb => (0.3, 0.3, 0.6),
-            Wr => (0.25, 0.2, 0.5),
-            Te => (0.35, 0.35, 0.55),
+            Rb => (0.3, 0.3, 0.8),
+            Wr => (0.25, 0.2, 0.65),
+            Te => (0.35, 0.35, 0.65),
             Ol => (0.3, 0.3, 0.3),
             Dl => (0.55, 0.5, 0.3),
             Lb => (0.6, 0.55, 0.4),

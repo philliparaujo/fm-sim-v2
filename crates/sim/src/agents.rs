@@ -317,8 +317,8 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
     match &p.job[i] {
         Job::Qb => match p.phase {
             Phase::Snap { .. } => Some(Goal::arrive(me)),
-            // Feet set while he throws.
-            Phase::Backfield if p.windup.is_some() => Some(Goal::arrive(me)),
+            // Feet set while he throws, unless he's throwing on the move.
+            Phase::Backfield if p.windup.is_some() && !p.extending => Some(Goal::arrive(me)),
             Phase::Backfield if p.scramble => Some(steer(p, i)),
             // The flea flicker's handoff first.
             Phase::Backfield if p.flea == Some(Flea::Mesh) => Some(Goal::arrive(p.qb_mesh)),

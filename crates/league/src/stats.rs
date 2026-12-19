@@ -5,7 +5,9 @@
 //! - Leaders: the top players in a [`Category`], with a minimum workload
 //!   for rate stats.
 //! - Awards ([`awards`]), regular season only:
-//!   - MVP: the best `offense_score`, plus `MVP_WIN` per team win.
+//!   - MVP: the best `offense_score` (× `MVP_PASSER` for a quarterback: the
+//!     real award almost always goes to a passer), plus `MVP_WIN` per team
+//!     win.
 //!   - Offensive / Defensive Player of the Year: the best `offense_score`
 //!     (MVP excluded) and `defense_score`.
 //!   - No rookie awards: every run starts with a draft, so most of the
@@ -31,6 +33,7 @@ use crate::player::Player;
 use crate::ratings::Attr;
 
 const MVP_WIN: f32 = 8.0;
+const MVP_PASSER: f32 = 1.5;
 const RUNNERS_UP: usize = 2;
 const REGULAR: f32 = 0.5;
 const ALL_LEAGUE: [(Position, usize); 11] = [
@@ -321,8 +324,13 @@ pub fn awards(
         with(),
         |p, l| {
             let s = off(p, l);
+            let passer = if p.position == Position::Qb {
+                MVP_PASSER
+            } else {
+                1.0
+            };
             if s > 0.0 {
-                s + MVP_WIN * team_wins(p)
+                s * passer + MVP_WIN * team_wins(p)
             } else {
                 0.0
             }

@@ -3,7 +3,8 @@
   // league keeps each week's best plays (`League.plays`, rated on yards,
   // scores, takeaways, broken tackles and how late and close the game was)
   // so they can be watched again. Pick one from the list, or let them run
-  // one after another; any camera, any speed, again from the snap.
+  // one after another as a countdown to #1 (each list's own "Count down"
+  // starts at its last); any camera, any speed, again from the snap.
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
   import PlayItem from "../components/PlayItem.svelte";
@@ -20,8 +21,11 @@
   const plays = $derived(after(rev, () => parse<SavedPlay[]>(session.league.plays())));
   const week = $derived(plays.filter((p) => p.latest));
   const season = $derived(plays.slice(0, 10));
-  /** The list stepped through: the week's plays, then the season's. */
-  const order = $derived([...week, ...season.filter((p) => !p.latest)]);
+  /**
+   * The list stepped through, a countdown: the week's plays from the last
+   * up to #1, then the season's the same way (those not already shown).
+   */
+  const order = $derived([...[...week].reverse(), ...[...season].reverse().filter((p) => !p.latest)]);
 
   let canvas = $state<HTMLCanvasElement>();
   let stage = $state<HTMLDivElement>();
@@ -150,7 +154,6 @@
               const players = info.players;
               const homeOffense = info.possession === 0;
               sound.hear(log.events.slice(heard), { homeOffense, teamOf: (k) => players[k]?.team });
-              if (log.result && heard < log.events.length) sound.gained(log.result.yards, homeOffense);
             }
             heard = log.events.length;
           }
@@ -168,6 +171,7 @@
         }
         scene.update(prev, curr, Math.min(accumulator / dt, 1), elapsed, paused ? 0 : elapsed * speed);
         scene.render();
+        sound.follow(!paused && !done ? curr : null, meta);
       }
       raf = requestAnimationFrame(frame);
     };
@@ -212,7 +216,19 @@
     <button class="back" onclick={onback}>← Back</button>
     {#each [["Plays of the week", week], ["Plays of the season", season]] as [title, list] (title)}
       {#if (list as SavedPlay[]).length}
-        <h2 class="bc">{title}{title === "Plays of the week" && week[0] ? ` · ${week[0].label}` : ""}</h2>
+        <div class="head">
+          <h2 class="bc">{title}{title === "Plays of the week" && week[0] ? ` · ${week[0].label}` : ""}</h2>
+          <button
+            class="countdown"
+            title="Play them from #{(list as SavedPlay[]).length} up to #1"
+            onclick={() => {
+              const l = list as SavedPlay[];
+              auto = true;
+              paused = false;
+              load(l[l.length - 1].i);
+            }}>Count down ▶</button
+          >
+        </div>
         {#each list as SavedPlay[] as p, k (p.i)}
           <PlayItem
             team={session.teams[p.team]}
@@ -295,6 +311,16 @@
     margin: 0.7rem 0 0.35rem;
     font-size: 1rem;
     color: var(--gold);
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .countdown {
+    font-size: 0.75rem;
+    padding: 0.15rem 0.45rem;
   }
   .main {
     display: flex;

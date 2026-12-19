@@ -298,7 +298,7 @@ flat!(Skills {
     read_time,
     open_bar,
     deep_need,
-    panic,
+    nerves,
     extend,
     late,
     on_the_move,

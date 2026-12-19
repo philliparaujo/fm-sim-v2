@@ -2,14 +2,29 @@
 //! the pocket, and his read.
 //!
 //! - Pocket: once his drop is done he climbs a step (`CLIMB`) if the middle
-//!   is holding. He measures
-//!   pressure as the time the quickest defender needs to get to him (blocked
-//!   or stumbling defenders count slower). When that gets short (`FEEL`) he
-//!   tries nearby spots (step up, slide, drift, or escape wide) and moves to
-//!   the safest. All the while he shuffles away from rushers closing on him
-//!   ([`drift`]), so the pocket moves as it collapses. He prefers the tackle box at a normal depth, but under fire
-//!   he'll leave it (`ESCAPE_BOX`), and once outside it he extends the play
-//!   (`EXTEND` more seconds before he must get rid of it).
+//!   is holding. He measures pressure as the time the quickest defender
+//!   needs to get to him: a blocked defender counts `ENGAGED_DELAY` slower,
+//!   less the more he's beating his block (`WIN_READ`), a stumbling one
+//!   `STUN_DELAY`. When that gets short (his `feel`, from POCKET PRESENCE)
+//!   he tries spots around him (step up, slide, drift, or escape wide, out
+//!   to `MOVES`), each judged by the rush there and halfway there, and
+//!   moves to the safest. All the while he slides away from rushers closing
+//!   on him ([`drift`]): those within `DRIFT_RANGE`, a blocked one at
+//!   `DRIFT_BLOCKED` of the weight and one beating his block at
+//!   `DRIFT_WINNING`, by up to `DRIFT_STEP` a decision. Range and step
+//!   scale with his feel, so a passer with presence moves earlier and
+//!   farther, and the pocket moves as it collapses.
+//! - Spots cost `MOVE_COST` a yard: he doesn't wander for pressure that
+//!   isn't real.
+//! - Leaving the pocket: he prefers the tackle box (`OUTSIDE_BOX` per yard
+//!   outside it, less for an improviser: IMPROVISATION, his `extend`), but
+//!   once the rush is close (`ESCAPE_AT` of his feel) the box no longer
+//!   holds him and ground is cheap (`ESCAPE_COST` a yard), so he escapes
+//!   where it's open. Outside it he's extending the play: `extend` more
+//!   seconds before he must get rid of it, rolling on toward the sideline
+//!   (`ROLL_STEP`, no closer than `ROLL_SIDELINE`), throwing on the move,
+//!   looking at every receiver in front of him, and his receivers run the
+//!   scramble drill ([`scramble_drill`]).
 //! - Read: he works the concept's progression in order. He gets to each
 //!   receiver when that route is designed to come open (a beat early, to
 //!   throw with anticipation). For the receiver he's on, he asks the
@@ -36,20 +51,30 @@
 //! - Hot: if a rusher comes free early, he goes straight to his quickest
 //!   route and takes what's there.
 //! - When he's late, he throws the best of all his reads (down and
-//!   distance counted). About to be hit, he
-//!   throws the best of those in front of where he's looking
-//!   (`PANIC_VIEW_COS`): no time to turn and find the checkdown. If nothing
-//!   is catchable, he throws it away.
+//!   distance counted). About to be hit (the rush his throwing motion plus
+//!   `PANIC` away), he throws the best of those in front of where he's
+//!   looking (`PANIC_VIEW_COS`): no time to turn and find the checkdown.
+//!   If nothing is catchable and he's out of the box, he throws it away
+//!   (`THROW_AWAY` of the margin), still a beat before the hit; inside it
+//!   that would be grounding, so he holds on and tries to escape. A throw
+//!   all but out when he's wrapped up still comes out (`duel::DELIVER`).
+//! - Nerves (COMPOSURE): under fire, a jumpier passer forces the ball into
+//!   tighter windows (`NERVES_FORCE` yards lower a bar per unit of
+//!   `nerves` over 1) and, about to be hit, sees less of the field
+//!   (`NERVES_VIEW` on the view cosine); a composed one the reverse.
 //! - Throwing takes `THROW_MOTION` from deciding to release. He re-aims at
-//!   release, but he's committed, and a rusher who gets there first sacks him.
+//!   release, but he's committed, and a rusher who wraps him up before then
+//!   sacks him.
 //! - He feels pressure he can see. A defender coming from behind his line of
 //!   sight (blind side) registers `BLIND` seconds late.
 //! - Where he looks (`Play::eyes`) is visible to zone defenders.
-//!
+//! - A rusher who gets to him in the pocket can still be slipped: his feel
+//!   counts in the duel (`duel::SLIP`).
 //! - Scramble: once he's reading and feels pressure, if a lane gives him
-//!   `SCRAMBLE_GAIN` of clear ground upfield, he takes off with his `scramble`
-//!   skill times `SCRAMBLE_ODDS` per decision. He runs it like a ball carrier, still looking to
-//!   throw (to anyone open enough) until he nears the line.
+//!   `SCRAMBLE_GAIN` of clear ground upfield, he takes off with his
+//!   `scramble` skill times `SCRAMBLE_ODDS` per decision. He runs it like a
+//!   ball carrier, still looking to throw (to anyone open enough) until he
+//!   nears the line.
 //! - A back throwing the halfback pass rolls out instead of working a
 //!   pocket, throws to whoever is open, scrambles like a runner
 //!   (`TRICK_SCRAMBLE`), and runs it if nothing is there within `TRICK_LOOK`.
@@ -59,15 +84,15 @@ use crate::events::EventKind;
 use crate::math::Vec2;
 use crate::passing::{self, ThrowPlan};
 use crate::play::{Job, Play};
-use crate::playbook::{OffensePlay, PASS_CONCEPTS, PassTrick};
+use crate::playbook::{OffensePlay, PASS_CONCEPTS, PassTrick, RouteKind};
 use crate::players::DEFENSE;
-use crate::units::DT;
+use crate::units::{DT, FIELD_WIDTH};
 
 /// Seconds to hit at which the QB starts moving in the pocket.
 /// The average player's; each has his own (`Skills::feel`).
 pub(crate) const FEEL: f32 = 1.6;
 /// Pocket spots he considers, relative to where he stands.
-const MOVES: [(f32, f32); 14] = [
+const MOVES: [(f32, f32); 20] = [
     (1.5, 0.0),
     (1.0, 1.5),
     (1.0, -1.5),
@@ -82,30 +107,58 @@ const MOVES: [(f32, f32); 14] = [
     (-0.5, -5.5),
     (1.0, 3.5),
     (1.0, -3.5),
+    // Escaping wide.
+    (0.0, 7.0),
+    (0.0, -7.0),
+    (-1.0, 8.5),
+    (-1.0, -8.5),
+    (1.0, 6.0),
+    (1.0, -6.0),
 ];
 /// The step up he takes after his drop (yards), this long after he sets.
 const CLIMB: f32 = 1.0;
 const CLIMB_AT: f32 = 0.4;
-/// Cost per yard outside the tackle box: normally, and under fire.
-const OUTSIDE_BOX: f32 = 0.4;
-const ESCAPE_BOX: f32 = 0.08;
-/// Pocket feel: rushers within `DRIFT_RANGE` push him away, blocked ones
-/// at `DRIFT_BLOCKED` of the weight, by up to `DRIFT_STEP` yards a decision.
-const DRIFT_RANGE: f32 = 5.0;
+/// Cost per yard outside the tackle box (for an average improviser; less
+/// for a better one), until the rush is within `ESCAPE_AT` of his feel.
+const OUTSIDE_BOX: f32 = 0.3;
+const ESCAPE_AT: f32 = 0.5;
+/// Pocket feel, for an average feel (scaled by his): rushers within
+/// `DRIFT_RANGE` push him away, blocked ones at `DRIFT_BLOCKED` of the
+/// weight, ones beating their block at `DRIFT_WINNING`, by up to
+/// `DRIFT_STEP` yards a decision.
+const DRIFT_RANGE: f32 = 6.0;
 const DRIFT_BLOCKED: f32 = 0.2;
-const DRIFT_STEP: f32 = 0.25;
+const DRIFT_WINNING: f32 = 0.6;
+const DRIFT_STEP: f32 = 0.35;
 /// Extra seconds he holds the ball once he's escaped the box.
 /// The average player's; each has his own (`Skills::extend`).
-pub(crate) const EXTEND: f32 = 2.0;
-/// Score cost per yard moved, and how much better a spot must be to move.
+pub(crate) const EXTEND: f32 = 2.5;
+/// Extending, he rolls on this far a decision toward the sideline, and
+/// stops this far from it.
+const ROLL_STEP: f32 = 0.3;
+const ROLL_SIDELINE: f32 = 7.0;
+/// Scramble drill: a receiver who has settled within `DRILL_SETTLED` of
+/// his route's end works `DRILL_SLIDE` toward the passer's side, at a depth
+/// between `DRILL_SHORT` and `DRILL_DEEP` past the line (short ones go up,
+/// deep ones come back).
+const DRILL_SETTLED: f32 = 1.5;
+const DRILL_SLIDE: f32 = 7.0;
+const DRILL_SHORT: f32 = 6.0;
+const DRILL_DEEP: f32 = 16.0;
+/// Score cost per yard moved (escaping, less), and how much better a spot
+/// must be to move.
 const MOVE_COST: f32 = 0.08;
+const ESCAPE_COST: f32 = 0.03;
 const MOVE_GAIN: f32 = 0.05;
 /// Tackle box half-width, and the depth band he stays in (yards behind the line).
 const BOX: f32 = 4.5;
 const SHALLOWEST: f32 = 3.5;
 const DEEPEST: f32 = 11.0;
-/// Blocked and stumbling defenders count this much slower to get to him.
+/// Blocked and stumbling defenders count this much slower to get to him;
+/// a blocked one beating his block (contest edge 0–1) up to `WIN_READ` of
+/// the delay less.
 const ENGAGED_DELAY: f32 = 0.8;
+const WIN_READ: f32 = 0.5;
 const STUN_DELAY: f32 = 0.4;
 const TACKLE_REACH: f32 = 1.0;
 /// A defender more than this far behind the QB's line of sight (cosine of
@@ -151,14 +204,20 @@ const TRUST: f32 = 0.6;
 const STICKS: f32 = 0.1;
 const STICKS_SHORT: f32 = 8.0;
 const STICKS_DOWN: [f32; 4] = [0.25, 0.5, 1.0, 1.0];
-/// Seconds to hit that count as pressured, and as about to be hit.
+/// Seconds to hit that count as pressured.
 const UNDER_FIRE: f32 = 0.8;
-/// The average player's; each has his own (`Skills::panic`).
-pub(crate) const PANIC: f32 = 0.35;
+/// About to be hit: the rush this many seconds more than his throwing
+/// motion away. He throws it away at `THROW_AWAY` of the margin.
+const PANIC: f32 = 0.03;
+const THROW_AWAY: f32 = 0.5;
 /// About to be hit he has no time to turn his head: he only throws to
 /// receivers within this angle (cosine) of where he's looking, so 0 is
 /// anyone in front of his shoulders.
 const PANIC_VIEW_COS: f32 = 0.0;
+/// Per unit of `nerves` over 1: how much lower his bar under fire, and how
+/// much narrower his view about to be hit.
+pub(crate) const NERVES_FORCE: f32 = 0.5;
+pub(crate) const NERVES_VIEW: f32 = 0.6;
 /// He checks for a free rusher at this time, and gets the ball out by `LATE`.
 const HOT_CHECK: f32 = 0.5;
 /// The average player's; each has his own (`Skills::late`).
@@ -171,7 +230,7 @@ const BACK_WAIT: f32 = 0.9;
 const SCRAMBLE_GAIN: f32 = 6.0;
 /// Scales the passer's `scramble` skill into odds per decision (ten a
 /// second while he's under fire).
-const SCRAMBLE_ODDS: f32 = 0.35;
+const SCRAMBLE_ODDS: f32 = 0.1;
 /// The `scramble` skill of a back throwing the halfback pass.
 const TRICK_SCRAMBLE: f32 = 0.8;
 /// How long a back throwing the halfback pass looks before he runs it.
@@ -225,8 +284,15 @@ pub(crate) fn think(p: &mut Play) {
         if hit < sk.feel {
             move_in_pocket(p, me, hit);
         }
+        if !p.extending && (me.y - p.ball_y()).abs() > BOX {
+            p.extending = true;
+        }
+        if p.extending {
+            roll(p, me);
+            scramble_drill(p, me);
+        }
     }
-    let late = if (me.y - p.ball_y()).abs() > BOX {
+    let late = if p.extending {
         sk.late + sk.extend
     } else {
         sk.late
@@ -258,7 +324,7 @@ pub(crate) fn think(p: &mut Play) {
         need = need.min(OPEN_LATE);
     }
     if hit < UNDER_FIRE {
-        need = need.min(OPEN_PRESSURED);
+        need = need.min(OPEN_PRESSURED - NERVES_FORCE * (sk.nerves - 1.0));
     }
     if p.scramble {
         need = need.max(OPEN_LATE);
@@ -271,6 +337,30 @@ pub(crate) fn think(p: &mut Play) {
     let back_waits =
         p.roles[r].is_back() && !screen && !p.hot && hit >= UNDER_FIRE && held < BACK_WAIT;
     // A trick passer throws to whoever is open now: the fake was the timing.
+    // Extending, he throws to whoever is open in front of him.
+    if p.extending && !p.scramble && hit >= UNDER_FIRE {
+        let ahead = (p.pocket - me).normalized_or_zero() + Vec2::new(1.0, 0.0);
+        let best = p
+            .progression
+            .clone()
+            .into_iter()
+            .filter(|&o| (p.players.pos[o] - me).normalized_or_zero().dot(ahead) >= 0.0)
+            .filter_map(|o| plan_for(p, o))
+            .map(|plan| {
+                let room = plan.open + trust(p, plan.target)
+                    - sticks(p, &plan)
+                    - deep(&plan, sk.deep_need);
+                (room, plan.target)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((room, target)) = best {
+            p.eyes = Some(target);
+            if room >= need {
+                p.start_throw(Some(target));
+                return;
+            }
+        }
+    }
     if t >= open_at(p, r) - sk.anticipate || p.trick_passer {
         let plan = if back_waits { None } else { plan_for(p, r) };
         if let Some(plan) = plan
@@ -293,18 +383,20 @@ pub(crate) fn think(p: &mut Play) {
         }
     }
 
-    if hit < sk.panic || t > late {
+    let margin = sk.throw_motion + PANIC;
+    if hit < margin || t > late {
         let deep = |plan: &ThrowPlan| {
             deep(plan, sk.deep_need) - trust(p, plan.target)
                 + if screen { 0.0 } else { sticks(p, plan) }
         };
-        let looking = (p.players.pos[r] - me).normalized_or_zero();
+        let looking = (p.players.pos[p.eyes.unwrap_or(r)] - me).normalized_or_zero();
+        let view = PANIC_VIEW_COS + NERVES_VIEW * (sk.nerves - 1.0);
         // A back throwing the halfback pass is rolling out facing the field.
         let in_view = |o: usize| {
             t > late
                 || p.trick_passer
                 || o == r
-                || (p.players.pos[o] - me).normalized_or_zero().dot(looking) >= PANIC_VIEW_COS
+                || (p.players.pos[o] - me).normalized_or_zero().dot(looking) >= view
         };
         let best = p
             .progression
@@ -315,7 +407,10 @@ pub(crate) fn think(p: &mut Play) {
             .max_by(|a, b| (a.open - deep(a)).total_cmp(&(b.open - deep(b))));
         match best {
             Some(plan) if plan.open >= OPEN_DESPERATE => p.start_throw(Some(plan.target)),
-            _ if hit < sk.panic * 0.7 || t > late + 1.0 => p.start_throw(None),
+            // Inside the box with nobody near, that's grounding: he holds on.
+            _ if (hit < sk.throw_motion + THROW_AWAY * PANIC && p.extending) || t > late + 1.0 => {
+                p.start_throw(None)
+            }
             _ => {}
         }
     }
@@ -386,7 +481,8 @@ pub(crate) fn time_to_hit(p: &Play, spot: Vec2) -> f32 {
             let dp = p.players.pos[d];
             let mut t = (dp.distance(spot) - TACKLE_REACH).max(0.0) / p.players.phys[d].speed;
             if p.engaged[d].is_some() {
-                t += ENGAGED_DELAY;
+                let winning = p.contest[d].map_or(0.0, |c| c.edge.clamp(0.0, 1.0));
+                t += ENGAGED_DELAY * (1.0 - WIN_READ * winning);
             }
             if p.tick < p.stun_until[d] {
                 t += STUN_DELAY;
@@ -401,10 +497,12 @@ pub(crate) fn time_to_hit(p: &Play, spot: Vec2) -> f32 {
 
 fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
     let (los, ball_y) = (p.los_x(), p.ball_y());
-    let wide = if hit < UNDER_FIRE {
-        ESCAPE_BOX
+    let sk = p.players.skills[p.qb];
+    // Escaping, the box no longer holds him, and ground is cheap.
+    let (wide, cost) = if hit < ESCAPE_AT * sk.feel || p.extending {
+        (0.0, ESCAPE_COST)
     } else {
-        OUTSIDE_BOX
+        (OUTSIDE_BOX * EXTEND / sk.extend.max(0.5), MOVE_COST)
     };
     let penalty = |c: Vec2| {
         ((c.y - ball_y).abs() - BOX).max(0.0) * wide
@@ -415,11 +513,10 @@ fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
         .iter()
         .map(|&(dx, dy)| {
             let mut c = me + Vec2::new(dx, dy);
-            c.y = c.y.clamp(2.0, crate::units::FIELD_WIDTH - 2.0);
-            (
-                time_to_hit(p, c) - MOVE_COST * me.distance(c) - penalty(c),
-                c,
-            )
+            c.y = c.y.clamp(2.0, FIELD_WIDTH - 2.0);
+            // The rush on the way there counts too.
+            let there = time_to_hit(p, c).min(time_to_hit(p, me.lerp(c, 0.5)) + 0.1);
+            (there - cost * me.distance(c) - penalty(c), c)
         })
         .max_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((score, spot)) = best
@@ -430,31 +527,87 @@ fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
 }
 
 /// Feel: he slides away from rushers closing on him (a blocked one counts
-/// `DRIFT_BLOCKED` as much), up to `DRIFT_STEP` yards a decision, inside
+/// `DRIFT_BLOCKED` as much, one beating his block `DRIFT_WINNING`), up to
+/// `DRIFT_STEP` yards a decision, range and step scaled by his feel, inside
 /// the box unless he has already left it.
 fn drift(p: &mut Play, me: Vec2) {
+    let scale = p.players.skills[p.qb].feel / FEEL;
+    let range = DRIFT_RANGE * scale;
     let mut push = Vec2::ZERO;
     for d in DEFENSE {
         let off = me - p.players.pos[d];
-        let near = (1.0 - off.length() / DRIFT_RANGE).max(0.0);
+        let near = (1.0 - off.length() / range).max(0.0);
         if near > 0.0 {
-            let w = if p.engaged[d].is_some() {
-                DRIFT_BLOCKED
-            } else {
-                1.0
+            let w = match p.contest[d] {
+                _ if p.engaged[d].is_none() => 1.0,
+                Some(c) if c.edge >= 0.0 => DRIFT_WINNING,
+                _ => DRIFT_BLOCKED,
             };
-            push += off.normalized_or_zero() * (near * w);
+            push += off.normalized_or_zero() * (near * near * w);
         }
     }
     if push == Vec2::ZERO {
         return;
     }
     let (los, ball_y) = (p.los_x(), p.ball_y());
-    let mut spot = p.pocket + push.clamp_length(1.0) * DRIFT_STEP;
+    let mut spot = p.pocket + push.clamp_length(1.0) * (DRIFT_STEP * scale);
     spot.x = spot.x.clamp(los - DEEPEST, los - SHALLOWEST);
-    let half = BOX.max((me.y - ball_y).abs());
-    spot.y = spot.y.clamp(ball_y - half, ball_y + half);
+    let half = if p.extending {
+        FIELD_WIDTH
+    } else {
+        BOX.max((me.y - ball_y).abs())
+    };
+    spot.y = spot
+        .y
+        .clamp(ball_y - half, ball_y + half)
+        .clamp(ROLL_SIDELINE * 0.5, FIELD_WIDTH - ROLL_SIDELINE * 0.5);
     p.pocket = spot;
+}
+
+/// Extending: he keeps rolling toward the sideline he's on, `ROLL_STEP` a
+/// decision, until `ROLL_SIDELINE` from it.
+fn roll(p: &mut Play, me: Vec2) {
+    let side = (me.y - p.ball_y()).signum();
+    let stop = if side > 0.0 {
+        FIELD_WIDTH - ROLL_SIDELINE
+    } else {
+        ROLL_SIDELINE
+    };
+    let y = p.pocket.y + side * ROLL_STEP;
+    if (stop - y) * side > 0.0 {
+        p.pocket.y = y;
+    }
+}
+
+/// Scramble drill: with the passer extending, each receiver who has run
+/// his route and settled works toward the passer's side (`DRILL_SLIDE`),
+/// short ones up the field and deep ones back toward him (`DRILL_SHORT`,
+/// `DRILL_DEEP`). Once each.
+fn scramble_drill(p: &mut Play, me: Vec2) {
+    let side = (me.y - p.ball_y()).signum();
+    let los = p.los_x();
+    for k in 0..p.progression.len() {
+        let r = p.progression[k];
+        if p.drilled & (1 << r) != 0 {
+            continue;
+        }
+        let pos = p.players.pos[r];
+        let Job::Route { route, next, .. } = &mut p.job[r] else {
+            continue;
+        };
+        let last = route.points.len() - 1;
+        if *next < last
+            || pos.distance(route.points[last]) > DRILL_SETTLED
+            || route.kind == RouteKind::Screen
+        {
+            continue;
+        }
+        let x = los + (pos.x - los).clamp(DRILL_SHORT, DRILL_DEEP);
+        let y = (pos.y + side * DRILL_SLIDE)
+            .clamp(ROLL_SIDELINE * 0.3, FIELD_WIDTH - ROLL_SIDELINE * 0.3);
+        route.extend_to(Vec2::new(x, y));
+        p.drilled |= 1 << r;
+    }
 }
 
 /// A rusher nobody is blocking, close enough to matter.
