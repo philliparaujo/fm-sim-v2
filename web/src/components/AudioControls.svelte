@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Volume, mute and music (Q4): saved between visits.
+  // Volume and mute (Q4): saved between visits.
   import { onMount } from "svelte";
   import { sound } from "../lib/audio";
 
@@ -30,14 +30,6 @@
       sound.set({ volume: Number(e.currentTarget.value), muted: false });
     }}
   />
-  <button
-    class:active={settings.music}
-    title="Menu music"
-    onclick={() => {
-      sound.unlock();
-      sound.set({ music: !settings.music });
-    }}>♫</button
-  >
 </div>
 
 <style>

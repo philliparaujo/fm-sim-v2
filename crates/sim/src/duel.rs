@@ -126,7 +126,7 @@ const SPIN_SWING: f32 = 3.8;
 const SPIN_TIME: f32 = 0.45;
 /// How hard a stiff-arm or a truck drives the tackler back (yards/s), for
 /// `SHOVE_TIME`.
-const SHOVE: f32 = 5.5;
+const SHOVE: f32 = 4.5;
 const SHOVE_TIME: f32 = 0.3;
 /// A big hit's weight in the defender's choice, and the closing speed
 /// (yards/s, for a 230 lb hitter) at which it is that likely; it grows as

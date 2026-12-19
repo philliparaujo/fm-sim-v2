@@ -1,47 +1,69 @@
 // Game audio (Q4, R1), all synthesized with Web Audio: nothing is loaded.
+// There's no music.
 //
 // - Effects: the snap (a low thud and a click), a catch (a short pop), a
 //   hit (a noise burst with a thump, louder for big hits) and a kick (no
 //   whistle).
-// - Crowd: a filtered-noise bed whose level follows the game (`crowd`),
-//   with swells for big moments (`roar`) and a groan.
-// - Music: a short brass-like sting for scores and a slow chord loop for
-//   the menus (off until the player turns it on).
+// - Menus (`ui`): a soft tick for a button, a brighter two-note chime for a
+//   primary action, a tab switch, a toggle, a card opening and closing.
+//   App wires every button and form control to them, so screens don't call
+//   them.
+// - Crowd: a filtered-noise bed. The crowd is the home team's. Its resting
+//   level (`mood`) is `CROWD_REST`, times `HOME_DEFENSE` with the home
+//   defense on the field (it makes noise to drown the snap count), times
+//   `THIRD_DOWN` or `FOURTH_DOWN` (all of it on defense, `OFFENSE_SHARE` of
+//   it on offense), times `FOURTH_QUARTER` late, and `CLOSE` more if it's
+//   within `CLOSE_MARGIN`. A play that's good for the home team swells it
+//   (`HOME_ROAR` × the size); one that's good for the visitors quiets it to
+//   `HUSH` of its rest, with a far smaller cheer from the visiting fans
+//   (`AWAY_ROAR`). `hear` reads a play's events for both game screens, and
+//   `gained` cheers a long gain (`GAIN_REACT` yards and up).
 //
-// Volume, mute and music persist in localStorage. The context starts on the first
+// Volume and mute persist in localStorage. The context starts on the first
 // user gesture (`unlock`), as browsers require.
-//
-// Tuning knobs: the levels in `LEVEL`, the crowd's resting level
-// (`CROWD_REST`) and its filter, and the music's chords (`CHORDS`).
+
+import type { PlayEvent } from "./sim";
 
 const KEY = "fm-sim-audio";
-const LEVEL = { snap: 0.5, catch: 0.35, hit: 0.55, kick: 0.5, sting: 0.25, music: 0.12 };
-const CROWD_REST = 0.08;
-/** Menu loop: a I–vi–IV–V in C, one chord per two seconds. */
-const CHORDS = [
-  [261.63, 329.63, 392.0],
-  [220.0, 261.63, 329.63],
-  [174.61, 220.0, 261.63],
-  [196.0, 246.94, 293.66],
-];
+const LEVEL = { snap: 0.5, catch: 0.35, hit: 0.55, kick: 0.5, ui: 0.18 };
+const CROWD_REST = 0.07;
+const HOME_DEFENSE = 1.7;
+const THIRD_DOWN = 1.3;
+const FOURTH_DOWN = 1.55;
+const OFFENSE_SHARE = 0.4;
+const FOURTH_QUARTER = 1.2;
+const CLOSE = 1.2;
+const CLOSE_MARGIN = 8;
+const CROWD_MAX = 0.32;
+const HOME_ROAR = 0.4;
+const AWAY_ROAR = 0.08;
+const HUSH = 0.35;
+/** A gain this long or more gets a reaction, scaled up to `BIG_GAIN`. */
+const GAIN_REACT = 15;
+const BIG_GAIN = 40;
 
-type Settings = { volume: number; muted: boolean; music: boolean };
+type Settings = { volume: number; muted: boolean };
+export type UiSound = "click" | "confirm" | "tab" | "toggle" | "open" | "close";
+
+/** What the crowd is watching: does the home team have the ball, the down (0 on kicks), the quarter, and the home team's lead. */
+export type CrowdMood = { homeOffense: boolean; down: number; period: number; margin: number };
+
+/** What a play's events mean for the crowd: does the home team have the ball, and each on-field slot's team (0 home, 1 away). */
+export type PlayView = { homeOffense: boolean; teamOf: (slot: number) => number | undefined };
 
 class Sound {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private crowdGain: GainNode | null = null;
-  private musicGain: GainNode | null = null;
   private noise: AudioBuffer | null = null;
-  private musicTimer = 0;
-  private musicOn = false;
-  settings: Settings = { volume: 0.7, muted: false, music: false };
+  private rest = CROWD_REST;
+  settings: Settings = { volume: 0.7, muted: false };
   private listeners = new Set<() => void>();
 
   constructor() {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<Settings> | null;
-      if (saved) this.settings = { ...this.settings, ...saved };
+      if (saved) this.settings = { volume: saved.volume ?? this.settings.volume, muted: saved.muted ?? this.settings.muted };
     } catch {
       // Private mode or a bad value: keep the defaults.
     }
@@ -65,7 +87,6 @@ class Sound {
     const d = n.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     this.noise = n;
-    if (this.musicOn) this.startMusic();
   }
 
   onChange(f: () => void): () => void {
@@ -81,10 +102,6 @@ class Sound {
       // Not saved; it still applies now.
     }
     this.apply();
-    if (patch.music !== undefined) {
-      if (this.settings.music && this.musicOn) this.startMusic();
-      else this.stopMusicLoop();
-    }
     this.listeners.forEach((f) => f());
   }
 
@@ -130,6 +147,21 @@ class Sound {
     o.stop(ctx.currentTime + decay + 0.05);
   }
 
+  /** A short tone: a `type` wave from `freq` Hz gliding to `to`, `delay` s from now. */
+  private tone(ctx: AudioContext, type: OscillatorType, freq: number, to: number, peak: number, decay: number, delay = 0) {
+    const at = ctx.currentTime + delay;
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, at);
+    o.frequency.exponentialRampToValueAtTime(to, at + decay);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 3000;
+    o.connect(lp).connect(this.env(ctx, peak, 0.004, decay, at));
+    o.start(at);
+    o.stop(at + decay + 0.05);
+  }
+
   snap() {
     const ctx = this.live;
     if (!ctx) return;
@@ -160,6 +192,36 @@ class Sound {
     this.burst(ctx, "bandpass", 1600, 1.2, LEVEL.kick * 0.5, 0.04);
   }
 
+  /** A menu sound. */
+  ui(kind: UiSound) {
+    const ctx = this.live;
+    if (!ctx) return;
+    const v = LEVEL.ui;
+    switch (kind) {
+      case "click":
+        this.tone(ctx, "triangle", 1250, 900, v * 0.7, 0.045);
+        break;
+      case "confirm":
+        this.tone(ctx, "triangle", 660, 660, v, 0.09);
+        this.tone(ctx, "triangle", 990, 990, v, 0.16, 0.07);
+        break;
+      case "tab":
+        this.tone(ctx, "sine", 520, 780, v * 0.8, 0.07);
+        this.burst(ctx, "highpass", 4000, 0.7, v * 0.25, 0.02);
+        break;
+      case "toggle":
+        this.tone(ctx, "square", 880, 880, v * 0.35, 0.03);
+        break;
+      case "open":
+        this.burst(ctx, "bandpass", 1800, 1.5, v * 0.5, 0.12);
+        this.tone(ctx, "sine", 400, 700, v * 0.6, 0.1);
+        break;
+      case "close":
+        this.tone(ctx, "sine", 700, 380, v * 0.6, 0.09);
+        break;
+    }
+  }
+
   /** The crowd bed on (a game is on screen) or off. */
   crowd(on: boolean) {
     const ctx = this.ctx;
@@ -177,7 +239,7 @@ class Sound {
       bp.gain.value = 6;
       const g = ctx.createGain();
       g.gain.value = 0.0001;
-      g.gain.setTargetAtTime(CROWD_REST, ctx.currentTime, 0.8);
+      g.gain.setTargetAtTime(this.rest, ctx.currentTime, 0.8);
       src.connect(lp).connect(bp).connect(g).connect(this.master);
       src.start();
       this.crowdGain = g;
@@ -187,117 +249,123 @@ class Sound {
       g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
       g.src?.stop(ctx.currentTime + 1.5);
       this.crowdGain = null;
+      this.rest = CROWD_REST;
     }
   }
 
-  /** The crowd swells (`amount` 0–1), then settles. */
-  roar(amount = 1) {
+  /** Sets the crowd's resting level for the next play (see the header). */
+  mood(m: CrowdMood) {
+    const def = !m.homeOffense;
+    const downs = m.down === 4 ? FOURTH_DOWN : m.down === 3 ? THIRD_DOWN : 1;
+    let level = CROWD_REST * (def ? HOME_DEFENSE * downs : 1 + (downs - 1) * OFFENSE_SHARE);
+    if (m.period >= 4) level *= FOURTH_QUARTER * (Math.abs(m.margin) <= CLOSE_MARGIN ? CLOSE : 1);
+    this.rest = Math.min(CROWD_MAX, level);
+    const ctx = this.ctx;
+    if (ctx && this.crowdGain) this.crowdGain.gain.setTargetAtTime(this.rest, ctx.currentTime + 0.6, 1.2);
+  }
+
+  /** A play good for one side (`size` 0–1): the home crowd roars, or hushes while the visitors' fans cheer. */
+  react(forHome: boolean, size: number) {
     const ctx = this.ctx;
     const g = this.crowdGain;
     if (!ctx || !g) return;
     const at = ctx.currentTime;
+    const s = Math.min(1, Math.max(0, size));
     g.gain.cancelScheduledValues(at);
-    g.gain.setTargetAtTime(CROWD_REST + 0.35 * amount, at, 0.15);
-    g.gain.setTargetAtTime(CROWD_REST, at + 1.2 + 1.5 * amount, 1.2);
+    if (forHome) {
+      g.gain.setTargetAtTime(this.rest + HOME_ROAR * s, at, 0.15);
+      g.gain.setTargetAtTime(this.rest, at + 1.2 + 1.5 * s, 1.2);
+    } else {
+      g.gain.setTargetAtTime(this.rest + AWAY_ROAR * s, at, 0.1);
+      g.gain.setTargetAtTime(this.rest * (1 - (1 - HUSH) * s), at + 0.5, 0.4);
+      g.gain.setTargetAtTime(this.rest, at + 2 + 2 * s, 1.5);
+    }
   }
 
-  /** A disappointed crowd: a short dip and murmur. */
+  /** A home crowd let down: a short murmur, then a dip. */
   groan() {
     const ctx = this.ctx;
     const g = this.crowdGain;
     if (!ctx || !g) return;
     const at = ctx.currentTime;
     g.gain.cancelScheduledValues(at);
-    g.gain.setTargetAtTime(CROWD_REST * 1.8, at, 0.1);
-    g.gain.setTargetAtTime(CROWD_REST * 0.7, at + 0.5, 0.4);
-    g.gain.setTargetAtTime(CROWD_REST, at + 1.8, 1);
+    g.gain.setTargetAtTime(this.rest * 1.5, at, 0.1);
+    g.gain.setTargetAtTime(this.rest * 0.7, at + 0.5, 0.4);
+    g.gain.setTargetAtTime(this.rest, at + 1.8, 1);
   }
 
-  /** A rising brass-like sting, for scores. */
-  sting() {
-    const ctx = this.live;
-    if (!ctx) return;
-    const notes = [392.0, 523.25, 659.25, 783.99];
-    notes.forEach((f, i) => {
-      const at = ctx.currentTime + i * 0.11;
-      const last = i === notes.length - 1;
-      for (const detune of [-6, 6]) {
-        const o = ctx.createOscillator();
-        o.type = "sawtooth";
-        o.frequency.value = f;
-        o.detune.value = detune;
-        const lp = ctx.createBiquadFilter();
-        lp.type = "lowpass";
-        lp.frequency.value = 2200;
-        o.connect(lp).connect(this.env(ctx, LEVEL.sting / 2, 0.02, last ? 0.9 : 0.16, at));
-        o.start(at);
-        o.stop(at + (last ? 1.0 : 0.2));
+  /** Sounds and crowd reactions for a play's new events. */
+  hear(events: PlayEvent[], view: PlayView) {
+    const home = view.homeOffense;
+    const slot = (e: PlayEvent, key: string) => view.teamOf(Number(e[key]));
+    for (const e of events) {
+      switch (e.type) {
+        case "Snap":
+          this.snap();
+          break;
+        case "Catch":
+        case "KickCatch":
+          this.catch();
+          break;
+        case "Tackle":
+          this.hit(0.5);
+          break;
+        case "Duel":
+          if (e.result === "down" || e.result === "wrapped") this.hit(e.tech === "big hit" ? 1 : 0.6);
+          break;
+        case "Sack":
+          this.hit(0.9);
+          this.react(!home, 0.6);
+          break;
+        case "Fumble":
+          this.hit(0.8);
+          this.react(!home, 0.4);
+          break;
+        case "Recovery": {
+          const t = slot(e, "player");
+          if (t !== undefined) this.react(t === 0, 0.8);
+          break;
+        }
+        case "Interception":
+          this.react(!home, 1);
+          break;
+        case "Touchdown": {
+          const t = slot(e, "carrier");
+          this.react(t === undefined ? home : t === 0, 1);
+          break;
+        }
+        case "Safety":
+          this.react(!home, 0.8);
+          break;
+        case "FieldGoal":
+          if (e.good) this.react(home, 0.6);
+          else if (home) this.groan();
+          else this.react(true, 0.6);
+          break;
+        case "Incomplete":
+        case "Drop":
+          if (home) this.groan();
+          else this.react(true, 0.3);
+          break;
+        case "Kick":
+          this.kick();
+          break;
       }
-    });
-  }
-
-  /** The menu music loop on or off (it also obeys the music setting). */
-  music(on: boolean) {
-    this.musicOn = on;
-    if (on && this.settings.music) this.startMusic();
-    else this.stopMusicLoop();
-  }
-
-  private startMusic() {
-    const ctx = this.ctx;
-    if (!ctx || !this.master || this.musicGain) return;
-    const g = ctx.createGain();
-    g.gain.value = 0.0001;
-    g.gain.setTargetAtTime(LEVEL.music, ctx.currentTime, 1);
-    g.connect(this.master);
-    this.musicGain = g;
-    let k = 0;
-    const play = () => {
-      if (!this.musicGain) return;
-      const chord = CHORDS[k++ % CHORDS.length];
-      const at = ctx.currentTime;
-      chord.forEach((f, i) => {
-        const o = ctx.createOscillator();
-        o.type = i === 0 ? "triangle" : "sine";
-        o.frequency.value = i === 0 ? f / 2 : f;
-        const e = ctx.createGain();
-        e.gain.setValueAtTime(0.0001, at);
-        e.gain.exponentialRampToValueAtTime(0.3, at + 0.4);
-        e.gain.exponentialRampToValueAtTime(0.0001, at + 2.1);
-        o.connect(e).connect(g);
-        o.start(at);
-        o.stop(at + 2.2);
-      });
-      // A plucked melody note on the beat.
-      [0, 0.5, 1, 1.5].forEach((t, i) => {
-        const o = ctx.createOscillator();
-        o.type = "square";
-        o.frequency.value = chord[(i + k) % 3] * 2;
-        const lp = ctx.createBiquadFilter();
-        lp.type = "lowpass";
-        lp.frequency.value = 1200;
-        const e = ctx.createGain();
-        e.gain.setValueAtTime(0.0001, at + t);
-        e.gain.exponentialRampToValueAtTime(0.06, at + t + 0.01);
-        e.gain.exponentialRampToValueAtTime(0.0001, at + t + 0.3);
-        o.connect(lp).connect(e).connect(g);
-        o.start(at + t);
-        o.stop(at + t + 0.35);
-      });
-    };
-    play();
-    this.musicTimer = window.setInterval(play, 2000);
-  }
-
-  private stopMusicLoop() {
-    window.clearInterval(this.musicTimer);
-    const g = this.musicGain;
-    if (g && this.ctx) {
-      g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.3);
-      window.setTimeout(() => g.disconnect(), 1500);
     }
-    this.musicGain = null;
+  }
+
+  /** A finished play's gain: a long one moves the crowd, for the side that made it. */
+  gained(yards: number, homeOffense: boolean) {
+    if (yards < GAIN_REACT) return;
+    const k = Math.min(yards - GAIN_REACT, BIG_GAIN - GAIN_REACT) / (BIG_GAIN - GAIN_REACT);
+    this.react(homeOffense, 0.4 + 0.6 * k);
   }
 }
 
 export const sound = new Sound();
+
+/** The down in a situation line ("3rd & 4 at OPP 39"); 0 for anything else (kicks). */
+export function downOf(situation: string): number {
+  const m = /^([1-4])(st|nd|rd|th)\b/i.exec(situation);
+  return m ? Number(m[1]) : 0;
+}

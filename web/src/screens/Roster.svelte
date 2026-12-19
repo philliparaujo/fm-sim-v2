@@ -1,16 +1,18 @@
 <script lang="ts">
   // Rosters on the table. One strip up top (the team, its record, and its
   // OVRs: overall, offense, defense and each position group, colored by
-  // league rank), then the formation: starters as cards where they line
+  // league rank, with the group's head count against what it wants, as
+  // the draft shows it), then the formation: starters as cards where they line
   // up, backups as small chips under them. The defense shows its base
   // eleven, with the nickel back set apart as the sub who comes on against
   // three receivers; the kicker, punter and returner fill the offense's
   // open corner. Any card opens the player; on your team that is also
   // where you move him to another position.
+  import HeadCount from "../components/HeadCount.svelte";
   import MiniCard from "../components/MiniCard.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
-  import { after, parse, rankColor, record, type DepthView, type PlayerView, type Session, type Team } from "../lib/league";
+  import { after, parse, rankColor, record, type DepthView, type Need, type PlayerView, type Session, type Team } from "../lib/league";
 
   let { session, rev, changed }: { session: Session; rev: number; changed: () => Promise<void> } = $props();
 
@@ -21,6 +23,7 @@
   const t = $derived(after(rev, () => session.teams[team]));
   const players = $derived(after(rev, () => parse<PlayerView[]>(session.league.roster(team))));
   const depth = $derived(after(rev, () => parse<DepthView>(session.league.depthChart(team))));
+  const needs = $derived(after(rev, () => new Map(parse<Need[]>(session.league.needs(team)).map((n) => [n.position, n]))));
   const byId = $derived(new Map(players.map((p) => [p.id, p])));
   const hurt = $derived(players.filter((p) => p.out > 0).length);
 
@@ -119,10 +122,12 @@
     <div class="groups">
       {#each t.ovr.groups as [pos, ovr] (pos)}
         {@const r = rank(groupOvr(pos))}
+        {@const n = needs.get(pos)}
         <div class="group" title="{pos} starters: {ord(r.rank)} in the league">
           <span class="bc">{pos}</span>
           <Ovr {ovr} tier={rankColor(r.pct)} size="0.85rem" />
           <small class="muted">{ord(r.rank)}</small>
+          {#if n}<small><HeadCount need={n} label={false} /></small>{/if}
         </div>
       {/each}
     </div>

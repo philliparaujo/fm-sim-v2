@@ -1,7 +1,9 @@
 // Paints the field markings onto a canvas used as the turf texture: stripes,
 // lines, hashes, yard numbers with arrows toward the nearer goal line, and,
 // for a league game, the home team's end zones (its color and name) and its
-// abbreviation at midfield. Texture space matches sim space: x along the
+// abbreviation at midfield. The team's colors are toned down toward the
+// turf (`TONE_ENDZONE`, `TONE_LOGO`, `LOGO_ALPHA`) so players wearing them
+// still stand out against the paint. Texture space matches sim space: x along the
 // field, y sideline to sideline (y = 0 is the top sideline in the All-22
 // view).
 
@@ -13,6 +15,19 @@ const TURF_A = "#2e6a35";
 const TURF_B = "#2a6231";
 const ENDZONE = "#1d4f45";
 const LINE = "rgba(255,255,255,0.92)";
+/** How far the team colors are mixed toward the dark turf: end zones, and the midfield logo (drawn at `LOGO_ALPHA` over the grass). */
+const TONE_ENDZONE = 0.4;
+const TONE_LOGO = 0.3;
+const LOGO_ALPHA = 0.55;
+const TONE_TO = "#1f4a26";
+
+/** `a` mixed `k` of the way toward `b` (both #rrggbb). */
+function mix(a: string, b: string, k: number): string {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [rgb(a), rgb(b)];
+  if (x.some(Number.isNaN) || y.some(Number.isNaN)) return a;
+  return `#${x.map((v, i) => Math.round(v + (y[i] - v) * k).toString(16).padStart(2, "0")).join("")}`;
+}
 
 /** The home team, to paint its end zones and midfield. */
 export type FieldBrand = { abbr: string; name: string; colors: [string, string] };
@@ -33,14 +48,14 @@ export function paintField(field: FieldDims, brand: FieldBrand | null = null): H
     ctx.fillStyle = i % 2 === 0 ? TURF_A : TURF_B;
     ctx.fillRect(px(x), 0, px(5), canvas.height);
   }
-  ctx.fillStyle = brand ? brand.colors[0] : ENDZONE;
+  ctx.fillStyle = brand ? mix(brand.colors[0], TONE_TO, TONE_ENDZONE) : ENDZONE;
   ctx.fillRect(0, 0, px(field.endzone), canvas.height);
   ctx.fillRect(px(goalRight), 0, px(field.endzone), canvas.height);
   if (brand) {
     // The name runs along each end zone, reading toward the field.
     ctx.save();
-    ctx.fillStyle = brand.colors[1];
-    ctx.strokeStyle = "rgba(255,255,255,0.85)";
+    ctx.fillStyle = mix(brand.colors[1], TONE_TO, TONE_ENDZONE);
+    ctx.strokeStyle = "rgba(255,255,255,0.6)";
     ctx.lineWidth = px(0.12);
     ctx.font = `800 ${px(field.endzone * 0.55)}px "Barlow Condensed", "Arial Narrow", sans-serif`;
     ctx.textAlign = "center";
@@ -64,15 +79,15 @@ export function paintField(field: FieldDims, brand: FieldBrand | null = null): H
     const mid = px(field.length / 2);
     const r = px(5.5);
     ctx.save();
-    ctx.globalAlpha = 0.85;
-    ctx.fillStyle = brand.colors[0];
+    ctx.globalAlpha = LOGO_ALPHA;
+    ctx.fillStyle = mix(brand.colors[0], TONE_TO, TONE_LOGO);
     ctx.beginPath();
     ctx.arc(mid, canvas.height / 2, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.lineWidth = px(0.35);
-    ctx.strokeStyle = brand.colors[1];
+    ctx.strokeStyle = mix(brand.colors[1], TONE_TO, TONE_LOGO);
     ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = 0.7;
     ctx.fillStyle = "#ffffff";
     ctx.font = `800 ${px(4.2)}px "Barlow Condensed", "Arial Narrow", sans-serif`;
     ctx.textAlign = "center";

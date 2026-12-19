@@ -28,6 +28,11 @@
 //!   `STICKS_DOWN` for the down: a little on 1st, fully on 3rd and 4th. So
 //!   on 3rd and 8 he'd rather fit one in at the sticks than dump it to a
 //!   wide-open back at 2 yards. Screens are exempt.
+//! - Backs wait: on a pass that isn't a screen, he won't throw to a back
+//!   (RB or FB) in his normal reads until he's held the ball `BACK_WAIT`
+//!   seconds: the checkdown is for when the routes downfield are covered.
+//!   Under pressure, hot, or when it's time to get rid of it, the back is
+//!   fair game; until then a glance at him moves the read on.
 //! - Hot: if a rusher comes free early, he goes straight to his quickest
 //!   route and takes what's there.
 //! - When he's late, he throws the best of all his reads (down and
@@ -158,6 +163,9 @@ const PANIC_VIEW_COS: f32 = 0.0;
 const HOT_CHECK: f32 = 0.5;
 /// The average player's; each has his own (`Skills::late`).
 pub(crate) const LATE: f32 = 4.0;
+/// Seconds into his reads before he'll check it down to a back (see the
+/// module header).
+const BACK_WAIT: f32 = 0.9;
 /// A scramble lane must give him this much clear ground (yards upfield
 /// before anyone can get to him).
 const SCRAMBLE_GAIN: f32 = 6.0;
@@ -259,9 +267,12 @@ pub(crate) fn think(p: &mut Play) {
     let r = p.progression[p.read_index];
     p.eyes = Some(r);
     let screen = concept.trick == PassTrick::Screen;
+    // A back is the checkdown: not yet, unless the rush says so.
+    let back_waits =
+        p.roles[r].is_back() && !screen && !p.hot && hit >= UNDER_FIRE && held < BACK_WAIT;
     // A trick passer throws to whoever is open now: the fake was the timing.
     if t >= open_at(p, r) - sk.anticipate || p.trick_passer {
-        let plan = plan_for(p, r);
+        let plan = if back_waits { None } else { plan_for(p, r) };
         if let Some(plan) = plan
             && plan.open + trust(p, r)
                 - if screen || r == p.progression[0] {

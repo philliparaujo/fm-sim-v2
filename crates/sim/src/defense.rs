@@ -18,7 +18,11 @@
 //! squeezed into the room behind the line ([`compressed`]): deep ones stay
 //! `DEEP_ROOM` inside the end line, underneath ones and corners' cushions
 //! shrink. The coverage shell decides who plays
-//! deep; underneath zones go to the remaining defenders left to right. How
+//! deep; underneath zones go to the remaining defenders left to right.
+//! Tampa 2 sends the middle linebacker to a deep-middle spot between the
+//! halves (`TAMPA_MIDDLE`); the fire zone drops the weak-side end into the
+//! weak curl-flat behind three deep, and the linebackers left over rush.
+//! How
 //! each assignment is played (mirroring, press, reading the QB's eyes) is in
 //! `coverage`.
 
@@ -98,6 +102,10 @@ impl Zone {
         }
     }
 }
+
+/// Tampa 2's middle linebacker: the depth of his deep-middle landmark and
+/// the radius he patrols.
+const TAMPA_MIDDLE: (f32, f32) = (13.0, 9.0);
 
 /// Near the goal line the field is short. A deep spot stays `DEEP_ROOM`
 /// inside the end line; an underneath one (and a corner's cushion) shrinks
@@ -248,9 +256,9 @@ fn corner_spot(
         Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man => {
             (if press { 1.0 } else { 5.5 }, 0.8)
         }
-        Coverage::Cover2 => (5.0, -1.2),
+        Coverage::Cover2 | Coverage::Tampa2 => (5.0, -1.2),
         Coverage::Cover6 if !strong_side => (5.0, -1.2),
-        Coverage::Cover3 => (7.0, -0.8),
+        Coverage::Cover3 | Coverage::FireZone => (7.0, -0.8),
         Coverage::Cover4 | Coverage::Cover6 => (7.0, 0.5),
     };
     Vec2::new(
@@ -263,7 +271,11 @@ fn safety_spot(role: Role, coverage: Coverage, s: f32, los_x: f32, ball_y: f32) 
     let at = |depth: f32, y: f32| Vec2::new(los_x + compressed(depth, los_x, depth > 10.0), y);
     let strong_side = role == Role::Ss;
     match coverage {
-        Coverage::Cover2 | Coverage::Cover2Man | Coverage::Cover4 | Coverage::Cover6 => {
+        Coverage::Cover2
+        | Coverage::Cover2Man
+        | Coverage::Cover4
+        | Coverage::Cover6
+        | Coverage::Tampa2 => {
             // Two high: the strong safety takes the strong half.
             let side = if strong_side { s } else { -s };
             let landmark = if side > 0.0 {
@@ -273,7 +285,7 @@ fn safety_spot(role: Role, coverage: Coverage, s: f32, los_x: f32, ball_y: f32) 
             };
             at(12.0, lerp(ball_y, landmark, 0.65))
         }
-        Coverage::Cover1 | Coverage::Cover3 if !strong_side => {
+        Coverage::Cover1 | Coverage::Cover3 | Coverage::FireZone if !strong_side => {
             at(13.0, lerp(ball_y, FIELD_WIDTH / 2.0, 0.5))
         }
         Coverage::Cover0 if !strong_side => at(7.0, ball_y - s * 5.0),
@@ -407,6 +419,7 @@ fn zone_jobs(
     let mut deep = Vec::new();
     let s = strong;
     let cover6_under;
+    let fire_under;
     let under: &[(ZoneKind, f32)] = match coverage {
         Coverage::Cover6 => {
             // Quarters to the strength, halves to the weak side.
@@ -440,6 +453,50 @@ fn zone_jobs(
                 (s_right, zone(DeepHalf, w * 0.75)),
             ]);
             &[(Hook, ball_y - 5.0), (Middle, ball_y), (Hook, ball_y + 5.0)]
+        }
+        Coverage::Tampa2 => {
+            // The middle linebacker runs to the deep middle, between the
+            // halves.
+            let mlb = find(Role::Mlb);
+            let middle = Zone {
+                kind: DeepThird,
+                spot: Vec2::new(los_x + compressed(TAMPA_MIDDLE.0, los_x, true), w / 2.0),
+                radius: TAMPA_MIDDLE.1,
+            };
+            deep.extend([
+                (cb1, zone(Flat, 8.0)),
+                (cb2, zone(Flat, w - 8.0)),
+                (s_left, zone(DeepHalf, w * 0.25)),
+                (s_right, zone(DeepHalf, w * 0.75)),
+                (mlb, Assignment::Zone(middle)),
+            ]);
+            &[(Hook, ball_y - 6.0), (Hook, ball_y + 6.0)]
+        }
+        Coverage::FireZone => {
+            // The weak-side end drops into the weak curl-flat; the
+            // linebackers left over come.
+            let weak_end = if s > 0.0 { Role::DeL } else { Role::DeR };
+            let end = roles
+                .iter()
+                .position(|&r| r == weak_end)
+                .unwrap_or_else(|| find(Role::DeL));
+            let side = |strong_side: bool| {
+                if (s > 0.0) == strong_side {
+                    (ball_y + w) / 2.0
+                } else {
+                    ball_y / 2.0
+                }
+            };
+            deep.extend([
+                (cb1, zone(DeepThird, w / 6.0)),
+                (cb2, zone(DeepThird, w * 5.0 / 6.0)),
+                (fs, zone(DeepThird, w / 2.0)),
+                (end, zone(CurlFlat, side(false))),
+            ]);
+            let mut list = [(Hook, ball_y), (CurlFlat, side(true))];
+            list.sort_by(|a, b| a.1.total_cmp(&b.1));
+            fire_under = list;
+            &fire_under
         }
         Coverage::Cover3 => {
             deep.extend([

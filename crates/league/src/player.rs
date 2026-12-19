@@ -85,6 +85,25 @@ pub struct Player {
     /// only practice changes them. Empty in saves from before it was kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start: Vec<f32>,
+    /// The position (and line build) he came in at, once he's been moved
+    /// off it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural: Option<(Position, Option<Style>)>,
+}
+
+/// A body for a new player at `position`: (height, weight), drawn around
+/// its means. Stronger players carry a little more weight.
+pub(crate) fn draw_body(
+    position: Position,
+    style: Option<Style>,
+    r: &Ratings,
+    rng: &mut Pcg32,
+) -> (f32, f32) {
+    let (h, w) = ratings::body_mean(position, style);
+    let height = (h + rng.normal() * HEIGHT_SD).round();
+    let strength = r[Attr::Str as usize] - ratings::mean(position, style)[Attr::Str as usize];
+    let weight = (w + rng.normal() * WEIGHT_SD + strength * 40.0).round();
+    (height, weight)
 }
 
 /// A player's season of practice ([`Player::season_gains`]).
@@ -117,11 +136,7 @@ impl Player {
         r: Ratings,
         rng: &mut Pcg32,
     ) -> Self {
-        let (h, w) = ratings::body_mean(position, style);
-        let height = (h + rng.normal() * HEIGHT_SD).round();
-        // Stronger players carry a little more weight.
-        let strength = r[Attr::Str as usize] - ratings::mean(position, style)[Attr::Str as usize];
-        let weight = (w + rng.normal() * WEIGHT_SD + strength * 40.0).round();
+        let (height, weight) = draw_body(position, style, &r, rng);
         let mut p = Self {
             id,
             name: names::player_name(rng),
@@ -137,6 +152,7 @@ impl Player {
             drafted: None,
             out: 0,
             start: r.to_vec(),
+            natural: None,
         };
         p.unlock();
         p
@@ -166,7 +182,40 @@ impl Player {
     }
 
     pub fn ovr(&self) -> u8 {
-        ratings::ovr(self.position, &self.ratings)
+        ratings::ovr(&self.body(), &self.ratings)
+    }
+
+    /// His OVR if he played `position` (and line build).
+    pub fn ovr_at(&self, position: Position, style: Option<Style>) -> u8 {
+        let body = Body {
+            position,
+            style,
+            ..self.body()
+        };
+        ratings::ovr(&body, &self.ratings)
+    }
+
+    /// His body, at his position.
+    pub fn body(&self) -> Body {
+        Body {
+            position: self.position,
+            style: self.style,
+            height: self.height,
+            weight: self.weight,
+        }
+    }
+
+    /// Moves him to `position` (and build), remembering where he came in.
+    pub fn move_to(&mut self, position: Position, style: Option<Style>) {
+        let here = (self.position, self.style);
+        if self.natural.is_none() {
+            self.natural = Some(here);
+        }
+        if self.natural == Some((position, style)) {
+            self.natural = None;
+        }
+        self.position = position;
+        self.style = style;
     }
 
     /// His ratings at the season's start, if the save kept them.
@@ -190,7 +239,7 @@ impl Player {
             .filter(|m| !m.earned(&start))
             .collect();
         Some(SeasonGains {
-            ovr: ratings::ovr(self.position, &start),
+            ovr: ratings::ovr(&self.body(), &start),
             attrs,
             moves,
         })
@@ -213,13 +262,7 @@ impl Player {
     /// game-plan install).
     pub fn profile(&self, bonus: &Ratings) -> Profile {
         let r: Ratings = core::array::from_fn(|i| (self.ratings[i] + bonus[i]).clamp(0.0, 1.0));
-        let body = Body {
-            position: self.position,
-            style: self.style,
-            height: self.height,
-            weight: self.weight,
-        };
-        ratings::profile(self.id, &body, &r, &self.moves)
+        ratings::profile(self.id, &self.body(), &r, &self.moves)
     }
 }
 

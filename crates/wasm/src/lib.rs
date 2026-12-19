@@ -291,6 +291,28 @@ fn ovr_pct(p: &Player, by: &[Vec<f32>]) -> u8 {
 
 /// A player as the screens show him: ratings with grades, and his OVR's
 /// percentile among rostered players at his position (`pct`).
+/// A team's needs at every position, neediest first ([`league::draft::needs`]).
+fn needs_view(run: &Run, team: usize) -> Vec<Value> {
+    league::draft::needs(&run.roster(team))
+        .into_iter()
+        .map(|n| {
+            json!({
+                "position": n.position.label(),
+                "score": n.score,
+                "talent": n.talent,
+                "depth": n.depth,
+                "have": n.have,
+                "want": n.want,
+                "cap": n.cap,
+                "starters": n.starters,
+                "starting": depth::starting(n.position),
+                "bar": league::draft::STARTER_BAR,
+                "below": n.below,
+            })
+        })
+        .collect()
+}
+
 fn player_view(p: &Player, by: &[Vec<f32>]) -> Value {
     let grades: Vec<Value> = Attr::ALL
         .iter()
@@ -320,7 +342,8 @@ fn player_view(p: &Player, by: &[Vec<f32>]) -> Value {
         "drafted": p.drafted,
         "out": p.out,
         "moves": p.moves.iter().map(|m| m.label()).collect::<Vec<_>>(),
-        "key": ratings::weights(p.position).iter().map(|(a, _)| a.abbr()).collect::<Vec<_>>(),
+        "natural": p.natural.map(|(pos, style)| league::player::label_of(pos, style)),
+        "key": ratings::weights(p.position, p.style).iter().map(|(a, _)| a.abbr()).collect::<Vec<_>>(),
         "ratings": grades,
     })
 }
@@ -490,7 +513,7 @@ impl League {
                 .find(|(x, _)| *x == a)
                 .map_or(0.0, |(_, p)| f32::from(*p))
         };
-        view["sections"] = ratings::group_weights(p.position)
+        view["sections"] = ratings::group_weights(p.position, p.style)
             .into_iter()
             .map(|(g, key, w)| {
                 let total: f32 = w.iter().map(|(_, w)| w).sum::<f32>().max(1e-6);
@@ -536,6 +559,15 @@ impl League {
         to_json(&view)
     }
 
+    /// JSON: a team's needs at every position, neediest first (as in
+    /// `draft`): what the roster page shows against each group.
+    pub fn needs(&self, team: usize) -> String {
+        if team >= self.run.teams.len() {
+            return error("no such team");
+        }
+        to_json(&needs_view(&self.run, team))
+    }
+
     /// JSON: the draft pool, best first, the picks so far, the rounds,
     /// and the human team's needs (every position, neediest first: score,
     /// talent and depth parts, players and the number wanted, the roster
@@ -545,28 +577,10 @@ impl League {
         let by = rostered_ovrs(&self.run);
         let mut pool = self.run.pool();
         pool.sort_by_key(|p| (std::cmp::Reverse(p.ovr()), p.id));
-        let needs: Vec<Value> = self
+        let needs = self
             .run
             .human
-            .map(|h| league::draft::needs(&self.run.roster(h)))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|n| {
-                json!({
-                    "position": n.position.label(),
-                    "score": n.score,
-                    "talent": n.talent,
-                    "depth": n.depth,
-                    "have": n.have,
-                    "want": n.want,
-                    "cap": n.cap,
-                    "starters": n.starters,
-                    "starting": depth::starting(n.position),
-                    "bar": league::draft::STARTER_BAR,
-                    "below": n.below,
-                })
-            })
-            .collect();
+            .map_or_else(Vec::new, |h| needs_view(&self.run, h));
         to_json(&json!({
             "pool": pool.into_iter().map(|p| player_view(p, &by)).collect::<Vec<_>>(),
             "picks": self.run.draft.picks,
@@ -669,8 +683,8 @@ impl League {
         let all: Vec<Value> = league::player::POSITION_LABELS
             .iter()
             .filter_map(|&l| {
-                let (position, _) = league::player::parse_label(l)?;
-                Some(json!([l, ratings::ovr(position, &p.ratings)]))
+                let (position, style) = league::player::parse_label(l)?;
+                Some(json!([l, p.ovr_at(position, style)]))
             })
             .collect();
         to_json(&all)

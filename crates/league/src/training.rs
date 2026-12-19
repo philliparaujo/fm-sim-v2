@@ -33,7 +33,8 @@
 //! - The human team's week is written up ([`PracticeReport`]): who grew
 //!   and by how much, moves learned, practice injuries.
 //! - Focus choices ([`focus_options`]): a position's OVR attributes, most
-//!   weighted first (training anything else doesn't show in his OVR).
+//!   weighted first (training anything else doesn't show in his OVR). A
+//!   line's are every build's, their weights summed.
 
 use serde::{Deserialize, Serialize};
 use sim::calling::Tendencies;
@@ -41,7 +42,7 @@ use sim::players::Position;
 use sim::rng::Pcg32;
 
 use crate::player::Player;
-use crate::ratings::{self, ATTRS, Attr, Move, Ratings};
+use crate::ratings::{self, ATTRS, Attr, Move, Ratings, Style};
 
 pub const FOCUS_POINTS: usize = 3;
 const GAIN: f32 = 0.012;
@@ -313,9 +314,30 @@ pub fn growth(before: &[(u32, Ratings, u8)], after: &[&Player]) -> Vec<Growth> {
 /// The attributes worth a focus point at `position`: those its OVR uses,
 /// most weighted first.
 pub fn focus_options(position: Position) -> Vec<Attr> {
-    let mut w = ratings::weights(position).to_vec();
+    let mut w = focus_weights(position);
     w.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     w.into_iter().map(|(a, _)| a).collect()
+}
+
+/// The OVR weights a focus point on `position` serves: a line's builds'
+/// summed.
+fn focus_weights(position: Position) -> Vec<(Attr, f32)> {
+    use ratings::Style::*;
+    let builds: &[Style] = match position {
+        Position::Ol => &[Tackle, Guard, Center],
+        Position::Dl => &[Edge, Interior],
+        _ => return ratings::weights(position, None).to_vec(),
+    };
+    let mut out: Vec<(Attr, f32)> = Vec::new();
+    for &b in builds {
+        for &(a, w) in ratings::weights(position, Some(b)) {
+            match out.iter_mut().find(|(x, _)| *x == a) {
+                Some((_, sum)) => *sum += w,
+                None => out.push((a, w)),
+            }
+        }
+    }
+    out
 }
 
 /// Players hurt in practice this week (each misses the game).
@@ -350,7 +372,7 @@ pub fn cpu_plan(roster: &[&Player], opponent: &Tendencies, progress: f32) -> Tra
         .collect();
     groups.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let key = |p: Position, k: usize| {
-        let mut w = ratings::weights(p).to_vec();
+        let mut w = focus_weights(p);
         w.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         w[k.min(w.len() - 1)].0
     };

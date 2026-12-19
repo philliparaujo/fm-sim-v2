@@ -529,7 +529,7 @@ pub struct Game {
     /// The play in progress's label and situation, for the log.
     current: (String, String),
     /// The play in progress's index and setup as built, to save it.
-    snap: Option<(u64, PlaySetup)>,
+    pub(crate) snap: Option<(u64, PlaySetup)>,
     /// The best plays so far, best first (with `config.highlights`).
     pub saved: Vec<SavedPlay>,
 }

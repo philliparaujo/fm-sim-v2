@@ -321,7 +321,16 @@ pub fn base_rosters(teams: &mut [Team], next_id: &mut u32, rng: &mut Pcg32) -> V
             .map(|(team, &shift)| {
                 let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
                 for d in team {
-                    by[d.position as usize].push(ratings::ovr(d.position, &d.ratings(shift)));
+                    // Leveled at the build's mean body (the body is drawn
+                    // with the player, below).
+                    let (height, weight) = ratings::body_mean(d.position, d.style);
+                    let body = ratings::Body {
+                        position: d.position,
+                        style: d.style,
+                        height,
+                        weight,
+                    };
+                    by[d.position as usize].push(ratings::ovr(&body, &d.ratings(shift)));
                 }
                 strength_of(&mut by)
             })

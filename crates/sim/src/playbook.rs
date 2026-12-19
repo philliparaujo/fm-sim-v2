@@ -791,6 +791,62 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         trick: PassTrick::HalfbackPass,
         weight: 0.08,
     },
+    // New concepts go last: saved plays name a concept by its index.
+    PassConcept {
+        name: "Switch",
+        strong: [Slant, Wheel, Flat],
+        weak: [Hitch, Out, Flat],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.3,
+        progression: &[Strong(1), Strong(0), Weak(1), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Corner-Post",
+        strong: [Post, Corner, Drag],
+        weak: [Dig, Hitch, Flat],
+        back: Check,
+        drop: 7.5,
+        read_at: 1.6,
+        progression: &[Strong(1), Strong(0), Weak(0), Strong(2), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Seattle",
+        strong: [Hitch, Seam, Flat],
+        weak: [Hitch, Seam, Flat],
+        back: Check,
+        drop: 6.5,
+        read_at: 1.1,
+        progression: &[Strong(1), Weak(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Corner-Wheel",
+        strong: [Hitch, Corner, Drag],
+        weak: [Curl, Hitch, Hitch],
+        back: Wheel,
+        drop: 7.0,
+        read_at: 1.4,
+        progression: &[Strong(1), Back, Strong(0), Weak(0)],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Y-Corner",
+        strong: [Dig, Flat, Corner],
+        weak: [Post, Hitch, Hitch],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.5,
+        progression: &[Strong(2), Strong(0), Weak(0), Strong(1), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
 ];
 
 /// Gaps along the line, counted out from the center on one side: A between
@@ -1016,6 +1072,31 @@ pub const RUN_CONCEPTS: &[RunConcept] = &[
         gun: true,
         weight: 1.0,
     },
+    // New concepts go last: saved plays name a concept by its index.
+    RunConcept {
+        name: "Duo Off-Guard",
+        gap: Gap::B,
+        scheme: RunScheme::Duo,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
+    },
+    RunConcept {
+        name: "Draw Off-Guard",
+        gap: Gap::B,
+        scheme: RunScheme::Draw,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 1.0,
+    },
+    RunConcept {
+        name: "Wide Zone Read",
+        gap: Gap::D,
+        scheme: RunScheme::Zone,
+        carrier: RunCarrier::Read,
+        gun: true,
+        weight: 1.0,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1034,10 +1115,15 @@ pub enum Coverage {
     Cover4,
     /// Quarters to the strength, Cover 2 to the weak side.
     Cover6,
+    /// Cover 2 with the middle linebacker running the deep middle.
+    Tampa2,
+    /// A zone blitz: three deep, three under with the weak-side end
+    /// dropping into the flat, five rushing.
+    FireZone,
 }
 
 impl Coverage {
-    pub const ALL: [Coverage; 7] = [
+    pub const ALL: [Coverage; 9] = [
         Coverage::Cover0,
         Coverage::Cover1,
         Coverage::Cover2,
@@ -1045,6 +1131,8 @@ impl Coverage {
         Coverage::Cover3,
         Coverage::Cover4,
         Coverage::Cover6,
+        Coverage::Tampa2,
+        Coverage::FireZone,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1056,6 +1144,8 @@ impl Coverage {
             Coverage::Cover3 => "Cover 3",
             Coverage::Cover4 => "Cover 4",
             Coverage::Cover6 => "Cover 6",
+            Coverage::Tampa2 => "Tampa 2",
+            Coverage::FireZone => "Fire Zone",
         }
     }
 
@@ -1172,7 +1262,7 @@ impl DefenseCall {
             OffPersonnel::P13 | OffPersonnel::P21 => DefPackage::FiveTwo,
         };
         // Cover 0 is a pressure call, so it comes up less often.
-        const WEIGHTS: [f32; 7] = [0.5, 1.5, 1.0, 0.6, 1.5, 1.0, 0.7];
+        const WEIGHTS: [f32; 9] = [0.5, 1.5, 1.0, 0.6, 1.5, 1.0, 0.7, 0.6, 0.5];
         let mut pick = rng.next_f32() * WEIGHTS.iter().sum::<f32>();
         let mut coverage = Coverage::Cover4;
         for (c, w) in Coverage::ALL.into_iter().zip(WEIGHTS) {

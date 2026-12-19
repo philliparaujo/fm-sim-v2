@@ -80,7 +80,7 @@
   import PlayItem from "../components/PlayItem.svelte";
   import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { sound } from "../lib/audio";
+  import { downOf, sound } from "../lib/audio";
   import { describe } from "../lib/describe";
   import {
     Broadcast,
@@ -119,6 +119,8 @@
   /** Jersey numbers on the tokens instead of roles (roles by default). */
   let numbers = $state(localStorage.getItem("fm-sim-labels") === "numbers");
   let info = $state<PlayInfo | null>(null);
+  /** This play's gain has had its crowd reaction. */
+  let cheered = false;
   let feed = $state<string[]>([]);
   let board = $state({ period: 1, clock: 900, score: [0, 0], possession: 0, stage: 0 });
   let decision = $state<Decision | null>(null);
@@ -236,6 +238,8 @@
       heard = 0;
       info = JSON.parse(b.playInfo()) as PlayInfo;
       scene.setPlay(labeled(info));
+      cheered = false;
+      sound.mood({ homeOffense: info.possession === 0, down: downOf(info.situation), period: info.period, margin: info.score[0] - info.score[1] });
       feed = [];
       if (panel === "plays") log = parse<PlayRecord[]>(b.log());
       if (panel === "box" && !clip) box = parse<Box>(b.boxScore());
@@ -255,6 +259,10 @@
       if (onScreen) hear(playLog.events.slice(heard));
       heard = playLog.events.length;
       if (onScreen && playLog.result && playLog.summary) showResult(playLog);
+      if (onScreen && playLog.result && !cheered && speed <= 4) {
+        cheered = true;
+        sound.gained(playLog.result.yards, info.possession === 0);
+      }
       // The play is in the books as soon as it ends: an open box score shows it.
       if (panel === "box" && playLog.result && !clip) box = parse<Box>(b.boxScore());
     }
@@ -328,55 +336,11 @@
     lowerTimer = window.setTimeout(() => (lower = null), big ? 4200 : 3000);
   }
 
-  /** Sounds for new events (quiet at high speed). */
+  /** Sounds for new events (quiet at high speed): slot 0 is the home team. */
   function hear(events: PlayEvent[]) {
-    if (speed > 4) return;
-    for (const e of events) {
-      switch (e.type) {
-        case "Snap":
-          sound.snap();
-          break;
-        case "Catch":
-        case "KickCatch":
-          sound.catch();
-          break;
-        case "Tackle":
-          sound.hit(0.5);
-          break;
-        case "Duel":
-          if (e.result === "down" || e.result === "wrapped") sound.hit(e.tech === "big hit" ? 1 : 0.6);
-          break;
-        case "Sack":
-          sound.hit(0.9);
-          sound.roar(0.6);
-          break;
-        case "Fumble":
-          sound.hit(0.8);
-          sound.roar(0.8);
-          break;
-        case "Interception":
-          sound.roar(1);
-          break;
-        case "Touchdown":
-          sound.roar(1);
-          sound.sting();
-          break;
-        case "Safety":
-          sound.roar(0.8);
-          break;
-        case "FieldGoal":
-          if (e.good) sound.roar(0.6);
-          else sound.groan();
-          break;
-        case "Incomplete":
-        case "Drop":
-          sound.groan();
-          break;
-        case "Kick":
-          sound.kick();
-          break;
-      }
-    }
+    if (speed > 4 || !info) return;
+    const players = info.players;
+    sound.hear(events, { homeOffense: info.possession === 0, teamOf: (k) => players[k]?.team });
   }
 
   // ---- Controls ----

@@ -510,6 +510,10 @@ pub struct RunLine {
     pub aim: Vec2,
 }
 
+/// A floored player's braking, as a share of his acceleration: a shove or
+/// a fall carries him a yard or so, not across the field.
+const FLOORED_STOP: f32 = 1.6;
+
 #[derive(Clone, Debug)]
 pub struct Play {
     pub setup: PlaySetup,
@@ -1421,6 +1425,9 @@ impl Play {
         for i in 0..ON_FIELD {
             let (speed, accel) = if let Some(scale) = duel::wrap_scale(self, i) {
                 (scale, 1.0)
+            } else if self.tick < self.floored[i] {
+                // On the ground: he slides to a stop, he doesn't run.
+                (0.0, FLOORED_STOP)
             } else if self.tick < self.stun_until[i] {
                 (0.6, 0.35)
             } else if self.engaged[i].is_some() {

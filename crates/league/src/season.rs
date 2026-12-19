@@ -521,9 +521,9 @@ impl Run {
         if !self.teams.get(team).is_some_and(|t| t.roster.contains(&id)) {
             return Err("that player isn't on the roster".into());
         }
-        let p = self.player_mut(id).expect("roster ids exist");
-        p.position = position;
-        p.style = style;
+        self.player_mut(id)
+            .expect("roster ids exist")
+            .move_to(position, style);
         let depth = &mut self.teams[team].depth;
         for order in depth.manual.values_mut() {
             order.retain(|&x| x != id);
@@ -1456,6 +1456,12 @@ mod tests {
         run.set_position(0, wr, "RB").unwrap();
         let p = run.player(wr).unwrap();
         assert_eq!((p.position, p.position_label()), (Position::Rb, "RB"));
+        assert_eq!(p.natural, Some((Position::Wr, None)), "he came in a WR");
+        run.set_position(0, wr, "TE").unwrap();
+        assert_eq!(run.player(wr).unwrap().natural, Some((Position::Wr, None)));
+        run.set_position(0, wr, "WR").unwrap();
+        assert_eq!(run.player(wr).unwrap().natural, None, "back home");
+        run.set_position(0, wr, "RB").unwrap();
         assert!(
             !run.teams[0].depth.manual.contains_key(&Position::Wr),
             "off the WR order"

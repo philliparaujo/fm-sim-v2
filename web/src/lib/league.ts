@@ -76,6 +76,8 @@ export type PlayerView = {
   drafted: { round: number; pick: number; team: number } | null;
   out: number;
   moves: string[];
+  /** The position he came in at, once he's been moved off it. */
+  natural?: string | null;
   /** The ratings that matter most at his position. */
   key: string[];
   ratings: Rating[];

@@ -30,11 +30,16 @@
 //! position's OVR uses (`ρ` = `QUALITY_CORR`, scaled by `QUALITY_SPREAD`);
 //! the others vary on their own.
 //!
-//! OVR ([`ovr`]): a weighted average of a set per position (`weights`), of
-//! each attribute's closeness to its ideal (1, except ELU 0.9 and HIT 0.8:
-//! a runner who always tries moves, or a hitter who always goes for the big
-//! one, is worse), put on one scale for every position by percentile: the
-//! weighted score's rank among a league's rostered players at his position
+//! OVR ([`ovr`]): a weighted average of a set per position (`weights`; the
+//! lines have one per build, so a tackle is judged on pass blocking and
+//! feet, a guard on run blocking and power, a center on awareness, an end
+//! on finesse and bend, a tackle inside on power), of each attribute's
+//! closeness to its ideal (1, except ELU 0.9 and HIT 0.8: a runner who
+//! always tries moves, or a hitter who always goes for the big one, is
+//! worse), plus his body's fit ([`body_fit`], weighted `BODY_WEIGHT` per
+//! position: a 200-pound tackle is a poor tackle whatever his ratings),
+//! put on one scale for every position by percentile: the weighted score's
+//! rank among a league's rostered players at his position (and build)
 //! after the draft (a fixed sample of `team::rostered_qualities`, a model
 //! of the base rosters and the draft), as a normal score, times
 //! `OVR_PER_SIGMA`, plus `OVR_CENTER` (the median rostered player; the
@@ -368,6 +373,13 @@ pub const BOTTOM_TIER: (&str, u8) = ("Bottom 25%", 53);
 /// its knots (normal scores from −`KNOTS_Z` to `KNOTS_Z`, `KNOT_STEP`
 /// apart; past the ends, it goes on at the slope of the outer σ).
 const SCALE_SAMPLE: usize = 4000;
+/// Body fit: height (inches) and weight (pounds) within `FIT_FREE` of the
+/// position's (build's) mean are free; past that each costs up to half the
+/// fit, all of it `FIT_RANGE` further out.
+const FIT_FREE: (f32, f32) = (2.0, 15.0);
+const FIT_RANGE: (f32, f32) = (8.0, 60.0);
+/// The OVR scales: one per position, plus one per line build.
+const SLOTS: usize = 11 + 5;
 const KNOTS_Z: f32 = 2.5;
 const KNOT_STEP: f32 = 0.25;
 /// Relative attributes: the setting is the position's base × (`RELATIVE.0`
@@ -582,9 +594,89 @@ pub fn mean(position: Position, style: Option<Style>) -> Ratings {
     m
 }
 
-/// OVR weights: a set per position.
-pub fn weights(position: Position) -> &'static [(Attr, f32)] {
+/// The body fit's weight in OVR, against the attributes' (`weights`).
+fn body_weight(position: Position) -> f32 {
+    use Position::*;
+    match position {
+        Ol | Dl => 3.0,
+        Te | Lb => 1.5,
+        Rb | Wr | Cb | S => 1.0,
+        Qb => 0.5,
+        K | P => 0.0,
+    }
+}
+
+/// How well a body fits a position (and build): 1 within `FIT_FREE` of its
+/// mean height and weight, down to 0 at `FIT_RANGE` past that.
+pub fn body_fit(body: &Body) -> f32 {
+    let (h, w) = body_mean(body.position, body.style);
+    let past = |d: f32, free: f32, range: f32| ((d.abs() - free).max(0.0) / range).min(1.0);
+    1.0 - 0.5 * past(body.height - h, FIT_FREE.0, FIT_RANGE.0)
+        - 0.5 * past(body.weight - w, FIT_FREE.1, FIT_RANGE.1)
+}
+
+/// OVR weights: a set per position, and per line build (a line player
+/// without one is judged on the line's set).
+pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32)] {
     use Attr::*;
+    match (position, style) {
+        (Position::Ol, Some(Style::Tackle)) => {
+            return &[
+                (Pbk, 4.0),
+                (Rbk, 2.0),
+                (Ftw, 2.0),
+                (Agi, 1.5),
+                (Str, 1.5),
+                (Pnc, 1.0),
+                (Anc, 1.0),
+            ];
+        }
+        (Position::Ol, Some(Style::Guard)) => {
+            return &[
+                (Rbk, 4.0),
+                (Pbk, 2.0),
+                (Str, 2.5),
+                (Anc, 1.5),
+                (Rbp, 1.5),
+                (Pnc, 1.0),
+                (Gof, 1.0),
+            ];
+        }
+        (Position::Ol, Some(Style::Center)) => {
+            return &[
+                (Pbk, 3.0),
+                (Rbk, 3.0),
+                (Ppa, 2.0),
+                (Lbk, 1.5),
+                (Str, 1.5),
+                (Anc, 1.0),
+            ];
+        }
+        (Position::Dl, Some(Style::Edge)) => {
+            return &[
+                (Fmv, 3.0),
+                (Bnd, 2.0),
+                (Acc, 2.0),
+                (Pmv, 1.5),
+                (Spd, 1.0),
+                (Bsh, 1.0),
+                (Tak, 1.0),
+                (Rpl, 1.0),
+            ];
+        }
+        (Position::Dl, Some(Style::Interior)) => {
+            return &[
+                (Pmv, 3.0),
+                (Bsh, 3.0),
+                (Str, 3.0),
+                (Hld, 1.5),
+                (Dta, 1.5),
+                (Fmv, 1.0),
+                (Tak, 1.0),
+            ];
+        }
+        _ => {}
+    }
     match position {
         Position::Qb => &[
             (Tha, 4.0),
@@ -689,8 +781,8 @@ pub type GroupWeights = (Group, bool, Vec<(Attr, f32)>);
 /// order: (group, whether his OVR uses any of it, [(attribute, weight)]).
 /// A group his OVR uses is graded on those attributes at their OVR
 /// weights; any other group on all its skills (not its styles) equally.
-pub fn group_weights(position: Position) -> Vec<GroupWeights> {
-    let used = weights(position);
+pub fn group_weights(position: Position, style: Option<Style>) -> Vec<GroupWeights> {
+    let used = weights(position, style);
     let mut groups: Vec<Group> = Attr::ALL.iter().map(|a| a.group()).collect();
     groups.sort();
     groups.dedup();
@@ -732,21 +824,34 @@ pub fn letter(closeness: f32) -> &'static str {
         .map_or("F", |(_, l)| l)
 }
 
-/// The weighted closeness behind OVR.
-fn raw_ovr(position: Position, r: &Ratings) -> f32 {
-    let w = weights(position);
-    let total: f32 = w.iter().map(|(_, w)| w).sum();
-    w.iter()
+/// The weighted closeness behind OVR, with the body's fit.
+fn raw_ovr(body: &Body, r: &Ratings) -> f32 {
+    let w = weights(body.position, body.style);
+    let fit = body_weight(body.position);
+    let total: f32 = w.iter().map(|(_, w)| w).sum::<f32>() + fit;
+    (w.iter()
         .map(|&(a, w)| w * closeness(a, r[a as usize]))
         .sum::<f32>()
+        + fit * body_fit(body))
         / total
 }
 
-/// Overall rating: the weighted score's percentile among a league's
-/// rostered players at his position, as `OVR_CENTER` + `OVR_PER_SIGMA` ×
-/// its normal score.
-pub fn ovr(position: Position, r: &Ratings) -> u8 {
-    let z = scale(&reference()[position as usize], raw_ovr(position, r));
+/// The OVR scale a position (and line build) is on.
+fn slot(position: Position, style: Option<Style>) -> usize {
+    match style {
+        None => position as usize,
+        Some(s) => Position::ALL.len() + s as usize,
+    }
+}
+
+/// Overall rating at `body`'s position and build: the weighted score's
+/// percentile among a league's rostered players there, as `OVR_CENTER` +
+/// `OVR_PER_SIGMA` × its normal score.
+pub fn ovr(body: &Body, r: &Ratings) -> u8 {
+    let z = scale(
+        &reference()[slot(body.position, body.style)],
+        raw_ovr(body, r),
+    );
     (OVR_CENTER + OVR_PER_SIGMA * z).round().clamp(1.0, 99.0) as u8
 }
 
@@ -767,19 +872,56 @@ fn scale(knots: &[f32], raw: f32) -> f32 {
     z(k) + KNOT_STEP * (raw - knots[k]) / (knots[k + 1] - knots[k])
 }
 
-/// Each position's knots, from a fixed sample of leagues' rostered players.
+/// Each scale's knots (`slot`), from a fixed sample of leagues' rostered
+/// players: at a position, all of them; at a line build, those of it.
 fn reference() -> &'static Vec<Vec<f32>> {
     static REF: OnceLock<Vec<Vec<f32>>> = OnceLock::new();
     REF.get_or_init(|| {
         let knots = (2.0 * KNOTS_Z / KNOT_STEP).round() as usize + 1;
-        Position::ALL
-            .iter()
-            .map(|&position| {
-                let mut rng = Pcg32::new(0x0_5ca1e, position as u64);
+        let builds = [
+            Style::Edge,
+            Style::Interior,
+            Style::Tackle,
+            Style::Guard,
+            Style::Center,
+        ];
+        let mut scales: Vec<(Position, Option<Style>)> =
+            Position::ALL.iter().map(|&p| (p, None)).collect();
+        for s in builds {
+            let line = if matches!(s, Style::Edge | Style::Interior) {
+                Position::Dl
+            } else {
+                Position::Ol
+            };
+            scales.push((line, Some(s)));
+        }
+        debug_assert!(scales.len() == SLOTS);
+        debug_assert!(
+            scales
+                .iter()
+                .enumerate()
+                .all(|(k, &(p, s))| slot(p, s) == k)
+        );
+        scales
+            .into_iter()
+            .map(|(position, build)| {
+                let mut rng = Pcg32::new(0x0_5ca1e, slot(position, build) as u64);
                 let mut raws = Vec::new();
                 while raws.len() < SCALE_SAMPLE {
                     for (style, q) in crate::team::rostered_qualities(position, 12, &mut rng) {
-                        raws.push(raw_ovr(position, &generate(position, style, q, &mut rng)));
+                        if build.is_some() && style != build {
+                            continue;
+                        }
+                        let r = generate(position, style, q, &mut rng);
+                        let (height, weight) =
+                            crate::player::draw_body(position, style, &r, &mut rng);
+                        let body = Body {
+                            position,
+                            style: build,
+                            height,
+                            weight,
+                        };
+                        raws.push(raw_ovr(&body, &r));
                     }
                 }
                 raws.sort_by(f32::total_cmp);
@@ -824,7 +966,7 @@ pub fn generate(position: Position, style: Option<Style>, q: f32, rng: &mut Pcg3
 /// re-leveled without redrawing its players).
 pub fn from_quality(position: Position, style: Option<Style>, q: f32, noise: &Ratings) -> Ratings {
     let m = mean(position, style);
-    let used = weights(position);
+    let used = weights(position, style);
     let own = (1.0 - QUALITY_CORR * QUALITY_CORR).sqrt();
     core::array::from_fn(|i| {
         let a = Attr::ALL[i];
@@ -1235,7 +1377,15 @@ mod tests {
             let mut v: Vec<u8> = Vec::new();
             while v.len() < 3000 {
                 for (style, q) in crate::team::rostered_qualities(position, 12, &mut rng) {
-                    v.push(ovr(position, &generate(position, style, q, &mut rng)));
+                    let r = generate(position, style, q, &mut rng);
+                    let (height, weight) = crate::player::draw_body(position, style, &r, &mut rng);
+                    let body = Body {
+                        position,
+                        style,
+                        height,
+                        weight,
+                    };
+                    v.push(ovr(&body, &r));
                 }
             }
             v.sort_unstable();
@@ -1246,14 +1396,92 @@ mod tests {
                 "{}: median {median}, 95th {p95}",
                 position.label()
             );
-            let star = ovr(position, &generate(position, None, 2.5, &mut rng));
-            let scrub = ovr(position, &generate(position, None, -2.5, &mut rng));
+            let (height, weight) = body_mean(position, None);
+            let body = Body {
+                position,
+                style: None,
+                height,
+                weight,
+            };
+            let star = ovr(&body, &generate(position, None, 2.5, &mut rng));
+            let scrub = ovr(&body, &generate(position, None, -2.5, &mut rng));
             assert!(
                 star as f32 > OVR_CENTER + 18.0 && (scrub as f32) < OVR_CENTER - 5.0,
                 "{}: {star} {scrub}",
                 position.label()
             );
         }
+    }
+
+    #[test]
+    fn line_builds_have_their_own_scale_and_body() {
+        let mut rng = Pcg32::new(11, 11);
+        for (position, build) in [
+            (Position::Ol, Style::Tackle),
+            (Position::Ol, Style::Guard),
+            (Position::Ol, Style::Center),
+            (Position::Dl, Style::Edge),
+            (Position::Dl, Style::Interior),
+        ] {
+            let mut v: Vec<u8> = Vec::new();
+            while v.len() < 2000 {
+                for (style, q) in crate::team::rostered_qualities(position, 12, &mut rng) {
+                    if style != Some(build) {
+                        continue;
+                    }
+                    let r = generate(position, style, q, &mut rng);
+                    let (height, weight) = crate::player::draw_body(position, style, &r, &mut rng);
+                    let body = Body {
+                        position,
+                        style,
+                        height,
+                        weight,
+                    };
+                    v.push(ovr(&body, &r));
+                }
+            }
+            v.sort_unstable();
+            let median = v[v.len() / 2];
+            assert!(
+                (median as f32 - OVR_CENTER).abs() <= 1.5,
+                "{build:?}: median {median}"
+            );
+        }
+        // A pass blocker is worth more at tackle than at guard; a run
+        // blocker the other way.
+        let at = |style: Style, r: &Ratings| {
+            let (height, weight) = body_mean(Position::Ol, Some(style));
+            ovr(
+                &Body {
+                    position: Position::Ol,
+                    style: Some(style),
+                    height,
+                    weight,
+                },
+                r,
+            )
+        };
+        let mut pass = mean(Position::Ol, Some(Style::Tackle));
+        pass[Attr::Pbk as usize] = 0.9;
+        pass[Attr::Ftw as usize] = 0.9;
+        assert!(at(Style::Tackle, &pass) > at(Style::Guard, &pass));
+        let mut run = mean(Position::Ol, Some(Style::Guard));
+        run[Attr::Rbk as usize] = 0.9;
+        run[Attr::Rbp as usize] = 0.9;
+        assert!(at(Style::Guard, &run) > at(Style::Tackle, &run));
+        // A receiver's body costs him at tackle.
+        let (height, weight) = body_mean(Position::Ol, Some(Style::Tackle));
+        let mut body = Body {
+            position: Position::Ol,
+            style: Some(Style::Tackle),
+            height,
+            weight,
+        };
+        assert_eq!(body_fit(&body), 1.0);
+        let big = ovr(&body, &pass);
+        (body.height, body.weight) = body_mean(Position::Wr, None);
+        assert!(body_fit(&body) < 0.4);
+        assert!(ovr(&body, &pass) + 8 < big, "{} {big}", ovr(&body, &pass));
     }
 
     #[test]

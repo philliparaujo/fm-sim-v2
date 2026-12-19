@@ -94,21 +94,34 @@
     screen = "results";
   }
 
-  // Menu music everywhere but in a game (or a replayed play).
-  $effect(() => {
-    sound.music(screen !== "watch" && screen !== "plays");
-  });
+  /** Menu sounds for every control: tabs, primary actions, toggles, closing, and a plain click for the rest. */
+  function uiClick(e: MouseEvent) {
+    const el = (e.target as Element | null)?.closest("button, summary, input[type=checkbox], input[type=radio]");
+    if (!el || (el as HTMLButtonElement).disabled) return;
+    if (el.closest("nav")) sound.ui("tab");
+    else if (el.matches("input, summary")) sound.ui("toggle");
+    else if (el.matches(".primary")) sound.ui("confirm");
+    else if (el.matches(".close, [aria-label=Close]")) sound.ui("close");
+    else sound.ui("click");
+  }
+  function uiChange(e: Event) {
+    if ((e.target as Element | null)?.matches("select")) sound.ui("toggle");
+  }
 
   onMount(() => {
     const unlock = () => sound.unlock();
     window.addEventListener("pointerdown", unlock);
     window.addEventListener("keydown", unlock);
+    window.addEventListener("click", uiClick, true);
+    window.addEventListener("change", uiChange, true);
     loadSim()
       .then(() => (ready = true))
       .catch((e: unknown) => (failed = String(e)));
     return () => {
       window.removeEventListener("pointerdown", unlock);
       window.removeEventListener("keydown", unlock);
+      window.removeEventListener("click", uiClick, true);
+      window.removeEventListener("change", uiChange, true);
     };
   });
 

@@ -9,6 +9,7 @@
   // short, white enough, green plenty), your picks and the latest ones. A
   // prospect's full card steps through the list shown with arrows. After
   // the draft: every pick in order, or grouped by team.
+  import HeadCount from "../components/HeadCount.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayerCard from "../components/PlayerCard.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
@@ -26,20 +27,12 @@
 
   const st = $derived(after(rev, () => session.state));
   const draft = $derived(after(rev, () => parse<DraftView>(session.league.draft())));
-  const mine = $derived(after(rev, () => parse<PlayerView[]>(session.league.roster(session.human))));
   const onClock = $derived(st.onClock);
   const myTurn = $derived(st.stage === "Draft" && onClock === session.human);
   const filtered = $derived(draft.pool.filter((p) => filter === "All" || p.group === filter || p.position === filter));
   const pool = $derived(filtered.slice(0, shown));
   const needOf = $derived(new Map(draft.needs.map((n) => [n.position, n])));
-  const counts = $derived(
-    POSITIONS.map((pos) => {
-      const n = needOf.get(pos);
-      const have = mine.filter((p) => p.group === pos).length;
-      const want = n?.want ?? 0;
-      return { pos, have, want, cap: n?.cap ?? 0, level: have < want ? "short" : have > want ? "plenty" : "enough" };
-    }),
-  );
+  const counts = $derived(POSITIONS.map((pos) => needOf.get(pos)).filter((n): n is Need => n !== undefined));
   const topNeeds = $derived(draft.needs.filter((n) => n.score > 0.5).slice(0, 5));
   /** Why a position is a need, in words. */
   function why(n: Need): string[] {
@@ -261,11 +254,7 @@
         {/each}
         <h3 class="bc">Your roster</h3>
         <div class="counts">
-          {#each counts as c (c.pos)}
-            <span class={c.level} title="{c.have} {c.pos}: {c.want} recommended (starters and backups), {c.cap} at most">
-              <b>{c.have}</b>/{c.want} {c.pos}
-            </span>
-          {/each}
+          {#each counts as n (n.position)}<HeadCount need={n} />{/each}
         </div>
         <h3 class="bc">Your picks</h3>
         {#each myPicks as p (p.overall)}
@@ -388,12 +377,6 @@
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     font-size: 0.85rem;
-  }
-  .short {
-    color: #ff8a7a;
-  }
-  .plenty {
-    color: #7fe08f;
   }
   .need {
     display: grid;

@@ -791,19 +791,30 @@ mod tests {
 
     #[test]
     fn a_play_replays_alone_from_its_setup() {
-        // Play 7 inside a running world matches play 7 rebuilt from its setup.
-        let mut w = World::new(9);
-        while w.play_index() < 7 {
-            w.step();
+        // Each play inside a running world matches the play rebuilt from
+        // the setup it was built from (before `Play::new` adjusted it).
+        for seed in [9u64, 3, 21] {
+            let config = crate::game::GameConfig {
+                highlights: true,
+                ..crate::game::GameConfig::smart()
+            };
+            let mut w = World::with_config(seed, config);
+            for i in 1..40u64 {
+                while w.play_index() < i {
+                    w.step();
+                }
+                assert_eq!(
+                    w.stage_code(),
+                    0,
+                    "a new play starts with the pre-snap look"
+                );
+                let (index, setup) = w.game.snap.clone().expect("highlights keep the setup");
+                assert_eq!(index, i);
+                let mut alone = Play::new(setup, Pcg32::derive(w.game.seed, i));
+                let mut inside = w.play.clone();
+                assert_eq!(alone.run(), inside.run(), "seed {seed} play {i}");
+            }
         }
-        assert_eq!(
-            w.stage_code(),
-            0,
-            "a new play starts with the pre-snap look"
-        );
-        let mut alone = Play::new(w.play.setup.clone(), Pcg32::derive(w.game.seed, 7));
-        let mut inside = w.play.clone();
-        assert_eq!(alone.run(), inside.run());
     }
 
     #[test]

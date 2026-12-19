@@ -9,7 +9,7 @@
   import PlayItem from "../components/PlayItem.svelte";
   import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { sound } from "../lib/audio";
+  import { downOf, sound } from "../lib/audio";
   import { after, matchColors, namedSummary, parse, tierColor, type Clip, type SavedPlay, type Session } from "../lib/league";
   import { H, loadSim, type PlayInfo, type PlayLog, type SimMeta } from "../lib/sim";
   import { FieldScene, type CameraMode } from "../render/scene";
@@ -71,6 +71,7 @@
     }
     const raw = JSON.parse(clip.playInfo()) as PlayInfo;
     info = raw;
+    sound.mood({ homeOffense: raw.possession === 0, down: downOf(raw.situation), period: raw.period, margin: raw.score[0] - raw.score[1] });
     scene.setPlay({
       ...raw,
       players: raw.players.map((x) => {
@@ -145,11 +146,11 @@
             seenEvents = events;
             const log = JSON.parse(clip.playLog()) as PlayLog;
             scene.setLog(log);
-            for (const e of log.events.slice(heard)) {
-              if (e.type === "Snap") sound.snap();
-              else if (e.type === "Catch") sound.catch();
-              else if (e.type === "Tackle" || e.type === "Sack") sound.hit(0.7);
-              else if (e.type === "Touchdown" || e.type === "Interception") sound.roar(1);
+            if (info) {
+              const players = info.players;
+              const homeOffense = info.possession === 0;
+              sound.hear(log.events.slice(heard), { homeOffense, teamOf: (k) => players[k]?.team });
+              if (log.result && heard < log.events.length) sound.gained(log.result.yards, homeOffense);
             }
             heard = log.events.length;
           }

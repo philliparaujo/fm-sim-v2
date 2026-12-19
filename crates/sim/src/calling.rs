@@ -70,10 +70,10 @@ const SHORT_LIGHT: f32 = 0.35;
 /// The goal-line package's weight inside `GOAL_LINE_YARD` or on 3rd/4th
 /// and a yard, against heavy personnel (12, 13, 21); against 11 and 10 it
 /// gets `GOAL_LINE_11` and `GOAL_LINE_10` of that.
-const GOAL_LINE: f32 = 1.2;
-const GOAL_LINE_YARD: f32 = 98.0;
-const GOAL_LINE_11: f32 = 0.5;
-const GOAL_LINE_10: f32 = 0.12;
+const GOAL_LINE: f32 = 2.2;
+const GOAL_LINE_YARD: f32 = 97.0;
+const GOAL_LINE_11: f32 = 0.6;
+const GOAL_LINE_10: f32 = 0.2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum CallMode {
@@ -135,20 +135,24 @@ pub struct CallSituation {
 fn family(c: Coverage) -> usize {
     match c {
         Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man => 0,
-        Coverage::Cover3 => 1,
-        Coverage::Cover2 | Coverage::Cover4 | Coverage::Cover6 => 2,
+        Coverage::Cover3 | Coverage::FireZone => 1,
+        Coverage::Cover2 | Coverage::Cover4 | Coverage::Cover6 | Coverage::Tampa2 => 2,
     }
 }
 
 fn two_high(c: Coverage) -> bool {
     matches!(
         c,
-        Coverage::Cover2 | Coverage::Cover2Man | Coverage::Cover4 | Coverage::Cover6
+        Coverage::Cover2
+            | Coverage::Cover2Man
+            | Coverage::Cover4
+            | Coverage::Cover6
+            | Coverage::Tampa2
     )
 }
 
 fn pressure(c: Coverage) -> bool {
-    matches!(c, Coverage::Cover0 | Coverage::Cover1)
+    matches!(c, Coverage::Cover0 | Coverage::Cover1 | Coverage::FireZone)
 }
 
 /// (plays, successes).
@@ -395,7 +399,7 @@ pub fn defense_call(
 }
 
 /// A coverage the package can play, by the weights.
-fn coverage_for(package: DefPackage, coverages: &[f32; 7], rng: &mut Pcg32) -> Coverage {
+fn coverage_for(package: DefPackage, coverages: &[f32; 9], rng: &mut Pcg32) -> Coverage {
     let w: Vec<f32> = Coverage::ALL
         .iter()
         .zip(coverages)
@@ -620,7 +624,7 @@ fn defense_weights(
     memory: Option<&Memory>,
     sit: Option<&CallSituation>,
     personnel: OffPersonnel,
-) -> ([f32; 7], [f32; 7]) {
+) -> ([f32; 7], [f32; 9]) {
     // The package follows the offense's personnel (as Uniform's does):
     // Base, Nickel, Dime, 3-3-5, 5-2, Mug, Goal Line.
     let mut packages = match personnel {
@@ -641,6 +645,8 @@ fn defense_weights(
         1.5 * (1.0 - m) * (1.0 - t),
         (1.0 - m) * t,
         0.7 * (1.0 - m) * t,
+        0.6 * (1.0 - m) * t,
+        0.8 * b * (1.0 - m) * (1.0 - t),
     ];
     if let Some(s) = sit {
         let long = s.down >= 3 && s.distance >= 8.0;

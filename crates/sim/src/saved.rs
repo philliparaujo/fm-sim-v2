@@ -44,12 +44,12 @@ const SACK: f32 = 8.0;
 const ESCAPE: f32 = 5.0;
 /// The 4th quarter or overtime with the margin at the snap within
 /// `CLOSE_MARGIN`.
-const CLOSE: f32 = 1.5;
+const CLOSE: f32 = 1.25;
 const CLOSE_MARGIN: i32 = 8;
 /// A play that ties the game or puts the team ahead, late and close.
-const LEAD_CHANGE: f32 = 1.4;
+const LEAD_CHANGE: f32 = 1.2;
 /// The last two minutes of the 4th quarter or overtime, close.
-const TWO_MINUTE: f32 = 1.25;
+const TWO_MINUTE: f32 = 1.1;
 pub const MIN_RATING: f32 = 15.0;
 pub const KEEP: usize = 3;
 

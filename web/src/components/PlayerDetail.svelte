@@ -1,6 +1,6 @@
 <script lang="ts">
   // A player's card. Up top his jersey (team colors, his number), name,
-  // build and OVR. Then what matters for the job: a radar of the ratings
+  // build (and, moved off it, the position he came in at) and OVR. Then what matters for the job: a radar of the ratings
   // his position's OVR uses (each spoke his percentile among every player
   // at the position), the same ratings as bars with their grades, and his
   // strengths and weaknesses (key ratings in the top or bottom quarter).
@@ -12,6 +12,8 @@
   // (and the arrow keys) step through it without closing.
   import type { Snippet } from "svelte";
   import { gradeColor, heightLabel, ink, parse, pctClass, ratings, type League, type PlayerView, type Rating } from "../lib/league";
+  import { onMount } from "svelte";
+  import { sound } from "../lib/audio";
   import Ovr from "./Ovr.svelte";
 
   type Props = {
@@ -29,6 +31,8 @@
     onposition?: () => void;
   };
   let { league, id, colors = ["#3b4a40", "#d8d2bd"], teamName = "", onclose, list = [], onnav, actions, onposition }: Props = $props();
+
+  onMount(() => sound.ui("open"));
 
   let moved = $state(0);
   const p = $derived.by(() => {
@@ -182,7 +186,7 @@
       <div class="who">
         <div class="name bc">{p.name}</div>
         <div class="meta">
-          {p.position} · {heightLabel(p.height)}, {Math.round(p.weight)} lb{teamName ? ` · ${teamName}` : ""}
+          {p.position}{#if p.natural}<span class="natural" title="He came in at {p.natural}">(natural {p.natural})</span>{/if} · {heightLabel(p.height)}, {Math.round(p.weight)} lb{teamName ? ` · ${teamName}` : ""}
           {#if p.drafted}· rd {p.drafted.round}, pick {p.drafted.pick}{/if}
           {#if p.rookie}· rookie{/if}
         </div>
@@ -538,6 +542,10 @@
   .meta {
     font-size: 0.85rem;
     opacity: 0.9;
+  }
+  .natural {
+    margin-left: 0.3em;
+    font-style: italic;
   }
   .ovr {
     margin-left: auto;

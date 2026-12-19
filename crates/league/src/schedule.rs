@@ -3,6 +3,13 @@
 //! and again from the top for a longer season, cut off at the league's
 //! number of games. Every team plays exactly once per week. Team order is shuffled from the run
 //! seed, so divisions and matchups differ every run.
+//!
+//! Home field: whichever team has had fewer home games; on a tie, a
+//! rematch goes to the team that was away the last time, and a first
+//! meeting alternates by week and pairing. So every team's home and away games
+//! stay within one or two of each other.
+
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use sim::rng::Pcg32;
@@ -47,11 +54,22 @@ pub fn generate(config: &LeagueConfig, rng: &mut Pcg32) -> Schedule {
         .collect();
 
     let mut games = Vec::new();
-    let mut flip = false;
-    let mut add = |week: usize, a: usize, b: usize| {
-        // Alternate home/away so it stays roughly balanced.
-        let (home, away) = if flip { (b, a) } else { (a, b) };
-        flip = !flip;
+    let mut homes = vec![0usize; config.teams];
+    let mut last_home: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut add = |week: usize, i: usize, a: usize, b: usize| {
+        let pair = (a.min(b), a.max(b));
+        let (home, away) = if homes[a] != homes[b] {
+            if homes[a] < homes[b] { (a, b) } else { (b, a) }
+        } else {
+            match last_home.get(&pair) {
+                Some(&h) if h == a => (b, a),
+                Some(_) => (a, b),
+                None if (week + i).is_multiple_of(2) => (a, b),
+                None => (b, a),
+            }
+        };
+        homes[home] += 1;
+        last_home.insert(pair, home);
         games.push(Game { week, home, away });
     };
 
@@ -73,8 +91,8 @@ pub fn generate(config: &LeagueConfig, rng: &mut Pcg32) -> Schedule {
     }
     weeks.truncate(config.regular_season_games());
     for (week, round) in weeks.iter().enumerate() {
-        for &(a, b) in round {
-            add(week, a, b);
+        for (i, &(a, b)) in round.iter().enumerate() {
+            add(week, i, a, b);
         }
     }
 
@@ -104,7 +122,24 @@ fn shuffle<T>(items: &mut [T], rng: &mut Pcg32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+
+    #[test]
+    fn every_team_gets_its_share_of_home_games() {
+        for (teams, games) in [(12, 14), (8, 10), (16, 17), (12, 6), (8, 20)] {
+            let c = LeagueConfig::custom(teams, 9, Some(games), None).unwrap();
+            for seed in 0..5 {
+                let s = generate(&c, &mut Pcg32::new(seed, 1));
+                for t in 0..teams {
+                    let home = s.games.iter().filter(|g| g.home == t).count() as i64;
+                    let away = s.games.iter().filter(|g| g.away == t).count() as i64;
+                    assert!(
+                        (home - away).abs() <= 2,
+                        "{teams} teams, {games} games, team {t}: {home} home, {away} away"
+                    );
+                }
+            }
+        }
+    }
 
     fn standard(seed: u64) -> Schedule {
         generate(&LeagueConfig::standard(), &mut Pcg32::new(seed, 1))
