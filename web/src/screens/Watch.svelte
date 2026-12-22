@@ -68,9 +68,10 @@
 </script>
 
 <script lang="ts">
-  // The game, as TV (Q1): a broadcast package over the field (score bug,
-  // down and distance, lower thirds for each play, banners for the big
-  // ones), three cameras (§7), speeds, instant replays from any camera,
+  // The game, as TV (Q1): a broadcast package over the field (a pregame
+  // open with each team's stars and best unit, the score bug, down and
+  // distance, lower thirds for each play until the next snap, brief
+  // banners for the big ones), three cameras (§7), speeds, instant replays from any camera,
   // sim to the end of the quarter or the game, the highlight reel and the
   // box score. Coach mode puts a chalkboard up when the game asks you.
   // Phones: tap the field to pause, swipe across it to change camera.
@@ -78,6 +79,8 @@
   import AudioControls from "../components/AudioControls.svelte";
   import BoxScore from "../components/BoxScore.svelte";
   import PlayItem from "../components/PlayItem.svelte";
+  import Pregame from "../components/Pregame.svelte";
+  import { fade } from "svelte/transition";
   import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import { downOf, sound } from "../lib/audio";
@@ -123,7 +126,13 @@
   let board = $state({ period: 1, clock: 900, score: [0, 0], possession: 0, stage: 0 });
   let decision = $state<Decision | null>(null);
   let clip = $state("");
-  let lower = $state<{ text: string; team: number; big: string } | null>(null);
+  /** The lower third: the last play's result, until the next snap. */
+  let lower = $state<{ text: string; team: number } | null>(null);
+  /** The banner across the field for a big play (touchdown, takeaway, field goal...): briefer. */
+  let big = $state<{ text: string; team: number } | null>(null);
+  /** The pregame open is up: the game waits for it. */
+  let intro = $state(false);
+  let pregame = $state<ReturnType<typeof Pregame>>();
   let panel = $state<"" | "box" | "plays" | "reel">("");
   let final = $state(false);
   let box = $state.raw<Box | null>(null);
@@ -150,6 +159,7 @@
   let seenEvents = -1;
   let heard = 0;
   let lowerTimer = 0;
+  let bigTimer = 0;
   let teams = $state<[number, number]>([0, 0]);
   let colors = $state<[string, string]>(["#2f7de1", "#e04a3c"]);
   /** Under each abbreviation: the record coming in (from week 2), and the
@@ -196,6 +206,7 @@
     prev = b.snapshot();
     curr = prev;
     sync(true);
+    intro = true;
   }
 
   function applyCoach() {
@@ -214,6 +225,7 @@
       seenPlay = -1;
       prev = curr;
       lower = null;
+      big = null;
       if (reelEnded) {
         panel = "reel";
         reel = parse<Clip[]>(b.reel());
@@ -240,6 +252,11 @@
       feed = [];
       if (panel === "plays") log = parse<PlayRecord[]>(b.log());
       if (panel === "box" && !clip) box = parse<Box>(b.boxScore());
+    }
+    // The snap clears the last play's graphics.
+    if (curr[H.stage] === STAGE.live && prev[H.stage] !== STAGE.live) {
+      lower = null;
+      big = null;
     }
     const events = curr[H.events];
     if (events !== seenEvents && info) {
@@ -304,13 +321,13 @@
     const r = playLog.result;
     if (!r || !info) return;
     const has = (type: string) => playLog.events.some((e) => e.type === type);
-    let big = "";
-    if (r.outcome === "Touchdown") big = "Touchdown";
-    else if (r.outcome === "Interception") big = "Interception";
-    else if (r.outcome === "FumbleLost") big = "Fumble";
-    else if (r.outcome === "Safety") big = "Safety";
-    else if (playLog.events.some((e) => e.type === "FieldGoal" && e.good) && info.kick === "Field Goal") big = "Field goal";
-    else if (has("Blocked")) big = "Blocked";
+    let banner = "";
+    if (r.outcome === "Touchdown") banner = "Touchdown";
+    else if (r.outcome === "Interception") banner = "Interception";
+    else if (r.outcome === "FumbleLost") banner = "Fumble";
+    else if (r.outcome === "Safety") banner = "Safety";
+    else if (playLog.events.some((e) => e.type === "FieldGoal" && e.good) && info.kick === "Field Goal") banner = "Field goal";
+    else if (has("Blocked")) banner = "Blocked";
     // Whose banner: the scorer's team on a touchdown (a return TD is the
     // receiving team's, not the kicking team's), the defense's on a takeaway
     // or a safety.
@@ -318,16 +335,26 @@
       const e = playLog.events.find((x) => x.type === type);
       return typeof e?.carrier === "number" ? info?.players[e.carrier]?.team : undefined;
     };
-    let team = big === "Interception" || big === "Fumble" ? 1 - info.possession : info.possession;
-    if (big === "Touchdown") team = teamOf("Touchdown") ?? team;
-    if (big === "Safety") {
+    let team = banner === "Interception" || banner === "Fumble" ? 1 - info.possession : info.possession;
+    if (banner === "Touchdown") team = teamOf("Touchdown") ?? team;
+    if (banner === "Safety") {
       const tackled = teamOf("Safety");
       team = tackled === undefined ? 1 - info.offense_slots : 1 - tackled;
     }
-    lower = { text: named(playLog.summary ?? ""), team, big };
+    lower = { text: named(playLog.summary ?? ""), team };
     window.clearTimeout(lowerTimer);
-    lowerTimer = window.setTimeout(() => (lower = null), big ? 4200 : 3000);
+    lowerTimer = window.setTimeout(() => (lower = null), LOWER_MS);
+    window.clearTimeout(bigTimer);
+    big = banner ? { text: banner, team } : null;
+    // Wall time, so it's shorter at higher speeds, where the game moves on sooner.
+    if (big) bigTimer = window.setTimeout(() => (big = null), Math.max(BIG_MIN_MS, BIG_MS / Math.max(1, speed)));
   }
+
+  /** How long the lower third holds, ms, if the next snap doesn't clear it first. */
+  const LOWER_MS = 3000;
+  /** How long a big play's banner holds at 1× (ms), and the least at any speed. */
+  const BIG_MS = 1600;
+  const BIG_MIN_MS = 700;
 
   /** Sounds for new events (quiet at high speed): slot 0 is the home team. */
   function hear(events: PlayEvent[]) {
@@ -363,6 +390,7 @@
   function jump(f: () => void) {
     if (!b) return;
     f();
+    intro = false;
     decision = null;
     curr = b.snapshot();
     sync(true);
@@ -445,6 +473,14 @@
 
   function key(e: KeyboardEvent) {
     if ((e.target as HTMLElement).closest("input, select, textarea")) return;
+    if (intro) {
+      // Escape skips the open; space, enter or → moves on a card.
+      if (e.key === "Escape") intro = false;
+      else if (e.key === " " || e.key === "Enter" || e.key === "ArrowRight") pregame?.advance();
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (e.key === " ") {
       paused = !paused;
       e.preventDefault();
@@ -465,7 +501,7 @@
       last = now;
       if (b && scene && meta) {
         const dt = 1 / meta.tickHz;
-        const holding = decision !== null || final;
+        const holding = decision !== null || final || intro;
         if (!paused && !holding) accumulator += elapsed * speed;
         let steps = 0;
         while (accumulator >= dt && steps < 600) {
@@ -509,6 +545,7 @@
       observer.disconnect();
       window.removeEventListener("keydown", key);
       window.clearTimeout(lowerTimer);
+      window.clearTimeout(bigTimer);
       sound.crowd(false);
       scene?.dispose();
       b?.free();
@@ -548,13 +585,13 @@
         </div>
       {/if}
 
-      <!-- Lower third: the result of the play. -->
+      <!-- The banner for a big play, then the lower third: the result of the play. -->
+      {#if big}
+        <div class="big bc" style:background={colors[big.team]} style:color={ink(colors[big.team])} out:fade={{ duration: 250 }}>
+          <b>{big.text}</b><span>{t[big.team].name}</span>
+        </div>
+      {/if}
       {#if lower}
-        {#if lower.big}
-          <div class="big bc" style:background={colors[lower.team]} style:color={ink(colors[lower.team])}>
-            <b>{lower.big}</b><span>{t[lower.team].name}</span>
-          </div>
-        {/if}
         <div class="lower bc" style:--c={colors[lower.team]}>
           <span class="abbr" style:color={ink(colors[lower.team])}>{t[lower.team].abbr}</span>
           <span class="text">{lower.text}</span>
@@ -579,6 +616,10 @@
       {#if feed.length && camera !== "all22"}
         <ol class="feed">{#each feed as line, k (k)}<li>{line}</li>{/each}</ol>
       {/if}
+    {/if}
+
+    {#if intro && t[0] && t[1]}
+      <Pregame bind:this={pregame} {session} {teams} {colors} {subs} onclose={() => (intro = false)} />
     {/if}
 
     {#if decision}

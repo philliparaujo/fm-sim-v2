@@ -421,6 +421,13 @@ export function record(r: [number, number, number] | null | undefined): string {
   return r[2] ? `${r[0]}-${r[1]}-${r[2]}` : `${r[0]}-${r[1]}`;
 }
 
+/** 1 → "1st", 12 → "12th", 23 → "23rd". */
+export function ordinal(n: number): string {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  const suffix = teen ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${suffix}`;
+}
+
 export function heightLabel(inches: number): string {
   const i = Math.round(inches);
   return `${Math.floor(i / 12)}'${i % 12}"`;

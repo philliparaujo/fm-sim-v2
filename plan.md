@@ -1030,4 +1030,9 @@ Phase 8 playtest fixes, round 3.
 - **The live crowd sounds like voices** (`audio`): three groups of noise through open-vowel formants (`FORMANTS`, `FORMANT_Q`, `F2_LEVEL`) under a 1.8 kHz top cut, each swelling on its own slow random envelope (`BABBLE`, `BABBLE_HZ`). Energy above 2 kHz is 19% (the old single wide band was 58%: static).
 - Bands after all of it (8 runs): 24.6 points, 3rd down 39.8%, comp 64.6%, Y/A 7.35, INT 2.5%, sack 7.7%, YPC 4.26. Pocket by rating: sacks 10.5 / 7.2 / 5.7%, yards per dropback 5.65 / 6.27 / 6.47.
 
+### Phase 8 playtest fixes, round 11
+
+- **Briefer big-play banners** (Watch): the banner (touchdown, takeaway, field goal...) is its own graphic now, up `BIG_MS` 1.6 s at 1× (was 4.2 s), shorter at higher speeds (wall time over the speed, at least `BIG_MIN_MS` 0.7 s), and fading out. The next snap clears it and the lower third.
+- **A pregame open** (`Pregame.svelte`): before the kickoff, the matchup (records, team/offense/defense OVRs and their league ranks; a division game says so), then each team's card, away first: its three players to watch (the best healthy starters, one per group, with season lines once they have one, or their rank at the position) and its best unit with its league rank. 2.6 s, then 3.8 s a team card; a click moves on, Skip or Escape ends it, and the game waits for it.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

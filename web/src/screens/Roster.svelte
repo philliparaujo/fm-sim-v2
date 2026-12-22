@@ -13,7 +13,7 @@
   import MiniCard from "../components/MiniCard.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
-  import { after, parse, rankColor, record, type DepthView, type Need, type PlayerView, type Session, type Team } from "../lib/league";
+  import { after, ordinal, parse, rankColor, record, type DepthView, type Need, type PlayerView, type Session, type Team } from "../lib/league";
 
   let { session, rev, changed }: { session: Session; rev: number; changed: () => Promise<void> } = $props();
 
@@ -47,7 +47,7 @@
   const shows = (g: number) => Math.abs(g) >= 0.05;
   /** A season gain as shown: "+1.4". */
   const signed = (g: number) => (g >= 0 ? "+" : "−") + Math.abs(g).toFixed(1);
-  const ord = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
+  const ord = ordinal;
 
   // ---- Formation ----
   // [position, starter index, slot label, grid column, grid row]
