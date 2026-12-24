@@ -84,6 +84,7 @@
   // group, with their season lines once they have one). Each card holds
   // for `HOLD` ms; a click moves on, Skip ends it. The game waits for it.
   import { onMount } from "svelte";
+  import TeamLogo from "./TeamLogo.svelte";
   import Ovr from "./Ovr.svelte";
   import { ink, ordinal, rankColor } from "../lib/league";
 
@@ -138,6 +139,7 @@
           {#each [1, 0] as k (k)}
             {@const s = sides[k]}
             <div class="side" style:background={colors[k]} style:color={ink(colors[k])}>
+              <TeamLogo team={s.team} size="3rem" />
               <span class="abbr">{s.team.abbr}</span>
               <span class="name">{s.team.name}</span>
               {#if s.rec}<span class="rec">{s.rec}</span>{/if}
@@ -166,6 +168,7 @@
       {@const s = sides[k]}
       <div class="card">
         <div class="strip" style:background={colors[k]} style:color={ink(colors[k])}>
+          <TeamLogo team={s.team} size="2.4rem" />
           <span class="abbr">{s.team.abbr}</span>
           <span class="name">{s.team.name}{#if s.rec}<small>{s.rec}</small>{/if}</span>
           <span class="title">Players to watch</span>

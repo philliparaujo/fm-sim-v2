@@ -72,9 +72,17 @@
 //!   (within `READ_CRASH` yards across, or moving in along the line faster
 //!   than `READ_CLOSING`), and runs for the edge he left; he misreads
 //!   `READ_MISS` × his `diagnose`.
-//! - Screens: the line sets, then at `SCREEN_RELEASE` lets its rushers go
-//!   and releases to the screen side to lead; the back slips out behind
-//!   the line.
+//! - Screens: the line sets; `SCREEN_LEAD` before the QB looks, the center
+//!   and guards let their rushers go and get out in front of where the
+//!   back (or the receiver on a tunnel screen) will catch it, while the
+//!   tackles keep blocking and the QB drops to `SCREEN_DEPTH` to draw the
+//!   rush. The back shows a block first, then slips out behind them. Each
+//!   leader takes a different defender (`run_game::screen_target`).
+//! - Play action: the back runs to the mesh and the QB fakes the handoff
+//!   (no sooner than `PA_FAKE`); the front plays the run from the snap and
+//!   a few of the secondary bite (`PA_BITE`), until `PA_SHOW` after the
+//!   fake. The back
+//!   then stays in to block.
 //! - Run fakes (the flea flicker and halfback pass): the defense reads run
 //!   and remembers its pass jobs; once the pass shows, each defender goes
 //!   back to his after his `diagnose`. The line keeps rushing, and in the
@@ -191,7 +199,15 @@ const FEATURE_READS: usize = 2;
 const SLIDE_RANGE: f32 = 4.5;
 const SLIDE_COST: f32 = 0.05;
 /// Trick plays and QB runs (see the module header).
-const SCREEN_RELEASE: f32 = 0.9;
+const SCREEN_LEAD: f32 = 0.8;
+const SCREEN_DEPTH: f32 = 9.0;
+/// Where a screen's leaders set up: the first this far outside the catch,
+/// each of the others this much farther in.
+const SCREEN_WIDEST: f32 = 1.5;
+const SCREEN_SPREAD: f32 = 2.5;
+const PA_FAKE: f32 = 0.6;
+const PA_SHOW: f32 = 0.0;
+const PA_BITE: f32 = 0.08;
 const READ_CRASH_ODDS: f32 = 0.45;
 const READ_CRASH: f32 = 3.0;
 const READ_CLOSING: f32 = 1.0;
@@ -261,7 +277,7 @@ pub(crate) const SECURE: f32 = 0.3;
 /// body (to the side, or above or below his chest), and `CATCH_TRAFFIC` for
 /// a contested ball; never under `CATCH_MIN`.
 /// The average player's; each has his own (`Skills::stride`).
-pub(crate) const CATCH_KEEP: f32 = 0.92;
+pub(crate) const CATCH_KEEP: f32 = 0.8;
 const CATCH_BEHIND: f32 = 0.45;
 const CATCH_REACH: f32 = 0.3;
 const CATCH_TRAFFIC: f32 = 0.3;
@@ -408,6 +424,8 @@ pub(crate) enum BlockKind {
     Run,
     /// Pulling to the hole (`anchor`), then blocking whoever shows there.
     Pull,
+    /// Leading a screen: out to `anchor`, then ahead of the man with it.
+    Screen,
     /// A return block: set up at `anchor` until there's a returner to block for.
     Return,
 }
@@ -625,6 +643,8 @@ pub struct Play {
     pub(crate) kick: Option<KickState>,
     /// A screen's release tick.
     screen_at: Option<u32>,
+    /// Who a screen is for, once the line has released.
+    pub(crate) screen_man: Option<usize>,
     /// The zone read's unblocked end (and whether he crashes, for tests).
     pub(crate) read_key: Option<(usize, bool)>,
     pub(crate) flea: Option<Flea>,
@@ -721,7 +741,9 @@ impl Play {
         let read = OffenseRead::new(&off_roles, &off_spots, los_x, ball_y);
         if let OffensePlay::Pass { concept } = setup.offense.play {
             let c = &PASS_CONCEPTS[concept];
-            if c.trick == PassTrick::None && rng.chance(FEATURE_ALIGN) {
+            if matches!(c.trick, PassTrick::None | PassTrick::PlayAction)
+                && rng.chance(FEATURE_ALIGN)
+            {
                 feature_receivers(&mut setup.profiles, &off_roles, &read, c);
             }
         }
@@ -851,6 +873,7 @@ impl Play {
             throwaway: false,
             kick: None,
             screen_at: None,
+            screen_man: None,
             read_key: None,
             flea: None,
             faked: None,
@@ -1109,7 +1132,7 @@ impl Play {
                     };
                     self.pocket = Vec2::new(los - depth, ball_y);
                 }
-                if c.trick == PassTrick::FleaFlicker {
+                if matches!(c.trick, PassTrick::FleaFlicker | PassTrick::PlayAction) {
                     // The handoff first: the back meets the QB as on an
                     // inside run, then runs at the line.
                     let qb_spot = self.players.pos[self.qb];
@@ -1158,7 +1181,8 @@ impl Play {
                     self.slide_protection(&blockers, &rushers);
                 }
                 if c.trick == PassTrick::Screen {
-                    self.screen_at = Some(seconds_to_ticks(SCREEN_RELEASE));
+                    self.clear_for_tunnel();
+                    self.screen_at = Some(seconds_to_ticks(c.read_at - SCREEN_LEAD));
                 }
             }
             OffensePlay::Kneel | OffensePlay::Spike => {
@@ -1199,6 +1223,38 @@ impl Play {
                     self.set_read(side);
                 }
             }
+        }
+    }
+
+    /// A tunnel screen's nearest teammate takes the defender over the man
+    /// it's for, who comes back inside past the block.
+    fn clear_for_tunnel(&mut self) {
+        let Some(man) = OFFENSE.clone().find(|&o| {
+            matches!(&self.job[o], Job::Route { route, .. } if route.kind == RouteKind::Tunnel)
+        }) else {
+            return;
+        };
+        let at = self.players.pos[man];
+        let nearest = |a: &usize, b: &usize| {
+            let d = |i: usize| self.players.pos[i].distance(at);
+            d(*a).total_cmp(&d(*b))
+        };
+        let mate = OFFENSE
+            .filter(|&o| {
+                matches!(
+                    self.job[o],
+                    Job::Block {
+                        kind: BlockKind::Run,
+                        ..
+                    }
+                )
+            })
+            .min_by(nearest);
+        let over = DEFENSE.min_by(nearest);
+        if let Some(mate) = mate
+            && let Job::Block { target, .. } = &mut self.job[mate]
+        {
+            *target = over;
         }
     }
 
@@ -1423,7 +1479,10 @@ impl Play {
         coverage::press(self);
         if !self.is_pass() && self.scheme != Some(RunScheme::Draw) {
             run_game::read_run(self, true);
-        } else if self.trick() == PassTrick::HalfbackPass {
+        } else if matches!(
+            self.trick(),
+            PassTrick::HalfbackPass | PassTrick::PlayAction
+        ) {
             self.fake_run();
         }
         if self.setup.offense.formation().under_center {
@@ -1693,6 +1752,20 @@ impl Play {
             return;
         };
         match f {
+            Flea::Mesh if self.trick() == PassTrick::PlayAction => {
+                // The fake: the back carries on into the line to block.
+                let close = self.players.pos[rb].distance(self.players.pos[qb]) < HANDOFF_RANGE;
+                let faked = close && self.tick >= seconds_to_ticks(PA_FAKE);
+                if faked || self.tick >= seconds_to_ticks(1.2) {
+                    self.flea = None;
+                    self.reveal_at = Some(self.tick + seconds_to_ticks(PA_SHOW));
+                    self.job[rb] = Job::Block {
+                        kind: BlockKind::Pass,
+                        target: None,
+                        anchor: self.players.pos[rb] + Vec2::new(0.8, 0.0),
+                    };
+                }
+            }
             Flea::Mesh => {
                 let close = self.players.pos[rb].distance(self.players.pos[qb]) < HANDOFF_RANGE;
                 if self.holder == Some(qb) && close && self.tick >= 6 {
@@ -1755,10 +1828,10 @@ impl Play {
         // The linebackers play the run and the line keeps rushing; in the
         // secondary only some bite.
         let saved = self.faked.clone().unwrap_or_default();
-        let bite = if self.trick() == PassTrick::HalfbackPass {
-            SWEEP_BITE
-        } else {
-            FAKE_BITE
+        let bite = match self.trick() {
+            PassTrick::HalfbackPass => SWEEP_BITE,
+            PassTrick::PlayAction => PA_BITE,
+            _ => FAKE_BITE,
         };
         for (d, job) in DEFENSE.zip(saved) {
             if self.players.position[d] == Position::Dl {
@@ -1814,17 +1887,26 @@ impl Play {
         if self.phase != Phase::Backfield {
             return;
         }
-        let spot = OFFENSE.clone().find_map(|o| match &self.job[o] {
-            Job::Route { route, .. } if route.kind == RouteKind::Screen => {
-                route.points.last().copied()
+        let target = OFFENSE.clone().find_map(|o| match &self.job[o] {
+            Job::Route { route, .. }
+                if matches!(route.kind, RouteKind::Screen | RouteKind::Tunnel) =>
+            {
+                route.points.last().map(|&p| (o, p))
             }
             _ => None,
         });
-        let Some(spot) = spot else {
+        let Some((man, spot)) = target else {
             return;
         };
+        self.screen_man = Some(man);
+        if self.roles[man].is_back() {
+            // He gives ground to draw the rush on.
+            self.pocket.x = self.pocket.x.min(self.los_x() - SCREEN_DEPTH);
+        }
         let out = side_sign(spot.y - self.ball_y());
-        let mut line: Vec<usize> = OFFENSE.filter(|&o| self.roles[o].is_lineman()).collect();
+        let mut line: Vec<usize> = OFFENSE
+            .filter(|&o| matches!(self.roles[o], Role::Lg | Role::C | Role::Rg))
+            .collect();
         line.sort_by(|&a, &b| {
             self.players.pos[a]
                 .distance(spot)
@@ -1839,10 +1921,15 @@ impl Play {
                 self.past_block |= 1 << d;
                 self.slip_until[d] = slip;
             }
+            self.slide[b] = None;
             self.job[b] = Job::Block {
-                kind: BlockKind::Run,
+                kind: BlockKind::Screen,
                 target: None,
-                anchor: Vec2::new(spot.x + 1.0, spot.y - out * (1.0 + 1.5 * k as f32)),
+                // The first one out goes widest.
+                anchor: Vec2::new(
+                    self.los_x() + 0.5,
+                    spot.y + out * (SCREEN_WIDEST - SCREEN_SPREAD * k as f32),
+                ),
             };
         }
     }
@@ -2280,7 +2367,13 @@ impl Play {
             self.pending[o] = None;
             if o == self.qb {
                 self.job[o] = Job::Idle;
-            } else {
+            } else if !matches!(
+                self.job[o],
+                Job::Block {
+                    kind: BlockKind::Screen,
+                    ..
+                }
+            ) {
                 // Teammates see the catch and turn to block.
                 self.schedule(o, ESCORT_REACT, Job::Escort);
             }
@@ -2710,7 +2803,13 @@ impl Play {
                             self.hands_up[d] = self.tick + seconds_to_ticks(HANDS_UP_TIME);
                         }
                     }
-                    self.schedule(d, (0.4, 0.8), Job::Pursue);
+                    // A rusher let go on a screen turns and chases.
+                    let delay = if self.screen_man.is_some() {
+                        (0.15, 0.4)
+                    } else {
+                        (0.4, 0.8)
+                    };
+                    self.schedule(d, delay, Job::Pursue);
                 }
             }
         }
@@ -3054,34 +3153,38 @@ mod tests {
         );
     }
 
-    /// Plays `seeds` of `name` (a pass or run concept), in a formation
-    /// it can be run from.
+    /// Plays `seeds` of `name`, each to the whistle.
     fn plays_of(name: &str, seeds: std::ops::Range<u64>) -> Vec<Play> {
-        let pass = PASS_CONCEPTS.iter().position(|c| c.name == name);
-        let run = RUN_CONCEPTS.iter().position(|c| c.name == name);
         seeds
             .map(|seed| {
-                let (mut s, rng) = setup(seed);
-                let play = match (pass, run) {
-                    (Some(concept), _) => OffensePlay::Pass { concept },
-                    (_, Some(concept)) => OffensePlay::Run {
-                        concept,
-                        right: seed % 2 == 0,
-                    },
-                    _ => panic!("no concept {name}"),
-                };
-                let formation = (0..FORMATIONS.len())
-                    .map(|k| (k + seed as usize) % FORMATIONS.len())
-                    .find(|&f| OffenseCall::legal(&FORMATIONS[f], play))
-                    .expect("a formation for it");
-                s.offense = OffenseCall { formation, play };
-                s.defense =
-                    DefenseCall::uniform(s.offense.formation().personnel, &mut Pcg32::new(seed, 9));
-                let mut p = Play::new(s, rng);
+                let mut p = play_of(name, seed);
                 p.run();
                 p
             })
             .collect()
+    }
+
+    /// `name` (a pass or run concept) lined up, in a formation it can be
+    /// run from.
+    fn play_of(name: &str, seed: u64) -> Play {
+        let pass = PASS_CONCEPTS.iter().position(|c| c.name == name);
+        let run = RUN_CONCEPTS.iter().position(|c| c.name == name);
+        let (mut s, rng) = setup(seed);
+        let play = match (pass, run) {
+            (Some(concept), _) => OffensePlay::Pass { concept },
+            (_, Some(concept)) => OffensePlay::Run {
+                concept,
+                right: seed.is_multiple_of(2),
+            },
+            _ => panic!("no concept {name}"),
+        };
+        let formation = (0..FORMATIONS.len())
+            .map(|k| (k + seed as usize) % FORMATIONS.len())
+            .find(|&f| OffenseCall::legal(&FORMATIONS[f], play))
+            .expect("a formation for it");
+        s.offense = OffenseCall { formation, play };
+        s.defense = DefenseCall::uniform(s.offense.formation().personnel, &mut Pcg32::new(seed, 9));
+        Play::new(s, rng)
     }
 
     fn count(plays: &[Play], f: impl Fn(&Play) -> bool) -> usize {
@@ -3137,6 +3240,65 @@ mod tests {
         assert!(keeps + gives >= 76, "{keeps} keeps, {gives} handoffs of 80");
     }
 
+    /// On the screens caught: the mean time of the throw, and how many
+    /// linemen are out within 8 yards of the receiver and level with him
+    /// or ahead when he catches it.
+    fn screen_leaders(name: &str) -> (usize, f32, f32) {
+        let (mut n, mut time, mut leaders) = (0, 0.0, 0);
+        for seed in 0..80 {
+            let mut p = play_of(name, seed);
+            while p.result.is_none() && p.catch_x.is_none() {
+                p.step();
+            }
+            let (Some(pass), Some(r)) = (p.pass, p.holder) else {
+                continue;
+            };
+            if pass.target != Some(r) {
+                continue;
+            }
+            n += 1;
+            time += pass.thrown_at as f32 * DT;
+            let at = p.players.pos[r];
+            leaders += OFFENSE
+                .filter(|&o| p.roles[o].is_lineman())
+                .filter(|&o| {
+                    let b = p.players.pos[o];
+                    b.distance(at) < 8.0 && b.x > at.x - 0.5
+                })
+                .count();
+        }
+        let of = n as f32;
+        (n, time / of, leaders as f32 / of)
+    }
+
+    #[test]
+    fn screens_wait_for_blockers_to_lead_the_way() {
+        for (name, soonest) in [("RB Screen", 1.6), ("Tunnel Screen", 1.0)] {
+            let (n, time, leaders) = screen_leaders(name);
+            eprintln!("{name}: {n} of 80 caught, thrown at {time:.2} s, {leaders:.1} leaders");
+            assert!(n >= 55, "{name}: {n} of 80 caught");
+            assert!(time > soonest, "{name}: thrown at {time:.2} s");
+            assert!(leaders >= 2.0, "{name}: {leaders:.1} linemen in front");
+        }
+    }
+
+    #[test]
+    fn play_action_fakes_the_run_then_throws_deep_with_the_back_in_to_block() {
+        let plays = plays_of("PA Crossers", 0..60);
+        let handed = count(&plays, |p| {
+            p.events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Handoff { .. }))
+        });
+        assert_eq!(handed, 0, "it's only a fake");
+        let to_back = count(&plays, |p| {
+            p.pass.is_some_and(|x| x.target == Some(rb_of(p)))
+        });
+        assert_eq!(to_back, 0, "the back is blocking");
+        let thrown = count(&plays, |p| p.pass.is_some());
+        assert!(thrown >= 40, "{thrown} of 60 thrown");
+    }
+
     #[test]
     fn screens_go_to_the_back_behind_a_released_line() {
         let plays = plays_of("RB Screen", 0..60);
@@ -3148,7 +3310,10 @@ mod tests {
         });
         assert!(to_back >= 30, "{to_back} of 60 screens thrown to the back");
         let released = count(&plays, |p| {
-            OFFENSE.filter(|&o| p.roles[o].is_lineman()).all(|o| {
+            // The tackles stay in.
+            let mut inside =
+                OFFENSE.filter(|&o| matches!(p.roles[o], Role::Lg | Role::C | Role::Rg));
+            inside.all(|o| {
                 !matches!(
                     p.job[o],
                     Job::Block {

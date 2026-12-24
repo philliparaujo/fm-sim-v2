@@ -18,7 +18,8 @@
 //!   with a fullback (or tight end) leading on the play-side linebacker.
 //!   Sweep (the toss): the play side blocks down, the play-side guard pulls
 //!   around them, and the back runs flat for the sideline while the QB
-//!   pitches it to him in the air (`play`'s `TOSS_*`); then he turns up. Split zone: zone,
+//!   pitches it to him in the air (`play`'s `TOSS_*`); then he turns up. Buck
+//!   sweep: a wide handoff behind both guards. Split zone: zone,
 //!   with a fullback or tight end crossing to kick out the back-side end.
 //! - Fits ([`assign_fits`]): before the snap every front defender owns a
 //!   gap. Ends own the C gaps; the rest take the closest free gaps within
@@ -59,7 +60,7 @@ pub(crate) fn design_pull(scheme: RunScheme, pressing: bool) -> f32 {
     }
     match scheme {
         RunScheme::Zone | RunScheme::SplitZone | RunScheme::Draw => 0.25,
-        RunScheme::Sweep => 0.35,
+        RunScheme::Sweep | RunScheme::Buck => 0.35,
         RunScheme::Power
         | RunScheme::Counter
         | RunScheme::Trap
@@ -75,7 +76,7 @@ pub(crate) fn carrier_delay(scheme: RunScheme) -> f32 {
     match scheme {
         RunScheme::Draw => 0.3,
         RunScheme::Counter => 0.3,
-        RunScheme::Trap => 0.2,
+        RunScheme::Trap | RunScheme::Buck => 0.2,
         _ => 0.0,
     }
 }
@@ -111,6 +112,12 @@ const OUTSIDE: f32 = 1.2;
 /// this close.
 const PAST_LINE: f32 = 0.5;
 const CLOSE: f32 = 2.5;
+/// A screen's lead blocker looks this far for a man, and weighs how close
+/// he is to himself this much against how close he is to the runner.
+const SCREEN_RANGE: f32 = 9.0;
+const SCREEN_NEAR: f32 = 0.7;
+/// How far past the line they'll take a man before the catch.
+const SCREEN_HOLD: f32 = 3.0;
 
 /// The eight gaps, left (−y) to right.
 pub(crate) fn gaps(p: &Play) -> [f32; 8] {
@@ -156,7 +163,7 @@ pub(crate) const WIDE_QB: f32 = 1.1;
 /// Whether `concept` runs wide: the stretch (zone to the D gap) or a sweep.
 pub(crate) fn is_wide(concept: &RunConcept) -> bool {
     (concept.scheme == RunScheme::Zone && concept.gap == Gap::D)
-        || concept.scheme == RunScheme::Sweep
+        || matches!(concept.scheme, RunScheme::Sweep | RunScheme::Buck)
 }
 
 /// Index into [`gaps`] of `gap` on side `side` (+1 right, −1 left).
@@ -340,6 +347,7 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
         RunScheme::Power | RunScheme::Trap => vec![ol_back[1]],
         RunScheme::Counter => vec![ol_back[1], ol_back[0]],
         RunScheme::Sweep => vec![ol_back[3]],
+        RunScheme::Buck => vec![ol_back[3], ol_back[1]],
         _ => Vec::new(),
     };
     let front = front(p);
@@ -432,7 +440,11 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
     // downhill schemes take the man in front.
     let step = match concept.scheme {
         RunScheme::Zone | RunScheme::SplitZone => side * 0.9,
-        RunScheme::Power | RunScheme::Counter | RunScheme::Trap | RunScheme::Sweep => -side * 0.9,
+        RunScheme::Power
+        | RunScheme::Counter
+        | RunScheme::Trap
+        | RunScheme::Sweep
+        | RunScheme::Buck => -side * 0.9,
         RunScheme::Draw | RunScheme::Duo | RunScheme::Lead => 0.0,
     };
     let blockers: Vec<usize> = line
@@ -498,6 +510,56 @@ pub(crate) fn pull_target(p: &Play, b: usize, hole: Vec2) -> Option<usize> {
                 .distance(me)
                 .total_cmp(&p.players.pos[c].distance(me))
         })
+}
+
+/// Whom a screen's lead blocker takes: the free defender nearest the man
+/// he's leading (then himself) whom no other leader has, but not a rusher
+/// the line let go or anyone already behind the play.
+pub(crate) fn screen_target(p: &Play, b: usize) -> Option<usize> {
+    let man = p.screen_man?;
+    let runner = p.players.pos[man];
+    // Until he has it they hold their spots, taking only who comes to them.
+    let caught = p.holder == Some(man);
+    let deepest = if caught {
+        f32::INFINITY
+    } else {
+        p.los_x() + SCREEN_HOLD
+    };
+    let me = p.players.pos[b];
+    let taken = |d: usize| {
+        OFFENSE.clone().any(|o| {
+            o != b
+                && matches!(p.job[o], Job::Block { kind: BlockKind::Screen, target: Some(t), .. } if t == d)
+        })
+    };
+    let cost = |d: usize| {
+        let at = p.players.pos[d];
+        at.distance(runner) + SCREEN_NEAR * at.distance(me)
+    };
+    DEFENSE
+        .filter(|&d| {
+            let at = p.players.pos[d];
+            p.engaged[d].is_none()
+                && p.past_block & (1 << d) == 0
+                && !matches!(p.job[d], Job::Rush { .. })
+                && at.x > runner.x.max(me.x - 1.0)
+                && at.x < deepest
+                && at.distance(me) < SCREEN_RANGE
+                && !taken(d)
+        })
+        .min_by(|&a, &c| cost(a).total_cmp(&cost(c)))
+}
+
+/// A screen's lead blocker with nobody to block: to his spot until the
+/// ball is caught, then up the field ahead of the runner.
+pub(crate) fn screen_goal(p: &Play, b: usize, anchor: Vec2) -> Goal {
+    match p.screen_man {
+        Some(r) if p.holder == Some(r) => {
+            let at = p.players.pos[r];
+            Goal::through(Vec2::new(at.x + 6.0, (at.y + p.players.pos[b].y) / 2.0))
+        }
+        _ => Goal::arrive(anchor),
+    }
 }
 
 #[cfg(test)]

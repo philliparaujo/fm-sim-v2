@@ -11,7 +11,7 @@
   import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import { downOf, sound } from "../lib/audio";
-  import { after, matchColors, namedSummary, parse, tierColor, type Clip, type SavedPlay, type Session } from "../lib/league";
+  import { after, matchColors, matchKits, namedSummary, parse, tierColor, type Clip, type SavedPlay, type Session } from "../lib/league";
   import { H, loadSim, type PlayInfo, type PlayLog, type SimMeta } from "../lib/sim";
   import { FieldScene, type CameraMode } from "../render/scene";
 
@@ -70,7 +70,7 @@
     heard = 0;
     const p = plays.find((x) => x.i === i);
     if (p) {
-      scene.setTeamColors(matchColors(session.teams[p.home], session.teams[p.away]));
+      scene.setTeamKits(matchKits(session.teams[p.home], session.teams[p.away]));
       scene.setHome(session.teams[p.home] ?? null);
     }
     const raw = JSON.parse(clip.playInfo()) as PlayInfo;

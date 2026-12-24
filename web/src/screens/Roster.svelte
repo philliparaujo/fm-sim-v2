@@ -176,6 +176,7 @@
     league={session.league}
     id={detail}
     colors={t.colors}
+    pattern={t.pattern}
     teamName={t.name}
     onclose={() => (detail = null)}
     list={players.map((p) => p.id)}

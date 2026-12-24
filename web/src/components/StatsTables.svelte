@@ -254,7 +254,7 @@
 {#if detail !== null}
   {@const n = session.names[String(detail)]}
   {@const t = n ? session.teams[n[3]] : null}
-  <PlayerDetail league={session.league} id={detail} colors={t?.colors} teamName={t?.name ?? ""} onclose={() => (detail = null)} />
+  <PlayerDetail league={session.league} id={detail} colors={t?.colors} pattern={t?.pattern} teamName={t?.name ?? ""} onclose={() => (detail = null)} />
 {/if}
 
 <style>

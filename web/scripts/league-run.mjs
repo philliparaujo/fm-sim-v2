@@ -4,7 +4,8 @@
 // on), saves and reloads mid-season, and finishes with a champion. A
 // watched game without a coach must leave the run exactly as the headless
 // sim does.
-// `node scripts/league-run.mjs [seed]`. Requires `npm run wasm` first.
+// `node scripts/league-run.mjs [seed]`. Then a 32-team league plays its
+// season headless to the end of a 14-team playoff. Requires `npm run wasm` first.
 
 import { readFile } from "node:fs/promises";
 import { initSync, League } from "../src/wasm/fm_sim.js";
@@ -103,3 +104,12 @@ if (state.champion === null || state.champion === undefined) fail("no champion")
 console.log(
   `${weeks} weeks played; champion ${teams[state.champion].name}; MVP ${mvp.name} (${mvp.position}, OVR ${mvp.ovr}); ${secs.toFixed(1)} s`,
 );
+
+league.free();
+const t0 = performance.now();
+const big = League.create(BigInt(seed), 0, 32, 4, 6, 0);
+big.autoDraft();
+while (check(big.state()).stage !== "Done") check(big.simWeek());
+const end = check(big.state());
+if (end.seeds.length !== 14 || end.roundLabels.length !== 4) fail(`a 32-team bracket of ${end.seeds.length} over ${end.roundLabels.length} rounds`);
+console.log(`32 teams, 14 in the playoffs: champion ${check(big.teams())[end.champion].name}; ${((performance.now() - t0) / 1000).toFixed(1)} s`);

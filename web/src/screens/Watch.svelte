@@ -89,6 +89,9 @@
     Broadcast,
     ink,
     matchColors,
+    matchKits,
+    namedSummary,
+    shortName,
     parse,
     record,
     tierColor,
@@ -170,8 +173,8 @@
     const st = session.state;
     const rec = record(session.teams[id]?.record);
     if (st.stage === "Playoffs") {
-      const seed = st.seeds.indexOf(id);
-      return seed >= 0 ? `#${seed + 1} · ${rec}` : rec;
+      const seed = session.seedOf(id);
+      return seed ? `#${seed} · ${rec}` : rec;
     }
     return st.stage === "Regular" && st.week >= 1 ? rec : "";
   }
@@ -197,7 +200,7 @@
     subs = [teamLine(home), teamLine(away)];
     colors = matchColors(session.teams[home], session.teams[away]);
     scene = new FieldScene(canvas, m);
-    scene.setTeamColors(colors);
+    scene.setTeamKits(matchKits(session.teams[home], session.teams[away]));
     scene.setHome(session.teams[home] ?? null);
     scene.setMode(camera);
     scene.setOverlays(false);
@@ -296,25 +299,11 @@
     };
   }
 
-  /** "Jalen Hayes" → "J. Hayes". */
-  function shortName(full: string): string {
-    const parts = full.split(" ");
-    return parts.length > 1 ? `${parts[0][0]}. ${parts.slice(1).join(" ")}` : full;
-  }
-
   /** A summary with names for the roles ("WR2" → "J. Smith"), from
    * [role, id] pairs (the play on screen's by default). */
   function named(text: string, roles?: [string, number][]): string {
     const pairs = roles ?? info?.players.map((p) => [p.label, p.id] as [string, number]) ?? [];
-    // One-letter roles ("A", "X") only where they stand alone after "to" or "by".
-    let out = text;
-    for (const [label, id] of [...pairs].sort((a, z) => z[0].length - a[0].length)) {
-      const name = session.names[String(id)]?.[0];
-      if (!name) continue;
-      const pattern = label.length < 2 ? `(?<=\\b(?:to|by) )${label}\\b` : `\\b${label}\\b`;
-      out = out.replace(new RegExp(pattern, "g"), name);
-    }
-    return out;
+    return namedSummary(session, text, pairs, (full) => full);
   }
 
   function showResult(playLog: PlayLog) {

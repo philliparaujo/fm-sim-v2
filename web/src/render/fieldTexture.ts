@@ -1,12 +1,13 @@
 // Paints the field markings onto a canvas used as the turf texture: stripes,
 // lines, hashes, yard numbers with arrows toward the nearer goal line, and,
 // for a league game, the home team's end zones (its color and name) and its
-// abbreviation at midfield. The team's colors are toned down toward the
+// logo at midfield. The team's colors are toned down toward the
 // turf (`TONE_ENDZONE`, `TONE_LOGO`, `LOGO_ALPHA`) so players wearing them
 // still stand out against the paint. Texture space matches sim space: x along the
 // field, y sideline to sideline (y = 0 is the top sideline in the All-22
 // view).
 
+import { emblemPath } from "../lib/kit";
 import type { FieldDims } from "../lib/sim";
 
 const PX_PER_YARD = 20;
@@ -30,7 +31,7 @@ function mix(a: string, b: string, k: number): string {
 }
 
 /** The home team, to paint its end zones and midfield. */
-export type FieldBrand = { abbr: string; name: string; colors: [string, string] };
+export type FieldBrand = { emblem: string; name: string; colors: [string, string] };
 
 export function paintField(field: FieldDims, brand: FieldBrand | null = null): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
@@ -75,7 +76,7 @@ export function paintField(field: FieldDims, brand: FieldBrand | null = null): H
       ctx.restore();
     }
     ctx.restore();
-    // Midfield: the abbreviation in a ring.
+    // Midfield: the emblem in a ring.
     const mid = px(field.length / 2);
     const r = px(5.5);
     ctx.save();
@@ -88,12 +89,12 @@ export function paintField(field: FieldDims, brand: FieldBrand | null = null): H
     ctx.strokeStyle = mix(brand.colors[1], TONE_TO, TONE_LOGO);
     ctx.stroke();
     ctx.globalAlpha = 0.7;
-    ctx.fillStyle = "#ffffff";
-    ctx.font = `800 ${px(4.2)}px "Barlow Condensed", "Arial Narrow", sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    // Reads from the near (bottom) sideline, like the yard numbers there.
-    ctx.fillText(brand.abbr, mid, canvas.height / 2 + px(0.2));
+    ctx.fillStyle = mix(brand.colors[1], TONE_TO, TONE_LOGO);
+    // Upright from the near (bottom) sideline, like the yard numbers there.
+    const across = px(7);
+    ctx.translate(mid - across / 2, canvas.height / 2 - across / 2);
+    ctx.scale(across / 100, across / 100);
+    ctx.fill(new Path2D(emblemPath(brand.emblem)), "evenodd");
     ctx.restore();
   }
 

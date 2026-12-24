@@ -422,7 +422,10 @@ pub(crate) fn think(p: &mut Play) {
         match best {
             Some(plan) if plan.open >= OPEN_DESPERATE => p.start_throw(Some(plan.target)),
             // Inside the box with nobody near, that's grounding: he holds on.
-            _ if (hit < sk.throw_motion + THROW_AWAY * PANIC && p.extending) || t > late + 1.0 => {
+            // (Not on a screen: he throws it at the back's feet.)
+            _ if (hit < sk.throw_motion + THROW_AWAY * PANIC && (p.extending || screen))
+                || t > late + 1.0 =>
+            {
                 p.start_throw(None)
             }
             _ => {}
@@ -621,7 +624,7 @@ fn scramble_drill(p: &mut Play, me: Vec2) {
         let last = route.points.len() - 1;
         if *next < last
             || pos.distance(route.points[last]) > DRILL_SETTLED
-            || route.kind == RouteKind::Screen
+            || matches!(route.kind, RouteKind::Screen | RouteKind::Tunnel)
         {
             continue;
         }

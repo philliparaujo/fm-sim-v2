@@ -136,6 +136,12 @@ pub struct Team {
     pub nickname: String,
     pub abbr: String,
     pub colors: [String; 2],
+    /// How the second color goes on the uniform.
+    #[serde(default)]
+    pub pattern: names::Pattern,
+    /// The logo's shape (`names::NICKNAMES`).
+    #[serde(default)]
+    pub emblem: String,
     pub roster: Vec<u32>,
     pub depth: crate::depth::DepthChart,
     pub tendencies: Tendencies,
@@ -162,6 +168,7 @@ pub fn identities(n: usize, rng: &mut Pcg32) -> Vec<Team> {
     (0..n)
         .map(|id| {
             let (city, abbr) = names::CITIES[cities[id]];
+            let (nickname, emblem) = names::NICKNAMES[nicks[id]];
             let (c1, c2) = names::COLORS[colors[id % colors.len()]];
             let d = Tendencies::default();
             let mut vary = |x: f32, sd: f32| (x + rng.normal() * sd).clamp(0.05, 0.95);
@@ -182,9 +189,11 @@ pub fn identities(n: usize, rng: &mut Pcg32) -> Vec<Team> {
             Team {
                 id,
                 city: city.to_string(),
-                nickname: names::NICKNAMES[nicks[id]].to_string(),
+                nickname: nickname.to_string(),
                 abbr: abbr.to_string(),
                 colors: [c1.to_string(), c2.to_string()],
+                pattern: *names::pick(&names::PATTERNS, rng),
+                emblem: emblem.to_string(),
                 roster: Vec::new(),
                 depth: Default::default(),
                 tendencies,

@@ -12,6 +12,8 @@
   // positions (with `onposition`, on your own team, a click moves him
   // there), and every rating by group, folded away. With a `list`, arrows
   // (and the arrow keys) step through it without closing.
+  import Jersey from "./Jersey.svelte";
+  import type { Pattern } from "../lib/kit";
   import type { Snippet } from "svelte";
   import { gradeColor, heightLabel, ink, parse, pctClass, ratings, type League, type PlayerView, type Rating } from "../lib/league";
   import { onMount } from "svelte";
@@ -22,6 +24,7 @@
     league: League;
     id: number;
     colors?: [string, string];
+    pattern?: Pattern;
     teamName?: string;
     onclose: () => void;
     /** Players to step through (in order), and how to show another. */
@@ -32,7 +35,7 @@
     /** Given, the position chips move him (your team), then this runs. */
     onposition?: () => void;
   };
-  let { league, id, colors = ["#3b4a40", "#d8d2bd"], teamName = "", onclose, list = [], onnav, actions, onposition }: Props = $props();
+  let { league, id, colors = ["#3b4a40", "#d8d2bd"], pattern = "solid", teamName = "", onclose, list = [], onnav, actions, onposition }: Props = $props();
 
   onMount(() => sound.ui("open"));
 
@@ -189,22 +192,7 @@
       {#if list.length > 1 && at >= 0}
         <button class="nav" disabled={at === 0} onclick={() => step(-1)} aria-label="Previous player" title="Previous (←)">‹</button>
       {/if}
-      <svg class="jersey" viewBox="0 0 100 92" aria-hidden="true">
-        <path
-          d="M30 4 L42 4 Q50 13 58 4 L70 4 L96 18 L88 40 L76 35 L76 88 L24 88 L24 35 L12 40 L4 18 Z"
-          fill={colors[0]}
-          stroke={colors[1]}
-          stroke-width="3"
-          stroke-linejoin="round"
-        />
-        <path d="M24 35 L12 40 L4 18 L9 15.5 L16 34 Z" fill={colors[1]} opacity="0.85" />
-        <path d="M76 35 L88 40 L96 18 L91 15.5 L84 34 Z" fill={colors[1]} opacity="0.85" />
-        <path d="M42 4 Q50 13 58 4" fill="none" stroke={colors[1]} stroke-width="4" />
-        <text x="50" y="66" text-anchor="middle" class="jnum" fill={colors[1]} stroke={ink(colors[1]) === "#fff" ? "#0006" : "#fff6"} stroke-width="1">
-          {p.number || ""}
-        </text>
-        <text x="50" y="82" text-anchor="middle" class="jpos" fill={colors[1]}>{p.position}</text>
-      </svg>
+      <Jersey {colors} {pattern} number={p.number || ""} label={p.position} />
       <div class="who">
         <div class="name bc">{p.name}</div>
         <div class="meta">
@@ -356,17 +344,17 @@
 </div>
 
 <style>
-  .jersey {
+  :global(.jersey) {
     width: 4.2rem;
     flex: none;
     filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4));
   }
-  .jnum {
+  :global(.jnum) {
     font-family: var(--bc);
     font-size: 34px;
     font-weight: 800;
   }
-  .jpos {
+  :global(.jpos) {
     font-family: var(--bc);
     font-size: 11px;
     letter-spacing: 1px;

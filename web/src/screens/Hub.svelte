@@ -13,6 +13,7 @@
   import Ovr from "../components/Ovr.svelte";
   import PlayItem from "../components/PlayItem.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
+  import TeamLogo from "../components/TeamLogo.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import { addHall } from "../lib/store";
   import {
@@ -26,8 +27,6 @@
     parse,
     POSITION_KEYS,
     ratings,
-    playoffRounds,
-    roundLabel,
     record,
     statLine,
     type Awards,
@@ -165,9 +164,9 @@
     busy = true;
     error = "";
     stopping = false;
-    const rounds = playoffRounds(st.playoffTeams || 4);
+    const rounds = st.roundLabels.length;
     const regular = st.stage === "Regular" ? Math.max(0, st.weeks - st.week) : 0;
-    const total = regular + (toEnd ? (st.stage === "Regular" ? rounds : Math.max(1, rounds - st.round)) : 0);
+    const total = regular + (toEnd ? (st.stage === "Regular" ? rounds : Math.max(1, rounds - (st.playoffRound ?? 0))) : 0);
     progress = { label: st.label, done: 0, total };
     const yieldToPaint = () => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     try {
@@ -235,8 +234,7 @@
     if (st.champion === session.human) return "Champions";
     if (!st.seeds.includes(session.human)) return "Missed the playoffs";
     const last = scores.filter((g) => g[1] !== null && (g[2] === session.human || g[3] === session.human)).pop();
-    const rounds = playoffRounds(st.playoffTeams || 4);
-    return `Lost in the ${roundLabel(last?.[1] ?? 0, rounds).toLowerCase()}`;
+    return `Lost in the ${st.roundLabels[last?.[1] ?? 0].toLowerCase()}`;
   }
   const AWARDS: [PlayerAward, string][] = [
     ["mvp", "MVP"],
@@ -314,13 +312,13 @@
         <h1 class="bc">Season over</h1>
         {#if champ}
           <div class="banner bc" style:background={champ.colors[0]} style:color={ink(champ.colors[0])}>
-            🏆 {champ.name} — champions
+            <TeamLogo team={champ} /> {champ.name} — champions 🏆
           </div>
         {/if}
         {#if me}
         <div class="summary">
           <div><span class="muted">Your {me.name}</span><b class="bc big">{record(me.record)}</b><span>{finish()}</span></div>
-          <div><span class="muted">League rank</span><b class="bc big">{place}</b><span class="muted">of {standings.length}{st.seeds.includes(session.human) ? ` · seed ${st.seeds.indexOf(session.human) + 1}` : ""}</span></div>
+          <div><span class="muted">League rank</span><b class="bc big">{place}</b><span class="muted">of {standings.length}{st.seeds.includes(session.human) ? ` · seed ${session.seedOf(session.human)}` : ""}</span></div>
           {#if mine}
             <div><span class="muted">Points</span><b class="bc big">{mine.points_for}–{mine.points_against}</b><span class="muted">{mine.points_for - mine.points_against >= 0 ? "+" : ""}{mine.points_for - mine.points_against} differential</span></div>
           {/if}
@@ -489,7 +487,11 @@
           {@render around(false)}
         {:else}
           <h1 class="bc">{pending?.label ?? st.label}</h1>
-          <p>{st.stage === "Playoffs" ? "Your season is over: the playoffs go on without you." : "No game for you this week."}</p>
+          <p>{st.stage !== "Playoffs"
+              ? "No game for you this week."
+              : st.alive.includes(session.human)
+                ? `You have a bye: the #${session.seedOf(session.human)} seed rests this round.`
+                : "Your season is over: the playoffs go on without you."}</p>
           <button class="primary" disabled={busy} onclick={simWeek}>Sim the week</button>
           {@render around(false)}
         {/if}
@@ -561,7 +563,7 @@
         {/if}
 
         <section class="felt-panel">
-          <h2 class="bc">{me ? "Division" : "Standings"}</h2>
+          <h2 class="bc">{me ? session.divisionName(me.division) : "Standings"}</h2>
           <table class="stats">
             <thead><tr><th>Team</th><th>W-L</th><th>OVR</th><th>PF</th><th>PA</th><th>Diff</th><th>Strk</th></tr></thead>
             <tbody>
@@ -589,7 +591,7 @@
   <div class="versus">
     {#each ids.map((id) => session.teams[id]) as t, k (t.id)}
       <div class="pennant" style:background={t.colors[0]} style:color={ink(t.colors[0])} style:border-color={t.colors[1]}>
-        <b class="bc">{t.abbr}</b>
+        <span class="crest"><TeamLogo team={t} size="2.6rem" /><b class="bc">{t.abbr}</b></span>
         <span>{t.name}</span>
         <small>{record(t.record)}{k === 1 ? " · home" : " · away"}</small>
         <span class="team-ovr">
@@ -631,7 +633,7 @@
 
 {#if detail !== null}
   {@const team = session.teams[session.names[String(detail)]?.[3] ?? session.human] ?? null}
-  <PlayerDetail league={session.league} id={detail} colors={team?.colors} teamName={team?.name} onclose={() => (detail = null)} />
+  <PlayerDetail league={session.league} id={detail} colors={team?.colors} pattern={team?.pattern} teamName={team?.name} onclose={() => (detail = null)} />
 {/if}
 
 {#snippet around(locked: boolean)}
@@ -650,6 +652,11 @@
 {/snippet}
 
 <style>
+  .crest {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
   .hub {
     min-height: 100%;
   }

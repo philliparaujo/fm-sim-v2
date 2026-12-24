@@ -3,6 +3,7 @@
 // that only change between weeks, and saves after every change.
 
 import { Broadcast, Clip, League, focusInfo, installInfo, pointsInfo, ratingInfo, tierInfo } from "../wasm/fm_sim";
+import type { Kit, Pattern } from "./kit";
 import { saveRun, type RunSlot } from "./store";
 
 export { Broadcast, Clip, League };
@@ -20,10 +21,19 @@ export type State = {
   teams: number;
   draftRounds: number;
   playoffTeams: number;
+  /** 1 (none) or 2, each with its own divisions and playoff bracket. */
+  conferences: number;
+  /** Each playoff round's name, first to last. */
+  roundLabels: string[];
+  /** The playoff round being played, in the playoffs. */
+  playoffRound: number | null;
+  /** Seeded teams not beaten yet. */
+  alive: number[];
   onClock: number | null;
   round: number;
   pick: number;
   champion: number | null;
+  /** One conference's seeds, best first, then the other's. */
   seeds: number[];
   news: string[];
 };
@@ -49,6 +59,8 @@ export type Team = {
   name: string;
   abbr: string;
   colors: [string, string];
+  pattern: Pattern;
+  emblem: string;
   division: number;
   strategy: string;
   tendencies: Tendencies;
@@ -306,6 +318,9 @@ export function installs(): InstallInfo[] {
 /** A spectator's colors, where a run shows its team's (the nav, the save slot). */
 export const SPECTATOR_COLORS: [string, string] = ["#d4a72c", "#0f1511"];
 
+/** The two conferences' names, in a league that has them. */
+export const CONFERENCES = ["Red", "Blue"] as const;
+
 /**
  * A run in progress: the WASM league, its save slot, and the views that
  * change only when the run does (`refresh` after each change).
@@ -361,6 +376,24 @@ export class Session {
     return this.teams[a]?.division === this.teams[b]?.division;
   }
 
+  /** A playoff team's seed in its conference; 0 for a team that isn't in. */
+  seedOf(team: number): number {
+    const at = this.state.seeds.indexOf(team);
+    const per = this.state.seeds.length / this.state.conferences;
+    return at < 0 ? 0 : (at % per) + 1;
+  }
+
+  /** "Division 2", or "Red Division 2" with conferences. */
+  divisionName(d: number): string {
+    const per = this.divisions / this.state.conferences;
+    const name = `Division ${(d % per) + 1}`;
+    return this.state.conferences > 1 ? `${CONFERENCES[Math.floor(d / per)]} ${name}` : name;
+  }
+
+  private get divisions(): number {
+    return Math.max(...this.teams.map((t) => t.division)) + 1;
+  }
+
   /** The colors home and away wear on the field. */
   colors(home: number, away: number): [string, string] {
     return matchColors(this.teams[home], this.teams[away]);
@@ -403,17 +436,6 @@ export function opponentOf(s: Session, team: number, pending?: PendingWeek): { o
 /** This week's games (the playoff round's after the regular season). */
 export function upcoming(s: Session): [number, number][] {
   return parse<[number, number][]>(s.league.upcoming());
-}
-
-/** A playoff round's name, counting back from the final (as the league's). */
-export function roundLabel(round: number, rounds: number): string {
-  const left = rounds - round;
-  return left === 1 ? "Final" : left === 2 ? "Semifinals" : left === 3 ? "Quarterfinals" : `Round ${round + 1}`;
-}
-
-/** Rounds in a bracket of `teams`. */
-export function playoffRounds(teams: number): number {
-  return Math.ceil(Math.log2(Math.max(2, teams)));
 }
 
 export function record(r: [number, number, number] | null | undefined): string {
@@ -554,8 +576,20 @@ export function matchColors(home: Team, away: Team): [string, string] {
     return Math.hypot(((x >> 16) & 255) - ((y >> 16) & 255), ((x >> 8) & 255) - ((y >> 8) & 255), (x & 255) - (y & 255));
   };
   const h = home.colors[0];
-  const a = dist(h, away.colors[0]) > 110 ? away.colors[0] : away.colors[1];
-  return [h, a];
+  // His own colors if either stands out, or plain road white or black.
+  const choices = [...away.colors, "#f4f4f4", "#1c1c1f"];
+  return [h, choices.find((c) => dist(h, c) > 110) ?? "#f4f4f4"];
+}
+
+/** What home and away wear on the field: `matchColors`, each trimmed in its team's other color. */
+export function matchKits(home: Team, away: Team): [Kit, Kit] {
+  const [h, a] = matchColors(home, away);
+  const kit = (t: Team, color: string): Kit => ({
+    color,
+    trim: color === t.colors[0] ? t.colors[1] : t.colors[0],
+    pattern: t.pattern,
+  });
+  return [kit(home, h), kit(away, a)];
 }
 
 /** The position group of a shown position ("OG" → "OL", "DE" → "DL"). */
@@ -594,16 +628,27 @@ export function starters(s: Session): Set<number> {
   return out;
 }
 
-/** A name with a role swapped in ("WR2" → "J. Smith"), from [role, id] pairs. */
-export function namedSummary(s: Session, text: string, roles: [string, number][]): string {
-  let out = text;
-  for (const [label, id] of [...roles].sort((a, z) => z[0].length - a[0].length)) {
+/** "Jalen Hayes" → "J. Hayes". */
+export function shortName(full: string): string {
+  const parts = full.split(" ");
+  return parts.length > 1 ? `${parts[0][0]}. ${parts.slice(1).join(" ")}` : full;
+}
+
+/**
+ * A summary with names for the roles ("WR2" → "J. Smith"), from [role, id]
+ * pairs. All in one pass, so an initial ("A. Joyce") is never taken for a
+ * role; one-letter roles ("A", "X") count only after "to" or "by".
+ * `display` shapes each name (the initial and last name by default).
+ */
+export function namedSummary(s: Session, text: string, roles: [string, number][], display: (full: string) => string = shortName): string {
+  const names = new Map<string, string>();
+  for (const [label, id] of roles) {
     const full = s.names[String(id)]?.[0];
-    if (!full) continue;
-    const parts = full.split(" ");
-    const name = parts.length > 1 ? `${parts[0][0]}. ${parts.slice(1).join(" ")}` : full;
-    const pattern = label.length < 2 ? `(?<=\\b(?:to|by) )${label}\\b` : `\\b${label}\\b`;
-    out = out.replace(new RegExp(pattern, "g"), name);
+    if (full && !names.has(label)) names.set(label, display(full));
   }
-  return out;
+  if (!names.size) return text;
+  const patterns = [...names.keys()]
+    .sort((a, z) => z.length - a.length)
+    .map((label) => (label.length < 2 ? `(?<=\\b(?:to|by) )${label}\\b` : `\\b${label}\\b`));
+  return text.replace(new RegExp(patterns.join("|"), "g"), (role) => names.get(role) ?? role);
 }

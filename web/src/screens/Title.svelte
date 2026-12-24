@@ -5,6 +5,7 @@
   // and the hall of fame (P5).
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
+  import TeamLogo from "../components/TeamLogo.svelte";
   import { League, Session, ink, parse, type Team } from "../lib/league";
   import { deleteRun, listHall, listRuns, loadRun, newSlot, removeHall, type HallEntry, type RunSlot } from "../lib/store";
 
@@ -22,9 +23,8 @@
     teams: number[];
     rounds: number[];
     games: number[];
-    playoffs: number[];
     standard: [number, number];
-    byTeams: Record<string, [number, number]>;
+    byTeams: Record<string, [games: number, playoffs: number, brackets: number[]]>;
   }>(League.leagueOptions());
   let size = $state(options.standard[0]);
   let rounds = $state(options.standard[1]);
@@ -33,7 +33,7 @@
   let playoffs = $state(0);
   const standardGames = $derived(options.byTeams[size]?.[0] ?? 14);
   const standardPlayoffs = $derived(options.byTeams[size]?.[1] ?? 4);
-  const playoffChoices = $derived(options.playoffs.filter((n) => n < size));
+  const playoffChoices = $derived(options.byTeams[size]?.[2] ?? []);
   let busy = $state(false);
 
   async function refresh() {
@@ -45,7 +45,7 @@
   }
 
   function preview() {
-    if (playoffs >= size) playoffs = 0;
+    if (!playoffChoices.includes(playoffs)) playoffs = 0;
     const l = League.create(BigInt(Math.max(0, Math.floor(seed))), -1, size, rounds, games, playoffs);
     teams = parse<Team[]>(l.teams());
     l.free();
@@ -143,7 +143,7 @@
         <label
           >Teams
           <select bind:value={size} onchange={preview}>
-            {#each options.teams as n (n)}<option value={n}>{n} ({n / 4} divisions)</option>{/each}
+            {#each options.teams as n (n)}<option value={n}>{n} ({n >= 32 ? "2 conferences, " : ""}{n / 4} divisions)</option>{/each}
           </select>
         </label>
         <label
@@ -182,7 +182,7 @@
             style:border-color={t.colors[1]}
             onclick={() => (pick = t.id)}
           >
-            <b class="bc">{t.abbr}</b>
+            <span class="crest"><TeamLogo team={t} /><b class="bc">{t.abbr}</b></span>
             <span>{t.name}</span>
             <small>{strategy[t.strategy] ?? t.strategy} · base {Math.round(t.strength)}</small>
           </button>
@@ -327,6 +327,11 @@
     border-radius: 6px;
     text-align: left;
     box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+  }
+  .crest {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
   }
   .pennant b {
     font-size: 1.4rem;

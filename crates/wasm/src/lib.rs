@@ -381,8 +381,8 @@ impl League {
 
     /// JSON: the league sizes, draft lengths, season lengths and brackets
     /// a new run can pick, and the standard ones: {teams, rounds, games,
-    /// playoffs, standard: [teams, rounds], byTeams: {teams: [standard
-    /// games, standard playoff teams]}}.
+    /// standard: [teams, rounds], byTeams: {teams: [standard games,
+    /// standard playoff teams, the brackets it can pick]}}.
     #[wasm_bindgen(js_name = leagueOptions)]
     pub fn league_options() -> String {
         use league::config::{LeagueConfig, TEAM_OPTIONS};
@@ -393,7 +393,11 @@ impl League {
             .map(|c| {
                 (
                     c.teams.to_string(),
-                    json!([c.standard_games(), c.playoff_teams]),
+                    json!([
+                        c.standard_games(),
+                        c.playoff_teams,
+                        LeagueConfig::playoff_options(c.teams)
+                    ]),
                 )
             })
             .collect();
@@ -401,7 +405,6 @@ impl League {
             "teams": TEAM_OPTIONS,
             "rounds": league::config::ROUND_OPTIONS,
             "games": league::config::GAME_OPTIONS,
-            "playoffs": league::config::PLAYOFF_OPTIONS,
             "standard": [s.teams, s.draft_rounds],
             "byTeams": by,
         }))
@@ -440,6 +443,10 @@ impl League {
             "teams": r.config.teams,
             "draftRounds": r.config.draft_rounds,
             "playoffTeams": r.config.playoff_teams,
+            "conferences": r.config.conferences,
+            "roundLabels": (0..r.config.playoff_rounds()).map(|k| r.config.round_label(k)).collect::<Vec<_>>(),
+            "playoffRound": (r.stage == Stage::Playoffs).then(|| r.round()),
+            "alive": r.seeds.iter().filter(|&&t| r.alive(t)).collect::<Vec<_>>(),
             "onClock": r.draft.on_clock(),
             "round": r.draft.round(),
             "pick": r.draft.picks.len() + 1,
@@ -464,6 +471,8 @@ impl League {
                     "name": t.name(),
                     "abbr": t.abbr,
                     "colors": t.colors,
+                    "pattern": t.pattern,
+                    "emblem": t.emblem,
                     "division": r.division_of(t.id),
                     "strategy": t.strategy,
                     "tendencies": t.tendencies,

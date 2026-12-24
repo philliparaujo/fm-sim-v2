@@ -1,4 +1,4 @@
-//! A run (D6: one season): generate the league, draft, play 14 weeks with
+//! A run (D6: one season): generate the league, draft, play the weeks with
 //! training, the playoffs, and the awards (plan §6's run flow).
 //!
 //! [`Run`] holds everything and saves to versioned JSON ([`Run::save`],
@@ -21,9 +21,11 @@
 //!
 //! Standings ([`Run::standings`]) rank by win percentage, then
 //! head-to-head among the tied teams, point differential, and a seeded
-//! coin. The playoffs (D8): the three division winners by record, then
-//! the best other team; semifinals 1 v 4 and 2 v 3 at the higher seed,
-//! then the final.
+//! coin. The playoffs (D8), in each conference (a league without them is
+//! one): the division winners by record, then the best other teams; the
+//! best seed left hosts the worst, and so on in, after byes for the top
+//! seeds when the field isn't a power of two (`LeagueConfig::byes`). Then
+//! the conference champions meet, at the one with the better record.
 
 use serde::{Deserialize, Serialize};
 use sim::calling::{CallMode, Tendencies};
@@ -145,7 +147,7 @@ pub struct Run {
     pub schedule: Schedule,
     pub draft: Draft,
     pub results: Vec<GameResult>,
-    /// Playoff seeds, best first.
+    /// Playoff seeds, best first: one conference's, then the other's.
     pub seeds: Vec<usize>,
     pub champion: Option<usize>,
     pub season: SeasonStats,
@@ -208,17 +210,6 @@ pub struct WeekHonors {
 
 fn on() -> bool {
     true
-}
-
-/// A playoff round's name, counting back from the final: "Final",
-/// "Semifinals", "Quarterfinals", or "Round n".
-pub fn round_label(round: u8, rounds: u8) -> String {
-    match rounds.saturating_sub(round) {
-        1 => "Final".into(),
-        2 => "Semifinals".into(),
-        3 => "Quarterfinals".into(),
-        _ => format!("Round {}", round + 1),
-    }
 }
 
 /// The play-calling sliders' range (the same CPU teams are drawn in).
@@ -307,6 +298,11 @@ impl Run {
         }
         let mut run: Run = serde_json::from_value(v).map_err(|e| e.to_string())?;
         run.give_linemen_builds();
+        // Saves from before teams had logos and uniform patterns.
+        for t in run.teams.iter_mut().filter(|t| t.emblem.is_empty()) {
+            t.emblem = names::emblem(&t.nickname).to_string();
+            t.pattern = names::PATTERNS[t.id % names::PATTERNS.len()];
+        }
         Ok(run)
     }
 
@@ -907,7 +903,7 @@ impl Run {
             .filter(|g| g.week == last.week && g.round == last.round)
             .collect();
         let label = match last.round {
-            Some(r) => round_label(r, self.rounds()),
+            Some(r) => self.config.round_label(usize::from(r)),
             None => format!("Week {}", last.week + 1),
         };
         struct Scored {
@@ -1067,7 +1063,7 @@ impl Run {
 
     pub fn week_label(&self) -> String {
         match self.stage {
-            Stage::Playoffs => round_label(self.round(), self.rounds()),
+            Stage::Playoffs => self.config.round_label(usize::from(self.round())),
             _ => format!("Week {}", self.week + 1),
         }
     }
@@ -1084,7 +1080,8 @@ impl Run {
             .max()
             .map_or(0, |r| {
                 let games = self.results.iter().filter(|g| g.round == Some(r)).count();
-                if games >= self.config.playoff_teams >> (r + 1) {
+                let of = self.config.playoff_games();
+                if games >= of.get(usize::from(r)).copied().unwrap_or(1) {
                     r + 1
                 } else {
                     r
@@ -1092,20 +1089,37 @@ impl Run {
             })
     }
 
+    /// Whether `team` is still in the playoffs: seeded, and not beaten.
+    pub fn alive(&self, team: usize) -> bool {
+        self.seeds.contains(&team)
+            && !self.results.iter().any(|g| {
+                g.round.is_some()
+                    && (g.home == team || g.away == team)
+                    && g.winner().is_some_and(|w| w != team)
+            })
+    }
+
     /// This round's playoff games: (home, away), the better seed at home.
+    /// A conference's top seeds may have a bye (`LeagueConfig::byes`).
     fn playoff_round(&self) -> Vec<(usize, usize)> {
-        let mut alive = self.seeds.clone();
-        for r in 0..self.round() {
-            let winners: Vec<usize> = self
-                .results
-                .iter()
-                .filter(|g| g.round == Some(r))
-                .filter_map(GameResult::winner)
-                .collect();
-            alive.retain(|t| winners.contains(t));
+        let brackets: Vec<Vec<usize>> = self
+            .seeds
+            .chunks(self.config.conference_seeds().max(1))
+            .map(|c| c.iter().copied().filter(|&t| self.alive(t)).collect())
+            .collect();
+        if brackets.len() == 2 && brackets.iter().all(|b| b.len() == 1) {
+            let champions = brackets.iter().map(|b| b[0]).collect();
+            let ranked = self.rank(&self.records(), champions);
+            return vec![(ranked[0], ranked[1])];
         }
-        let n = alive.len();
-        (0..n / 2).map(|i| (alive[i], alive[n - 1 - i])).collect()
+        brackets
+            .iter()
+            .flat_map(|alive| {
+                let playing = &alive[LeagueConfig::byes(alive.len())..];
+                let n = playing.len();
+                (0..n / 2).map(move |i| (playing[i], playing[n - 1 - i]))
+            })
+            .collect()
     }
 
     fn advance(&mut self) {
@@ -1114,13 +1128,17 @@ impl Run {
                 self.week += 1;
                 if self.week >= self.schedule.weeks() {
                     self.seeds = self.playoff_seeds();
-                    let names: Vec<&str> = self
+                    let names: Vec<String> = self
                         .seeds
-                        .iter()
-                        .map(|&t| self.teams[t].abbr.as_str())
+                        .chunks(self.config.conference_seeds())
+                        .map(|c| {
+                            let c: Vec<&str> =
+                                c.iter().map(|&t| self.teams[t].abbr.as_str()).collect();
+                            c.join(", ")
+                        })
                         .collect();
                     self.news
-                        .push(format!("Playoff seeds: {}", names.join(", ")));
+                        .push(format!("Playoff seeds: {}", names.join(" | ")));
                     self.stage = Stage::Playoffs;
                 }
             }
@@ -1287,21 +1305,27 @@ impl Run {
 
     fn playoff_seeds(&self) -> Vec<usize> {
         let table = self.records();
-        let mut winners: Vec<usize> = self
-            .schedule
+        let size = self.config.divisions / self.config.conferences;
+        self.schedule
             .divisions
-            .iter()
-            .map(|d| self.rank(&table, d.clone())[0])
-            .collect();
-        winners = self.rank(&table, winners);
-        let rest: Vec<usize> = (0..self.teams.len())
-            .filter(|t| !winners.contains(t))
-            .collect();
-        let wild = self.rank(&table, rest);
-        let need = self.config.playoff_teams.saturating_sub(winners.len());
-        winners.extend(wild.into_iter().take(need));
-        winners.truncate(self.config.playoff_teams);
-        winners
+            .chunks(size)
+            .flat_map(|conference| {
+                let winners = conference
+                    .iter()
+                    .map(|d| self.rank(&table, d.clone())[0])
+                    .collect();
+                let mut seeds = self.rank(&table, winners);
+                let rest = conference
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|t| !seeds.contains(t))
+                    .collect();
+                seeds.extend(self.rank(&table, rest));
+                seeds.truncate(self.config.conference_seeds());
+                seeds
+            })
+            .collect()
     }
 }
 
@@ -1337,6 +1361,7 @@ mod tests {
             (8, 4, None, None),
             (16, 15, None, None),
             (8, 4, Some(6), Some(2)),
+            (32, 4, Some(6), None),
         ] {
             let config = LeagueConfig::custom(teams, rounds, games, playoffs).unwrap();
             let mut run = Run::with_config(5, Some(1), config);
@@ -1358,7 +1383,14 @@ mod tests {
             }
             assert!(run.champion.is_some());
             labels.dedup();
-            let want: &[&str] = if teams == 16 {
+            let want: &[&str] = if teams == 32 {
+                &[
+                    "Wild Card Round",
+                    "Divisional Round",
+                    "Conference Championships",
+                    "Final",
+                ]
+            } else if teams == 16 {
                 &["Quarterfinals", "Semifinals", "Final"]
             } else if playoffs == Some(2) {
                 &["Final"]
@@ -1367,7 +1399,49 @@ mod tests {
             };
             assert_eq!(labels, want);
             assert_eq!(weeks, run.config.regular_season_games());
+            assert_eq!(run.seeds.len(), run.config.playoff_teams);
+            let games = |r: usize| {
+                let of = |g: &&GameResult| g.round == Some(r as u8);
+                run.results.iter().filter(of).count()
+            };
+            let played: Vec<usize> = (0..run.config.playoff_rounds()).map(games).collect();
+            assert_eq!(played, run.config.playoff_games());
+            if teams == 32 {
+                check_conference_bracket(&run);
+            }
         }
+    }
+
+    /// Seven seeds a conference, its division winners on top; the first
+    /// seed rests, then hosts the worst seed left.
+    fn check_conference_bracket(run: &Run) {
+        let conference = |t: usize| run.config.conference_of(run.division_of(t));
+        for (c, seeds) in run.seeds.chunks(7).enumerate() {
+            assert!(seeds.iter().all(|&t| conference(t) == c), "{seeds:?}");
+            let mut divisions: Vec<usize> =
+                seeds[..4].iter().map(|&t| run.division_of(t)).collect();
+            divisions.sort_unstable();
+            divisions.dedup();
+            assert_eq!(divisions.len(), 4, "four division winners first");
+            let game = |round: u8, t: usize| {
+                let of = |g: &&GameResult| g.round == Some(round) && (g.home == t || g.away == t);
+                run.results.iter().find(of)
+            };
+            assert!(game(0, seeds[0]).is_none(), "the first seed has a bye");
+            for (hi, lo) in [(1, 6), (2, 5), (3, 4)] {
+                let g = game(0, seeds[hi]).expect("plays the wild card round");
+                assert_eq!((g.home, g.away), (seeds[hi], seeds[lo]));
+            }
+            let lowest = seeds[1..]
+                .iter()
+                .rev()
+                .find(|&&t| game(0, t).and_then(GameResult::winner) == Some(t))
+                .unwrap();
+            let g = game(1, seeds[0]).unwrap();
+            assert_eq!((g.home, g.away), (seeds[0], *lowest));
+        }
+        let last = run.results.last().unwrap();
+        assert_ne!(conference(last.home), conference(last.away));
     }
 
     #[test]

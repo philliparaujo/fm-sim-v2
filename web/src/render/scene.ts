@@ -16,7 +16,8 @@
 // ball. Rings at a player's feet show who has the ball, who is blocked or
 // stunned, who is tracking a pass, and whom the QB is reading.
 //
-// Players are pucks about as wide as the player (from his weight), kept short
+// Players are pucks about as wide as the player (from his weight), topped with
+// his team's uniform pattern (`setTeamKits`), kept short
 // so the field reads at a glance. The sim sends each body's facing and pose
 // (see sim/src/body.rs), and the puck tips with it: a lean when running, into
 // a block, a hit or a truck, toward the tackler as he plants for a juke and
@@ -27,6 +28,7 @@
 
 import * as THREE from "three";
 import { H, P, type PlayEvent, type PlayInfo, type PlayLog, type Pose, type SimMeta, type Vec2 } from "../lib/sim";
+import { kitCanvas, type Kit } from "../lib/kit";
 import { paintField, type FieldBrand } from "./fieldTexture";
 
 export type CameraMode = "all22" | "broadcast" | "game";
@@ -190,7 +192,7 @@ export class FieldScene {
     this.broadcast = new THREE.PerspectiveCamera(BROADCAST_CAM.fov, 1, 0.5, 500);
     this.lookAt.set(field.length / 2, 0, field.width / 2);
     this.game = new THREE.PerspectiveCamera(GAME_CAM.fov, 1, 0.5, 500);
-    this.setTeamColors(TEAM_COLORS);
+    this.setTeamKits(TEAM_COLORS.map((color) => ({ color, trim: color, pattern: "solid" as const })));
   }
 
   private fieldTexture(brand: FieldBrand | null): THREE.CanvasTexture {
@@ -208,11 +210,22 @@ export class FieldScene {
     old?.dispose();
   }
 
-  /** Team 0's and team 1's colors (a league game's teams). */
-  setTeamColors(colors: readonly [string, string]) {
-    colors.forEach((c, t) => {
-      TEAM[t].color.set(c);
-      TEAM_DOWN[t].color.set(c).multiplyScalar(0.5);
+  /** What team 0 and team 1 wear (a league game's teams). */
+  setTeamKits(kits: readonly Kit[]) {
+    kits.forEach((kit, t) => {
+      const texture = new THREE.CanvasTexture(kitCanvas(kit));
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+      TEAM[t][1].map?.dispose();
+      for (const [[side, top], shade] of [
+        [TEAM[t], 1],
+        [TEAM_DOWN[t], 0.5],
+      ] as const) {
+        side.color.set(kit.color).multiplyScalar(shade);
+        top.color.set("#ffffff").multiplyScalar(shade);
+        top.map = texture;
+        top.needsUpdate = true;
+      }
     });
   }
 
@@ -469,9 +482,14 @@ const bodyGeometry = (() => {
   return g;
 })();
 const ringGeometry = new THREE.RingGeometry(0.5, 0.68, 28);
-const TEAM = TEAM_COLORS.map((c) => new THREE.MeshLambertMaterial({ color: c }));
-/** A player on the ground: his team color, darker. */
-const TEAM_DOWN = TEAM_COLORS.map((c) => new THREE.MeshLambertMaterial({ color: new THREE.Color(c).multiplyScalar(0.5) }));
+/** A puck's materials: his side, his top (the uniform's pattern, front to back) and his underside. */
+const puck = () => {
+  const [side, top] = [new THREE.MeshLambertMaterial(), new THREE.MeshLambertMaterial()];
+  return [side, top, side] as [THREE.MeshLambertMaterial, THREE.MeshLambertMaterial, THREE.MeshLambertMaterial];
+};
+const TEAM = TEAM_COLORS.map(puck);
+/** A player on the ground: his uniform, darker. */
+const TEAM_DOWN = TEAM_COLORS.map(puck);
 
 /**
  * One player: a puck about his width, a role label, and a ring showing his

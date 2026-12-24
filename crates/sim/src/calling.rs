@@ -36,7 +36,8 @@
 //!   a call's weight by exp(`MEMORY_PULL` × difference). Trick plays (the
 //!   flea flicker and halfback pass) keep their small weight whatever the
 //!   memory or the `deep` tilt says: a surprise stops working if it's
-//!   called because it worked.
+//!   called because it worked. Memory can make screens rarer, never more
+//!   common, for the same reason.
 //! - Counters: quick concepts against a defense that brings pressure
 //!   (`BLITZ_ANSWER`); more runs against two-deep shells (`TWO_HIGH_RUN`);
 //!   on defense, two-deep shells against a passing team and eight in the
@@ -54,7 +55,8 @@ use crate::formation::FORMATIONS;
 use crate::math::exp;
 use crate::personnel::{DefPackage, OffPersonnel};
 use crate::playbook::{
-    Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS, RunScheme,
+    Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, RUN_CONCEPTS,
+    RunScheme,
 };
 use crate::rng::Pcg32;
 
@@ -545,7 +547,11 @@ impl OffenseWeights {
                 }
                 if let (Some(m), Some(mix)) = (memory, mix) {
                     let rate: f32 = (0..3).map(|f| mix[f] * m.pass[i][f].rate()).sum();
-                    w *= exp(MEMORY_PULL * (rate - PRIOR));
+                    let pull = exp(MEMORY_PULL * (rate - PRIOR));
+                    // Screens too live on surprise: working never makes
+                    // one likelier.
+                    let screen = c.trick == PassTrick::Screen;
+                    w *= if screen { pull.min(1.0) } else { pull };
                 }
                 if blitzing && depth <= 6.0 {
                     w *= BLITZ_ANSWER;

@@ -90,7 +90,7 @@ pub struct Zone {
 }
 
 impl Zone {
-    fn new(kind: ZoneKind, y: f32, los_x: f32) -> Self {
+    pub(crate) fn new(kind: ZoneKind, y: f32, los_x: f32) -> Self {
         let (depth, radius) = kind.geometry();
         Self {
             kind,

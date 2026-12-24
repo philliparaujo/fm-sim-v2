@@ -42,12 +42,13 @@
 //!   them). On a dynamic kickoff nobody else moves until the ball is down.
 
 use crate::coverage;
+use crate::defense::{Zone, ZoneKind};
 use crate::duel;
 use crate::kicking;
 use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
 use crate::play::{BlockKind, Flea, Job, Phase, Play};
-use crate::playbook::{OffensePlay, RouteKind, RunScheme};
+use crate::playbook::{Coverage, OffensePlay, RouteKind, RunScheme};
 use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Position, Side};
 use crate::qb;
 use crate::run_game;
@@ -58,6 +59,9 @@ use crate::units::{DT, FIELD_WIDTH, TOTAL_LENGTH};
 /// or the QB, and chips an engaged one this close.
 /// The average player's; each has his own (`Skills::pickup`).
 pub(crate) const PICKUP_RANGE: f32 = 4.0;
+/// How often a man defender whose man stays in to block rushes the QB,
+/// rather than dropping into the middle (always in Cover 0).
+const GREEN_DOG: f32 = 0.65;
 const PICKUP_QB_RANGE: f32 = 5.0;
 const CHIP_RANGE: f32 = 1.8;
 /// A free pass blocker goes to help on a rusher this close.
@@ -146,7 +150,8 @@ fn promote_pending(p: &mut Play) {
             p.job[i] = job;
         }
     }
-    // A man defender whose man stays in to block comes after the QB instead.
+    // A man defender whose man stays in to block comes after the QB
+    // instead, or robs the middle.
     if p.phase == Phase::Backfield {
         for d in DEFENSE {
             if let Job::Man { man, .. } = p.job[d]
@@ -158,6 +163,12 @@ fn promote_pending(p: &mut Play) {
                     }
                 )
             {
+                let all_out = p.setup.defense.coverage == Coverage::Cover0;
+                if !all_out && !p.rng.chance(GREEN_DOG) {
+                    let middle = Zone::new(ZoneKind::Middle, p.ball_y(), p.los_x());
+                    p.job[d] = Job::Zone(middle);
+                    continue;
+                }
                 let y = p.players.pos[d].y;
                 let lane = side_sign(y - p.ball_y());
                 let edge = p.outside_tackles(y);
@@ -220,15 +231,22 @@ fn retarget_blocks(p: &mut Play) {
             }
             continue;
         }
+        if kind == BlockKind::Screen {
+            let pick = run_game::screen_target(p, b);
+            if let Job::Block { target, .. } = &mut p.job[b] {
+                *target = pick;
+            }
+            continue;
+        }
         let me = p.players.pos[b];
         let range = match kind {
             BlockKind::Pass => 4.5,
-            BlockKind::Run | BlockKind::Pull => 9.0,
+            BlockKind::Run | BlockKind::Pull | BlockKind::Screen => 9.0,
             BlockKind::Return => 10.0,
         };
         let threat = |d: usize| match kind {
             BlockKind::Pass => matches!(p.job[d], Job::Rush { .. }),
-            BlockKind::Run | BlockKind::Pull | BlockKind::Return => {
+            BlockKind::Run | BlockKind::Pull | BlockKind::Screen | BlockKind::Return => {
                 p.players.pos[d].x - me.x > -1.5
             }
         };
@@ -420,13 +438,14 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
             // Nobody to block nearby: climb to the second level.
             BlockKind::Run => Goal::arrive(Vec2::new(anchor.x + 3.0, anchor.y)),
             BlockKind::Pull => run_game::pull_goal(p, b, anchor),
+            BlockKind::Screen => run_game::screen_goal(p, b, anchor),
             BlockKind::Return => Goal::arrive(anchor),
         };
     };
     let mut them = p.players.pos[d];
     match kind {
         BlockKind::Pass => trench::pass_set(p, b, d, qb_spot(p)),
-        BlockKind::Run | BlockKind::Pull | BlockKind::Return => {
+        BlockKind::Run | BlockKind::Pull | BlockKind::Screen | BlockKind::Return => {
             if p.engaged[b].is_none() {
                 // Meet him where he's going, not where he is.
                 let me = p.players.pos[b];
@@ -435,7 +454,9 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
                 them += p.players.vel[d] * lead;
             }
             let lane_y = match kind {
-                BlockKind::Return => p.holder.map_or(anchor.y, |h| p.players.pos[h].y),
+                BlockKind::Return | BlockKind::Screen => {
+                    p.holder.map_or(anchor.y, |h| p.players.pos[h].y)
+                }
                 _ => p.aim.map_or(p.ball_y(), |a| a.y),
             };
             let away = side_sign(them.y - lane_y);

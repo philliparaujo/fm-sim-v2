@@ -4,7 +4,7 @@
   // team's record after it.
   import BoxScore from "../components/BoxScore.svelte";
   import GameLine from "../components/GameLine.svelte";
-  import { playoffRounds, roundLabel, type GameResult, type Session } from "../lib/league";
+  import { type GameResult, type Session } from "../lib/league";
 
   type Props = { session: Session; results: GameResult[]; oncontinue: () => void };
   let { session, results, oncontinue }: Props = $props();
@@ -20,7 +20,7 @@
   const label = $derived(
     results[0]?.round === null || results[0]?.round === undefined
       ? `Week ${(results[0]?.week ?? 0) + 1}`
-      : roundLabel(results[0].round, playoffRounds(session.state.playoffTeams || 4)),
+      : session.state.roundLabels[results[0].round],
   );
   let picked = $state<GameResult | null>(null);
   const shown = $derived(picked ?? mine ?? results[0] ?? null);
