@@ -250,6 +250,7 @@ pub fn points_info() -> String {
         "offense": stats::OFFENSE_POINTS,
         "defense": stats::DEFENSE_POINTS,
         "kicker": stats::KICKER_POINTS,
+        "blocking": stats::BLOCK_POINTS,
     }))
 }
 
@@ -275,10 +276,12 @@ fn team_arg(team: i32) -> Option<usize> {
     usize::try_from(team).ok()
 }
 
-/// Rostered players' OVRs at each position, for OVR percentiles.
+/// Rostered players' OVRs at each position, for OVR percentiles (everyone's
+/// while a draft from empty rosters is on).
 fn rostered_ovrs(run: &Run) -> Vec<Vec<f32>> {
+    let all = run.config.empty_rosters && run.stage == league::season::Stage::Draft;
     let mut by: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
-    for p in run.players.iter().filter(|p| p.team.is_some()) {
+    for p in run.players.iter().filter(|p| all || p.team.is_some()) {
         by[p.position as usize].push(f32::from(p.ovr()));
     }
     by
@@ -360,7 +363,9 @@ impl League {
 
     /// A new league of `teams` teams, a `rounds`-round draft, a season of
     /// `games` games (0 for the standard) and a bracket of `playoffs` teams
-    /// (0 for the standard); see `leagueOptions`. Throws for a shape it
+    /// (0 for the standard); see `leagueOptions`. `empty`: every team
+    /// starts with nobody and drafts its whole roster (that many rounds
+    /// more, `leagueOptions().emptyRounds`). Throws for a shape it
     /// doesn't offer.
     pub fn create(
         seed: u64,
@@ -369,11 +374,13 @@ impl League {
         rounds: usize,
         games: usize,
         playoffs: usize,
+        empty: bool,
     ) -> Result<League, JsError> {
         let some = |n: usize| (n > 0).then_some(n);
-        let config =
+        let mut config =
             league::config::LeagueConfig::custom(teams, rounds, some(games), some(playoffs))
                 .map_err(|e| JsError::new(&e))?;
+        config.empty_rosters = empty;
         Ok(League {
             run: Run::with_config(seed, team_arg(human), config),
         })
@@ -381,7 +388,7 @@ impl League {
 
     /// JSON: the league sizes, draft lengths, season lengths and brackets
     /// a new run can pick, and the standard ones: {teams, rounds, games,
-    /// standard: [teams, rounds], byTeams: {teams: [standard games,
+    /// standard: [teams, rounds], emptyRounds, byTeams: {teams: [standard games,
     /// standard playoff teams, the brackets it can pick]}}.
     #[wasm_bindgen(js_name = leagueOptions)]
     pub fn league_options() -> String {
@@ -406,6 +413,7 @@ impl League {
             "rounds": league::config::ROUND_OPTIONS,
             "games": league::config::GAME_OPTIONS,
             "standard": [s.teams, s.draft_rounds],
+            "emptyRounds": league::team::BASE_SIZE,
             "byTeams": by,
         }))
     }
@@ -441,7 +449,7 @@ impl League {
             "injuries": r.injuries,
             "fatigue": r.fatigue,
             "teams": r.config.teams,
-            "draftRounds": r.config.draft_rounds,
+            "draftRounds": r.config.total_rounds(),
             "playoffTeams": r.config.playoff_teams,
             "conferences": r.config.conferences,
             "roundLabels": (0..r.config.playoff_rounds()).map(|k| r.config.round_label(k)).collect::<Vec<_>>(),
@@ -578,24 +586,48 @@ impl League {
         to_json(&needs_view(&self.run, team))
     }
 
-    /// JSON: the draft pool, best first, the picks so far, the rounds,
-    /// and the human team's needs (every position, neediest first: score,
+    /// JSON: every player still in the draft pool, as the cards show him.
+    /// It can be thousands, and drafting doesn't change them: read it once
+    /// and follow `draft().pool`.
+    #[wasm_bindgen(js_name = draftPool)]
+    pub fn draft_pool(&self) -> String {
+        let by = rostered_ovrs(&self.run);
+        let views: Vec<Value> = self
+            .run
+            .pool()
+            .into_iter()
+            .map(|p| player_view(p, &by))
+            .collect();
+        to_json(&views)
+    }
+
+    /// JSON: the draft pool's ids, best first, the picks so far, the
+    /// rounds, why the human team can't take a position now (`blocked`:
+    /// {position: reason}), and the human team's needs (every position, neediest first: score,
     /// talent and depth parts, players and the number wanted, the roster
     /// cap, starters' OVRs, the starting slots, the bar a starter is
     /// measured against, and the slots below it).
     pub fn draft(&self) -> String {
-        let by = rostered_ovrs(&self.run);
         let mut pool = self.run.pool();
-        pool.sort_by_key(|p| (std::cmp::Reverse(p.ovr()), p.id));
+        pool.sort_by_cached_key(|p| (std::cmp::Reverse(p.ovr()), p.id));
+        let blocked: serde_json::Map<String, Value> = self
+            .run
+            .human
+            .filter(|_| self.run.stage == league::season::Stage::Draft)
+            .into_iter()
+            .flat_map(|h| Position::ALL.map(|p| (p, self.run.draft_block(h, p))))
+            .filter_map(|(p, why)| Some((p.label().to_string(), json!(why?))))
+            .collect();
         let needs = self
             .run
             .human
             .map_or_else(Vec::new, |h| needs_view(&self.run, h));
         to_json(&json!({
-            "pool": pool.into_iter().map(|p| player_view(p, &by)).collect::<Vec<_>>(),
+            "pool": pool.into_iter().map(|p| p.id).collect::<Vec<_>>(),
+            "blocked": blocked,
             "picks": self.run.draft.picks,
             "order": self.run.draft.order,
-            "rounds": self.run.config.draft_rounds,
+            "rounds": self.run.config.total_rounds(),
             "suggestion": self.run.suggest(),
             "needs": needs,
         }))
@@ -979,6 +1011,19 @@ impl League {
     #[wasm_bindgen(js_name = playersOfWeek)]
     pub fn players_of_week(&self) -> String {
         to_json(&self.run.players_of_week())
+    }
+
+    /// JSON: every week's and playoff round's players of the week so far:
+    /// [[label, [[award, player id, his line]]]].
+    #[wasm_bindgen(js_name = weeklyHonors)]
+    pub fn weekly_honors(&self) -> String {
+        let all: Vec<Value> = self
+            .run
+            .weekly_honors()
+            .into_iter()
+            .map(|h| json!([h.label, h.league]))
+            .collect();
+        to_json(&all)
     }
 
     /// Plays weeks until the regular season is over.

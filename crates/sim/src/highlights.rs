@@ -5,9 +5,12 @@
 //! off, and the thresholds are fields. A play matches on its record
 //! ([`PlayRecord`]), so the reason can be shown with the clip.
 //!
-//! Tuning knobs: `Rules::key_moments` (R3's list: scoring plays and
-//! turnovers, 3rd and 4th downs, red-zone snaps, the last two minutes of
-//! each half, explosive plays of 20+ yards passing or 15+ rushing, sacks)
+//! Tuning knobs: `Rules::key_moments` (scoring plays but not made extra
+//! points, turnovers, going for it on 4th down, red-zone snaps, field
+//! goals and extra points missed, onside kicks, explosive plays of 20+
+//! yards passing, 15+ rushing or 40+ returning a kick, sacks; 3rd downs,
+//! the last two minutes of each half and every kickoff are there to turn
+//! on)
 //! and `Rules::highlights` (scoring without the tries, turnovers,
 //! explosive plays and sacks).
 
@@ -15,16 +18,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::{Outcome, PlayKind};
 use crate::game::{PlayRecord, RED_ZONE, TWO_MINUTES};
+use crate::kicking::KickKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rules {
     pub scoring: bool,
-    /// Extra points and 2-point tries, when `scoring` is on.
+    /// 2-point tries, good or not, when `scoring` is on. Made extra points
+    /// never count.
     pub tries: bool,
     pub turnovers: bool,
     pub third_down: bool,
+    /// Going for it (not punts or field goals).
     pub fourth_down: bool,
+    /// Field goals tried, and missed extra points.
+    pub place_kicks: bool,
+    /// Every kickoff. Off, one still shows for its result (a score, a
+    /// turnover, a big return) or as an onside kick.
+    pub kickoffs: bool,
     pub red_zone: bool,
     pub two_minute: bool,
     pub explosive: bool,
@@ -35,6 +46,8 @@ pub struct Rules {
     pub two_minute_seconds: f32,
     pub explosive_pass: f32,
     pub explosive_run: f32,
+    /// Yards running back a kickoff or a punt.
+    pub explosive_return: f32,
 }
 
 impl Default for Rules {
@@ -49,26 +62,28 @@ impl Rules {
             scoring: true,
             tries: true,
             turnovers: true,
-            third_down: true,
+            third_down: false,
             fourth_down: true,
+            place_kicks: true,
+            kickoffs: false,
             red_zone: true,
-            two_minute: true,
+            two_minute: false,
             explosive: true,
             sacks: true,
             red_zone_yard: RED_ZONE,
             two_minute_seconds: TWO_MINUTES,
             explosive_pass: 20.0,
             explosive_run: 15.0,
+            explosive_return: 40.0,
         }
     }
 
     pub fn highlights() -> Self {
         Self {
             tries: false,
-            third_down: false,
             fourth_down: false,
+            place_kicks: false,
             red_zone: false,
-            two_minute: false,
             ..Self::key_moments()
         }
     }
@@ -79,14 +94,21 @@ impl Rules {
         let points: i32 = (0..2)
             .map(|t| i32::from(r.score[t]) - i32::from(r.before[t]))
             .sum();
-        let try_play = r.situation == "Try" || r.situation == crate::game::TWO_POINT_LABEL;
-        if self.scoring && points > 0 && (self.tries || !try_play) {
+        if r.situation == "Try" {
+            return (self.place_kicks && points == 0).then_some("Missed extra point");
+        }
+        if r.situation == crate::game::TWO_POINT_LABEL {
+            return (self.scoring && self.tries).then_some(if points > 0 {
+                "2-point conversion"
+            } else {
+                "2-point try"
+            });
+        }
+        if self.scoring && points > 0 {
             return Some(match (r.outcome, points) {
                 (Outcome::Safety, _) => "Safety",
                 (_, 6) => "Touchdown",
                 (_, 3) => "Field goal",
-                (_, 2) => "2-point conversion",
-                (_, 1) => "Extra point",
                 _ => "Score",
             });
         }
@@ -103,14 +125,25 @@ impl Rules {
             let big = match r.kind {
                 PlayKind::Pass => r.yards >= self.explosive_pass,
                 PlayKind::Run => r.yards >= self.explosive_run,
+                PlayKind::Kick => r.return_yards >= self.explosive_return,
                 _ => false,
             };
             if big {
                 return Some("Big play");
             }
         }
+        if self.place_kicks && r.play == KickKind::FieldGoal.label() {
+            return Some("Missed field goal");
+        }
+        if r.play == KickKind::Onside.label() && (self.kickoffs || self.place_kicks) {
+            return Some("Onside kick");
+        }
+        if self.kickoffs && r.play == KickKind::Kickoff.label() {
+            return Some("Kickoff");
+        }
         let downs = r.downs?;
-        if self.fourth_down && downs.down == 4 {
+        let went = matches!(r.kind, PlayKind::Pass | PlayKind::Run);
+        if self.fourth_down && downs.down == 4 && went {
             return Some("4th down");
         }
         if self.red_zone && downs.yard >= self.red_zone_yard {
@@ -175,7 +208,10 @@ mod tests {
         let log = log(7);
         let key = Rules::key_moments();
         for r in &log {
-            if r.score != r.before || r.turnover {
+            let extra_point = r.situation == "Try" && r.score != r.before;
+            if extra_point {
+                assert!(key.reason(r).is_none(), "{r:?}");
+            } else if r.score != r.before || r.turnover {
                 assert!(key.reason(r).is_some(), "missed {r:?}");
             }
         }
@@ -196,6 +232,39 @@ mod tests {
             log.iter()
                 .all(|r| hl.reason(r).is_none() || key.reason(r).is_some())
         );
+    }
+
+    #[test]
+    fn kicks_and_fourth_downs_follow_their_rules() {
+        let key = Rules::key_moments();
+        let mut kicks = 0;
+        for r in (7..12).flat_map(log) {
+            let why = key.reason(&r);
+            match r.play.as_str() {
+                "Kickoff" => {
+                    kicks += 1;
+                    let big = r.score != r.before || r.turnover || r.return_yards >= 40.0;
+                    assert_eq!(why.is_some(), big, "{r:?}");
+                    let all = Rules {
+                        kickoffs: true,
+                        ..key
+                    };
+                    assert!(all.reason(&r).is_some());
+                }
+                "Onside Kick" | "Field Goal" => {
+                    kicks += 1;
+                    assert!(why.is_some(), "missed {r:?}");
+                }
+                "Punt" => assert!(!matches!(why, Some("4th down" | "Kickoff"))),
+                _ => {}
+            }
+            let went = matches!(r.kind, PlayKind::Pass | PlayKind::Run);
+            if went && r.downs.is_some_and(|d| d.down == 4) {
+                assert!(why.is_some(), "missed {r:?}");
+            }
+            assert!(!matches!(why, Some("3rd down" | "Two-minute drill")));
+        }
+        assert!(kicks > 20);
     }
 
     #[test]

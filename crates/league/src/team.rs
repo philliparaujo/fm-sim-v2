@@ -49,6 +49,22 @@ pub const BASE: [(Position, usize); 11] = [
     (Position::P, 1),
 ];
 
+/// Players on a base roster.
+pub const BASE_SIZE: usize = {
+    let (mut sum, mut k) = (0, 0);
+    while k < BASE.len() {
+        sum += BASE[k].1;
+        k += 1;
+    }
+    sum
+};
+
+/// Players a base roster has at `position`: also the fewest a team drafts
+/// when it starts empty.
+pub fn base_count(position: Position) -> usize {
+    BASE.iter().find(|(p, _)| *p == position).map_or(0, |b| b.1)
+}
+
 /// Draft pool for the standard draft: (position, prospects). 152 in all.
 pub const PROSPECTS: [(Position, usize); 11] = [
     (Position::Qb, 8),
@@ -165,7 +181,7 @@ pub fn identities(n: usize, rng: &mut Pcg32) -> Vec<Team> {
     let cities = names::distinct(names::CITIES.len(), n, rng);
     let nicks = names::distinct(names::NICKNAMES.len(), n, rng);
     let colors = names::distinct(names::COLORS.len(), n.min(names::COLORS.len()), rng);
-    (0..n)
+    let mut teams: Vec<Team> = (0..n)
         .map(|id| {
             let (city, abbr) = names::CITIES[cities[id]];
             let (nickname, emblem) = names::NICKNAMES[nicks[id]];
@@ -203,7 +219,33 @@ pub fn identities(n: usize, rng: &mut Pcg32) -> Vec<Team> {
                 prepared: None,
             }
         })
-        .collect()
+        .collect();
+    mostly_plain(&mut teams);
+    teams
+}
+
+/// One team in this many has a pattern on its uniform; the rest are plain.
+const PATTERNED: usize = 4;
+
+/// Leaves the drawn pattern on one team in `PATTERNED`, as few of each as
+/// it can, and makes the rest solid. Teams are taken in strides, so the
+/// patterned ones aren't all in the first divisions. Doing it again changes
+/// nothing.
+pub(crate) fn mostly_plain(teams: &mut [Team]) {
+    let n = teams.len();
+    let quota = n / PATTERNED;
+    let each = quota.div_ceil(names::PATTERNS.len() - 1);
+    let mut kept: Vec<names::Pattern> = Vec::new();
+    // 5 shares no factor with any league size (8, 12, 16, 32).
+    for id in (0..n).map(|k| k * 5 % n) {
+        let p = teams[id].pattern;
+        let used = kept.iter().filter(|&&k| k == p).count();
+        if p == names::Pattern::Solid || kept.len() >= quota || used >= each {
+            teams[id].pattern = names::Pattern::Solid;
+        } else {
+            kept.push(p);
+        }
+    }
 }
 
 /// Line style for the `k`th lineman generated: half ends and half tackles
@@ -424,7 +466,7 @@ pub(crate) fn rostered_qualities(
     rng: &mut Pcg32,
 ) -> Vec<(Option<Style>, f32)> {
     let mut out = Vec::new();
-    let count = BASE.iter().find(|(p, _)| *p == position).map_or(0, |b| b.1);
+    let count = base_count(position);
     let starting = starters(position).len();
     // The offsets are centered over the team's groups, which takes a little
     // of their spread.
@@ -510,6 +552,23 @@ mod tests {
             .collect();
         let spread = qbs.iter().max().unwrap() - qbs.iter().min().unwrap();
         assert!(spread >= 10, "QBs {qbs:?}");
+    }
+
+    #[test]
+    fn most_uniforms_are_plain() {
+        for n in crate::config::TEAM_OPTIONS {
+            for seed in 0..20 {
+                let mut teams = identities(n, &mut Pcg32::new(seed, 1));
+                let patterned = teams
+                    .iter()
+                    .filter(|t| t.pattern != names::Pattern::Solid)
+                    .count();
+                assert!((1..=n / 4).contains(&patterned), "{patterned} of {n}");
+                let before = teams.clone();
+                mostly_plain(&mut teams);
+                assert_eq!(teams, before);
+            }
+        }
     }
 
     #[test]

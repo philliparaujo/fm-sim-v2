@@ -172,7 +172,7 @@ const SCOOP_CLEAR: f32 = 2.0;
 const PRESSURE_RANGE: f32 = 2.5;
 /// A rusher who beats his block this soon after the snap counts as a
 /// pass-rush win (the usual 2.5-second standard).
-const RUSH_WIN_WINDOW: f32 = 2.5;
+pub(crate) const RUSH_WIN_WINDOW: f32 = 2.5;
 /// Share of four-man rushes that run an end–tackle stunt, and how long the
 /// looping end takes on his way inside.
 const STUNT: f32 = 0.15;
@@ -620,6 +620,9 @@ pub struct Play {
     pub(crate) extending: bool,
     /// Receivers (bits by player index) who have run their scramble drill.
     pub(crate) drilled: u32,
+    /// When each receiver may next work to open grass, once his route is run
+    /// (tick; 0: he hasn't yet).
+    pub(crate) worked: [u32; ON_FIELD],
     pub(crate) progression: Vec<usize>,
     pub(crate) read_index: usize,
     pub(crate) read_since: u32,
@@ -857,6 +860,7 @@ impl Play {
             climbed: false,
             extending: false,
             drilled: 0,
+            worked: [0; ON_FIELD],
             progression: Vec::new(),
             read_index: 0,
             read_since: 0,
@@ -3078,6 +3082,65 @@ mod tests {
             &squads[1],
         );
         (setup, rng)
+    }
+
+    #[test]
+    fn receivers_work_open_when_the_passer_holds_the_ball() {
+        const LOOKS: [f32; 3] = [0.5, 0.8, 1.1];
+        const PLAYS: u64 = 1500;
+        let room = |p: &Play, r: usize| {
+            DEFENSE
+                .map(|d| p.players.pos[d].distance(p.players.pos[r]))
+                .fold(f32::MAX, f32::min)
+        };
+        // At each look: (moves still on, room, room had he stood still).
+        let mut looks = [(0, 0.0, 0.0); LOOKS.len()];
+        let (mut moves, mut plays) = (0, 0);
+        for seed in 0..PLAYS {
+            let (s, rng) = setup(seed);
+            let mut p = Play::new(s, rng);
+            let mut worked = false;
+            while p.result.is_none() && !matches!(p.phase, Phase::Air | Phase::Run) {
+                let old = (p.tick as f32 * DT > 2.5).then(|| p.clone());
+                p.step();
+                let Some(mut still) = old else { continue };
+                let Some(r) = (0..11).find(|&r| p.worked[r] > still.worked[r]) else {
+                    continue;
+                };
+                assert!(!p.scramble && !p.extending);
+                worked = true;
+                moves += 1;
+                // The same play, with nobody working open.
+                still.worked = [u32::MAX; ON_FIELD];
+                let (mut go, from) = (p.clone(), p.tick);
+                for (at, look) in LOOKS.iter().zip(&mut looks) {
+                    while go.tick < from + seconds_to_ticks(*at) && go.result.is_none() {
+                        go.step();
+                    }
+                    while still.tick < go.tick && still.result.is_none() {
+                        still.step();
+                    }
+                    if go.phase == Phase::Backfield && still.phase == Phase::Backfield {
+                        look.0 += 1;
+                        look.1 += room(&go, r);
+                        look.2 += room(&still, r);
+                    }
+                }
+            }
+            plays += u32::from(worked);
+        }
+        for (at, (n, go, still)) in LOOKS.iter().zip(looks) {
+            let k = n as f32;
+            println!(
+                "room after {at} s: {:.2} against {:.2} standing still ({n})",
+                go / k,
+                still / k
+            );
+        }
+        println!("receivers worked open on {plays} of {PLAYS} plays, {moves} moves");
+        assert!(plays >= 60, "{plays} plays");
+        let (n, go, still) = looks[1];
+        assert!(n >= 20 && go > still, "{go} against {still}, {n} looks");
     }
 
     #[test]

@@ -16,8 +16,8 @@
 // ball. Rings at a player's feet show who has the ball, who is blocked or
 // stunned, who is tracking a pass, and whom the QB is reading.
 //
-// Players are pucks about as wide as the player (from his weight), topped with
-// his team's uniform pattern (`setTeamKits`), kept short
+// Players are pucks about as wide as the player (from his weight), in his
+// team's uniform with any pattern round the body (`setTeamKits`), kept short
 // so the field reads at a glance. The sim sends each body's facing and pose
 // (see sim/src/body.rs), and the puck tips with it: a lean when running, into
 // a block, a hit or a truck, toward the tackler as he plants for a juke and
@@ -216,15 +216,15 @@ export class FieldScene {
       const texture = new THREE.CanvasTexture(kitCanvas(kit));
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-      TEAM[t][1].map?.dispose();
+      TEAM[t][0].map?.dispose();
       for (const [[side, top], shade] of [
         [TEAM[t], 1],
         [TEAM_DOWN[t], 0.5],
       ] as const) {
-        side.color.set(kit.color).multiplyScalar(shade);
-        top.color.set("#ffffff").multiplyScalar(shade);
-        top.map = texture;
-        top.needsUpdate = true;
+        top.color.set(kit.color).multiplyScalar(shade);
+        side.color.set("#ffffff").multiplyScalar(shade);
+        side.map = texture;
+        side.needsUpdate = true;
       }
     });
   }
@@ -482,10 +482,10 @@ const bodyGeometry = (() => {
   return g;
 })();
 const ringGeometry = new THREE.RingGeometry(0.5, 0.68, 28);
-/** A puck's materials: his side, his top (the uniform's pattern, front to back) and his underside. */
+/** A puck's materials: his side (the uniform, with its pattern), his plain top and his underside. */
 const puck = () => {
   const [side, top] = [new THREE.MeshLambertMaterial(), new THREE.MeshLambertMaterial()];
-  return [side, top, side] as [THREE.MeshLambertMaterial, THREE.MeshLambertMaterial, THREE.MeshLambertMaterial];
+  return [side, top, top] as [THREE.MeshLambertMaterial, THREE.MeshLambertMaterial, THREE.MeshLambertMaterial];
 };
 const TEAM = TEAM_COLORS.map(puck);
 /** A player on the ground: his uniform, darker. */

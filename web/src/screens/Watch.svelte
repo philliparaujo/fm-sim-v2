@@ -13,6 +13,8 @@
     turnovers: boolean;
     third_down: boolean;
     fourth_down: boolean;
+    place_kicks: boolean;
+    kickoffs: boolean;
     red_zone: boolean;
     two_minute: boolean;
     explosive: boolean;
@@ -28,6 +30,8 @@
   };
 
   const PREFS = "fm-sim-watch";
+  /** Raised when the key-moment defaults change: rules saved before then start over from them. */
+  const RULES_VERSION = 3;
   const DEFAULTS: WatchSpec = {
     mode: "key",
     coach: "off",
@@ -35,10 +39,12 @@
     rules: {
       scoring: true,
       turnovers: true,
-      third_down: true,
+      third_down: false,
       fourth_down: true,
+      place_kicks: true,
+      kickoffs: false,
       red_zone: true,
-      two_minute: true,
+      two_minute: false,
       explosive: true,
       sacks: true,
     },
@@ -46,12 +52,12 @@
 
   export function loadWatchPrefs(): WatchSpec {
     try {
-      const saved = JSON.parse(localStorage.getItem(PREFS) ?? "null") as Partial<WatchSpec> | null;
+      const saved = JSON.parse(localStorage.getItem(PREFS) ?? "null") as (Partial<WatchSpec> & { rulesVersion?: number }) | null;
       return {
         ...DEFAULTS,
         ...saved,
         situations: { ...DEFAULTS.situations, ...saved?.situations },
-        rules: { ...DEFAULTS.rules, ...saved?.rules },
+        rules: { ...DEFAULTS.rules, ...(saved?.rulesVersion === RULES_VERSION ? saved.rules : {}) },
       };
     } catch {
       return structuredClone(DEFAULTS);
@@ -60,7 +66,7 @@
 
   export function saveWatchPrefs(p: WatchSpec) {
     try {
-      localStorage.setItem(PREFS, JSON.stringify(p));
+      localStorage.setItem(PREFS, JSON.stringify({ ...p, rulesVersion: RULES_VERSION }));
     } catch {
       // Not saved; it still applies now.
     }

@@ -18,6 +18,12 @@
 //!   their board, with no noise: the same roster and pool always give the
 //!   same pick. Boards differ only by strategy and need.
 //!
+//! Building from nothing (`LeagueConfig::empty_rosters`): until a team has a
+//! base roster's worth of players, one who wouldn't fill an empty starting
+//! spot counts `BENCH` less, and `DEEP_BENCH` less again once the position
+//! has its backups, so teams build a lineup before a bench. `Run` keeps
+//! every team able to fill a base roster (`Run::draft_block`).
+//!
 //! A team's needs ([`needs`], the draft screen's "top needs"): each
 //! position's starting talent and depth, in one score. Talent: every
 //! starting slot below `STARTER_BAR` (an average starter's OVR) counts the
@@ -41,6 +47,8 @@ const EMPTY: f32 = 45.0;
 const DEPTH_FLOOR: f32 = 50.0;
 const URGENCY: f32 = 4.0;
 const SPECIALIST: f32 = 0.7;
+const BENCH: f32 = 20.0;
+const DEEP_BENCH: f32 = 10.0;
 /// An average starter's OVR: the bar a starting slot is measured against.
 pub const STARTER_BAR: f32 = 66.0;
 /// What a missing backup counts, in OVR points at a starting slot.
@@ -249,18 +257,41 @@ pub fn value(
     } else {
         0.0
     };
+    let building = roster.len() < team::BASE_SIZE;
     let v = match strategy {
         Strategy::BestAvailable => ovr + 0.4 * upgrade + 0.2 * depth,
         Strategy::Positional => 0.5 * ovr + 1.2 * upgrade + 0.5 * depth,
         Strategy::Value => ovr * premium(position) + 0.7 * upgrade + 0.3 * depth,
     };
-    Some(if specialist { SPECIALIST * v } else { v } + urgency)
+    let v = if specialist { SPECIALIST * v } else { v } + urgency;
+    let bench = if !building || ovrs.len() < start {
+        0.0
+    } else if ovrs.len() < start + depth_want(position) {
+        BENCH
+    } else {
+        BENCH + DEEP_BENCH
+    };
+    Some(v - bench)
 }
 
 /// The prospect `team` takes: the most valuable (the first on a tie).
+///
+/// A position's most valuable is its first with the highest OVR (the rest
+/// of [`value`] is the same for all of them), so only those are weighed: the
+/// pool can be thousands of players.
 pub fn choose(roster: &[&Player], strategy: Strategy, pool: &[&Player]) -> Option<u32> {
+    let mut top: [Option<(u8, usize)>; Position::ALL.len()] = Default::default();
+    for (k, p) in pool.iter().enumerate() {
+        let ovr = p.ovr();
+        let t = &mut top[p.position as usize];
+        if t.is_none_or(|(o, _)| ovr > o) {
+            *t = Some((ovr, k));
+        }
+    }
+    let mut first: Vec<usize> = top.iter().flatten().map(|&(_, k)| k).collect();
+    first.sort_unstable();
     let mut best: Option<(f32, u32)> = None;
-    for p in pool {
+    for p in first.into_iter().map(|k| pool[k]) {
         let Some(v) = value(roster, strategy, p, pool) else {
             continue;
         };

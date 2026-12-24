@@ -3,9 +3,9 @@
   // each side's players: a summary (the starting QB, the leading rusher and
   // the two leading receivers), then passing, rushing, receiving, defense,
   // kicking and returns in the season tables' columns (`statcols`), with
-  // each player's OVR and fantasy-style points. Teams show in the colors
+  // each player's OVR and points in that category. Teams show in the colors
   // they wore on the field, as on the score bug.
-  import { points, type PlayerLine, type Session, type TeamStats } from "../lib/league";
+  import { categoryPoints, type PlayerLine, type Session, type TeamStats } from "../lib/league";
   import { fmt, STAT_CATS } from "../lib/statcols";
   import Ovr from "./Ovr.svelte";
   import TeamTag from "./TeamTag.svelte";
@@ -146,14 +146,14 @@
   {#each [0, 1] as side (side)}
     {@const s = SECTIONS[section]}
     {@const sortCol = s.cols.find((c) => c.key === s.sort)}
-    {@const rows = lines[side].filter(s.has).sort((a, b) => (sortCol ? sortCol.get(b) - sortCol.get(a) : 0))}
+    {@const rows = lines[side].filter(s.has).sort((a, b) => (sortCol ? sortCol.get(b) - sortCol.get(a) : categoryPoints(b, s.key) - categoryPoints(a, s.key)))}
     <table class="stats players">
       <thead>
         <tr>
           <th><TeamTag team={t[side]} color={worn[side]} /> {s.label}</th>
           <th>OVR</th>
           {#each s.cols as c (c.key)}<th title={c.title ?? ""}>{c.label}</th>{/each}
-          <th class="pts" title="Fantasy-style points">Pts</th>
+          <th class="pts" title="Fantasy-style points from {s.label.toLowerCase()} alone">Pts</th>
         </tr>
       </thead>
       <tbody>
@@ -164,7 +164,7 @@
             <td>{session.name(l.id)} <span class="muted">{pos}</span></td>
             <td>{#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}</td>
             {#each s.cols as c (c.key)}<td>{fmt(c.get(l), c.digits)}</td>{/each}
-            <td class="pts">{points(l, pos).toFixed(1)}</td>
+            <td class="pts">{categoryPoints(l, s.key).toFixed(1)}</td>
           </tr>
         {:else}
           <tr><td class="muted">None</td></tr>

@@ -48,6 +48,11 @@ pub struct LeagueConfig {
     /// ([`LeagueConfig::standard_games`]).
     #[serde(default)]
     pub games: Option<usize>,
+    /// Teams start with nobody: the players of their base rosters go in the
+    /// draft pool, and the draft runs long enough to fill the rosters
+    /// ([`LeagueConfig::total_rounds`]).
+    #[serde(default)]
+    pub empty_rosters: bool,
 }
 
 fn one() -> usize {
@@ -68,6 +73,7 @@ impl LeagueConfig {
             playoff_teams: 4,
             draft_rounds: crate::draft::ROUNDS,
             games: None,
+            empty_rosters: false,
         }
     }
 
@@ -130,9 +136,21 @@ impl LeagueConfig {
             playoff_teams,
             draft_rounds: rounds,
             games,
+            empty_rosters: false,
         };
         c.validate()?;
         Ok(c)
+    }
+
+    /// The draft's rounds: `draft_rounds`, after a base roster's worth when
+    /// teams start empty.
+    pub fn total_rounds(&self) -> usize {
+        let base = if self.empty_rosters {
+            crate::team::BASE_SIZE
+        } else {
+            0
+        };
+        base + self.draft_rounds
     }
 
     pub fn division_size(&self) -> usize {

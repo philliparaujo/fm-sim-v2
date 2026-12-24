@@ -12,13 +12,11 @@
 <svg class="jersey" viewBox="0 0 100 92" aria-hidden="true">
   <clipPath id="{uid}-body"><path d="M24 12 H76 V88 H24 Z" /></clipPath>
   <path d={BODY} fill={colors[0]} />
-  {#if pattern === "rim"}
-    <path d="M24 80 H76 V88 H24 Z" fill={colors[1]} />
-  {:else if pattern !== "solid"}
+  {#if pattern !== "solid"}
     <g clip-path="url(#{uid}-body)">
-      <path d={PATTERNS[pattern]} transform="translate(24 12) scale(0.52 0.76)" fill={colors[1]} fill-rule="evenodd" opacity="0.8" />
+      <path d={PATTERNS[pattern]} transform="translate(24 12) scale(0.52 0.76)" fill={colors[1]} opacity="0.8" />
     </g>
-    <rect x="31" y="38" width="38" height="47" rx="6" fill={colors[0]} />
+    <rect x="31" y="40" width="38" height="42" rx="6" fill={colors[0]} />
   {/if}
   <path d={BODY} fill="none" stroke={colors[1]} stroke-width="3" stroke-linejoin="round" />
   <path d="M24 35 L12 40 L4 18 L9 15.5 L16 34 Z" fill={colors[1]} opacity="0.85" />

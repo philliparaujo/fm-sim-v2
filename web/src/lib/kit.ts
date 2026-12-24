@@ -35,28 +35,39 @@ export function emblemPath(name: string): string {
   return EMBLEMS[name] ?? EMBLEMS.star;
 }
 
-/** Each pattern's trim as an SVG path in a 100 × 100 box (the top of a player, his front up; the body of a jersey). */
+/**
+ * Each pattern's trim as an SVG path on a 100 × 100 tile, which wraps round
+ * the player's body `KIT_REPEAT` times (so left meets right), shoulders at
+ * the top. Bold, since a player is small on screen. The jersey on his card
+ * wears one tile.
+ */
 export const PATTERNS: Record<Pattern, string> = {
   solid: "",
-  stripe: "M40 0 H60 V100 H40 Z",
-  twin: "M24 0 H36 V100 H24 Z M64 0 H76 V100 H64 Z",
-  rim: "M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z M50 14 A36 36 0 1 1 50 86 A36 36 0 1 1 50 14 Z",
-  sash: "M0 18 L18 0 L100 82 L82 100 Z",
-  chevron: "M50 22 L96 62 V84 L50 44 L4 84 V62 Z",
-  stars: EMBLEMS.star,
+  stripe: "M0 34 H100 V66 H0 Z",
+  twin: "M0 18 H100 V38 H0 Z M0 62 H100 V82 H0 Z",
+  rim: "M0 0 H100 V20 H0 Z M0 80 H100 V100 H0 Z",
+  sash: "M0 100 L50 0 H90 L40 100 Z",
+  chevron: "M0 90 L50 45 L100 90 V55 L50 10 L0 55 Z",
+  stars: "M50 12 L60 39 L89 40 L66 58 L74 86 L50 70 L26 86 L34 58 L11 40 L40 39 Z",
 };
+/** Tiles round a player: each about as wide as he is tall. */
+const KIT_REPEAT = 4;
 
-/** The top of a player in `kit`, for a texture. */
+/** The side of a player in `kit`, for a texture that goes once round him. */
 export function kitCanvas(kit: Kit): HTMLCanvasElement {
-  const size = 128;
+  const tile = 128;
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
+  canvas.width = tile * KIT_REPEAT;
+  canvas.height = tile;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("2D canvas unavailable");
   ctx.fillStyle = kit.color;
-  ctx.fillRect(0, 0, size, size);
-  ctx.scale(size / 100, size / 100);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = kit.trim;
-  ctx.fill(new Path2D(PATTERNS[kit.pattern] ?? ""), "evenodd");
+  const trim = new Path2D(PATTERNS[kit.pattern] ?? "");
+  for (let k = 0; k < KIT_REPEAT; k++) {
+    ctx.setTransform(tile / 100, 0, 0, tile / 100, k * tile, 0);
+    ctx.fill(trim);
+  }
   return canvas;
 }

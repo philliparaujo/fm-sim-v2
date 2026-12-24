@@ -282,11 +282,13 @@
   const RULES: [keyof WatchSpec["rules"], string][] = [
     ["scoring", "Scores"],
     ["turnovers", "Turnovers"],
+    ["fourth_down", "4th downs gone for"],
+    ["place_kicks", "Field goals, missed extra points, onside kicks"],
+    ["kickoffs", "Every kickoff"],
     ["third_down", "3rd downs"],
-    ["fourth_down", "4th downs"],
     ["red_zone", "Red zone"],
     ["two_minute", "Last 2:00 of a half"],
-    ["explosive", "Big plays (20+ pass, 15+ run)"],
+    ["explosive", "Big plays (20+ pass, 15+ run, 40+ kick return)"],
     ["sacks", "Sacks"],
   ];
 </script>
@@ -552,7 +554,7 @@
             {#each weekPlays as p, k (p.i)}
               <PlayItem
                 team={session.teams[p.team]}
-                rank={k + 1}
+                rank={k + 1} points={p.rating}
                 reason={p.reason}
                 when="Q{p.record.period} {p.record.clock}"
                 summary={namedSummary(session, p.record.summary, p.roles)}

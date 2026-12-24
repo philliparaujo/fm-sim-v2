@@ -1,7 +1,8 @@
 <script lang="ts">
   // One saved play or highlight in a list, the same everywhere (the week's
   // and the season's plays, a game's highlight reel): its rank, the team
-  // that made it, why it stood out and when, what happened, and ▶ to watch.
+  // that made it, why it stood out and when, what happened, its points (how
+  // good it was to watch), and ▶.
   import TeamTag from "./TeamTag.svelte";
   import type { Team } from "../lib/league";
 
@@ -13,10 +14,11 @@
     when: string;
     summary: string;
     rank?: number;
+    points?: number;
     active?: boolean;
     onclick: () => void;
   };
-  let { team, color = undefined, reason, when, summary, rank = undefined, active = false, onclick }: Props = $props();
+  let { team, color = undefined, reason, when, summary, rank = undefined, points = undefined, active = false, onclick }: Props = $props();
 </script>
 
 <button class="play-item" class:on={active} class:ranked={rank !== undefined} {onclick}>
@@ -26,7 +28,10 @@
     <span><b>{reason}</b> <span class="muted">{when}</span></span>
     <small>{summary}</small>
   </span>
-  <span class="go">▶</span>
+  <span class="end">
+    {#if points !== undefined}<span class="pts" title="How good it was to watch: yards, scores, takeaways, moves, how long it lasted, and a little for a close finish"><b>{points.toFixed(1)}</b> pts</span>{/if}
+    <span class="go">▶</span>
+  </span>
 </button>
 
 <style>
@@ -51,6 +56,19 @@
   .rank,
   .go {
     color: var(--gold);
+  }
+  .end {
+    display: grid;
+    gap: 0.1rem;
+    justify-items: end;
+  }
+  .pts {
+    font-size: 0.75rem;
+    color: #c9d2cb;
+    white-space: nowrap;
+  }
+  .pts b {
+    color: #fff;
   }
   .what {
     display: grid;

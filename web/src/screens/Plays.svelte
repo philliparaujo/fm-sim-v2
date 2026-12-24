@@ -232,7 +232,7 @@
         {#each list as SavedPlay[] as p, k (p.i)}
           <PlayItem
             team={session.teams[p.team]}
-            rank={k + 1}
+            rank={k + 1} points={p.rating}
             active={p.i === current}
             reason={p.reason}
             when="{title === 'Plays of the season' ? `${p.label} · ` : ''}Q{p.record.period} {p.record.clock}"

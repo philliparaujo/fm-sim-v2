@@ -27,7 +27,9 @@
 //!   seconds before he must get rid of it, rolling on toward the sideline
 //!   (`ROLL_STEP`, no closer than `ROLL_SIDELINE`), throwing on the move,
 //!   looking at every receiver in front of him, and his receivers run the
-//!   scramble drill ([`scramble_drill`]).
+//!   scramble drill ([`scramble_drill`]). While he's still in the pocket
+//!   after a few seconds (`WORK_AT`), receivers whose routes are run don't
+//!   stand and wait: they work to open grass ([`work_open`]).
 //! - Read: he works the concept's progression in order. He gets to each
 //!   receiver when that route is designed to come open (a beat early, to
 //!   throw with anticipation). For the receiver he's on, he asks the
@@ -86,10 +88,10 @@ use crate::agents;
 use crate::events::EventKind;
 use crate::math::Vec2;
 use crate::passing::{self, ThrowPlan};
-use crate::play::{Job, Play};
+use crate::play::{GOAL_OFFENSE, Job, Play};
 use crate::playbook::{OffensePlay, PASS_CONCEPTS, PassTrick, RouteKind};
 use crate::players::DEFENSE;
-use crate::units::{DT, FIELD_WIDTH};
+use crate::units::{DT, FIELD_WIDTH, seconds_to_ticks};
 
 /// Seconds to hit at which the QB starts moving in the pocket.
 /// The average player's; each has his own (`Skills::feel`).
@@ -148,6 +150,18 @@ const DRILL_SETTLED: f32 = 1.5;
 const DRILL_SLIDE: f32 = 7.0;
 const DRILL_SHORT: f32 = 6.0;
 const DRILL_DEEP: f32 = 16.0;
+/// Working open: from `WORK_AT` seconds after the snap, and `WORK_WAIT`
+/// after his route was to come open, a receiver who has settled moves
+/// `WORK_STEP` yards to the spot nearby with the most room, if it beats
+/// where he is by `WORK_GAIN` yards (less for a better route runner). Room
+/// is the distance to the nearest defender (a teammate counts double), as
+/// far as `WORK_ROOM`; he looks again every `WORK_AGAIN` seconds.
+const WORK_AT: f32 = 2.6;
+const WORK_WAIT: f32 = 0.4;
+const WORK_STEP: f32 = 5.0;
+const WORK_GAIN: f32 = 1.0;
+const WORK_ROOM: f32 = 9.0;
+const WORK_AGAIN: f32 = 0.7;
 /// Score cost per yard moved (escaping, less), and how much better a spot
 /// must be to move.
 const MOVE_COST: f32 = 0.08;
@@ -304,6 +318,8 @@ pub(crate) fn think(p: &mut Play) {
         if p.extending {
             roll(p, me);
             scramble_drill(p, me);
+        } else if t >= WORK_AT {
+            work_open(p, t);
         }
     }
     let late = if p.extending {
@@ -633,6 +649,68 @@ fn scramble_drill(p: &mut Play, me: Vec2) {
             .clamp(ROLL_SIDELINE * 0.3, FIELD_WIDTH - ROLL_SIDELINE * 0.3);
         route.extend_to(Vec2::new(x, y));
         p.drilled |= 1 << r;
+    }
+}
+
+/// A few seconds in with the passer still in the pocket, each receiver who
+/// has run his route and settled looks for open grass (the `WORK_*` knobs)
+/// and goes there, instead of standing covered.
+fn work_open(p: &mut Play, t: f32) {
+    let los = p.los_x();
+    for k in 0..p.progression.len() {
+        let r = p.progression[k];
+        if p.tick < p.worked[r] {
+            continue;
+        }
+        let pos = p.players.pos[r];
+        let Job::Route { route, next, .. } = &p.job[r] else {
+            continue;
+        };
+        let last = route.points.len() - 1;
+        if *next < last
+            || pos.distance(route.points[last]) > DRILL_SETTLED
+            || t < route.kind.open_at() + WORK_WAIT
+            || matches!(route.kind, RouteKind::Screen | RouteKind::Tunnel)
+        {
+            continue;
+        }
+        let room = |at: Vec2| {
+            let foe = DEFENSE.map(|d| p.players.pos[d].distance(at));
+            let friend = p
+                .progression
+                .iter()
+                .filter(|&&o| o != r)
+                .map(|&o| 0.5 * p.players.pos[o].distance(at));
+            foe.chain(friend).fold(WORK_ROOM, f32::min)
+        };
+        const DIAGONAL: f32 = core::f32::consts::FRAC_1_SQRT_2;
+        let best = [
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (DIAGONAL, DIAGONAL),
+            (DIAGONAL, -DIAGONAL),
+            (-DIAGONAL, DIAGONAL),
+            (-DIAGONAL, -DIAGONAL),
+        ]
+        .into_iter()
+        .map(|(x, y)| pos + Vec2::new(x, y) * WORK_STEP)
+        .filter(|at| {
+            at.x > los + 1.0
+                && at.x < GOAL_OFFENSE + 8.0
+                && (ROLL_SIDELINE * 0.5..FIELD_WIDTH - ROLL_SIDELINE * 0.5).contains(&at.y)
+        })
+        .map(|at| (room(at), at))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+        let need = WORK_GAIN * (1.5 - p.players.skills[r].route);
+        let Some((_, to)) = best.filter(|(there, _)| *there > room(pos) + need) else {
+            continue;
+        };
+        if let Job::Route { route, .. } = &mut p.job[r] {
+            route.extend_to(to);
+        }
+        p.worked[r] = p.tick + seconds_to_ticks(WORK_AGAIN);
     }
 }
 

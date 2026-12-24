@@ -16,8 +16,9 @@
 //!     score.
 //!   - All-League first and second teams: the best at each starting slot
 //!     (`ALL_LEAGUE`), then the next as many: skill players and defenders
-//!     by their scores, linemen, kickers and punters by OVR among regulars
-//!     (`REGULAR` of their team's snaps) and kicking numbers.
+//!     by their scores, linemen by `block_score` (two tackles, two guards
+//!     and a center, each among regulars: `REGULAR` of their team's
+//!     snaps), kickers and punters by kicking numbers.
 //! - Percentiles: where a player's rating sits among every generated
 //!   player at his position (the league and the draft pool).
 //! - Players of the week ([`week_score`]): `offense_score` for offensive
@@ -29,25 +30,27 @@ use serde::{Deserialize, Serialize};
 use sim::player_stats::PlayerLine;
 use sim::players::Position;
 
-use crate::player::Player;
-use crate::ratings::Attr;
+use crate::player::{Player, label_of};
+use crate::ratings::{Attr, Style};
 
 const MVP_WIN: f32 = 8.0;
 const MVP_PASSER: f32 = 1.5;
-const RUNNERS_UP: usize = 2;
+const RUNNERS_UP: usize = 4;
 const REGULAR: f32 = 0.5;
-const ALL_LEAGUE: [(Position, usize); 11] = [
-    (Position::Qb, 1),
-    (Position::Rb, 1),
-    (Position::Wr, 3),
-    (Position::Te, 1),
-    (Position::Ol, 5),
-    (Position::Dl, 4),
-    (Position::Lb, 3),
-    (Position::Cb, 2),
-    (Position::S, 2),
-    (Position::K, 1),
-    (Position::P, 1),
+const ALL_LEAGUE: [(Position, Option<Style>, usize); 13] = [
+    (Position::Qb, None, 1),
+    (Position::Rb, None, 1),
+    (Position::Wr, None, 3),
+    (Position::Te, None, 1),
+    (Position::Ol, Some(Style::Tackle), 2),
+    (Position::Ol, Some(Style::Guard), 2),
+    (Position::Ol, Some(Style::Center), 1),
+    (Position::Dl, None, 4),
+    (Position::Lb, None, 3),
+    (Position::Cb, None, 2),
+    (Position::S, None, 2),
+    (Position::K, None, 1),
+    (Position::P, None, 1),
 ];
 
 pub type SeasonStats = BTreeMap<u32, PlayerLine>;
@@ -92,6 +95,17 @@ pub const DEFENSE_POINTS: [(&str, f32); 9] = [
 pub const KICKER_POINTS: [(&str, f32); 3] =
     [("fg_made", 5.0), ("fg_attempts", -2.0), ("xp_made", 1.0)];
 
+/// An offensive lineman's points: a little for every block, and what each
+/// kind of lost one costs. An average regular comes out around 7 a game.
+pub const BLOCK_POINTS: [(&str, f32); 6] = [
+    ("pass_blocks", 0.35),
+    ("run_blocks", 0.35),
+    ("pass_blocks_lost", -1.0),
+    ("run_blocks_lost", -1.0),
+    ("pressures_allowed", -1.0),
+    ("sacks_allowed", -3.0),
+];
+
 /// A stat of a line by its name in the points tables.
 fn stat(l: &PlayerLine, name: &str) -> f32 {
     match name {
@@ -104,6 +118,12 @@ fn stat(l: &PlayerLine, name: &str) -> f32 {
         "receiving_tds" => l.receiving_tds as f32,
         "receptions" => l.receptions as f32,
         "fumbles_lost" => l.fumbles_lost as f32,
+        "pass_blocks" => l.pass_blocks as f32,
+        "pass_blocks_lost" => l.pass_blocks_lost as f32,
+        "run_blocks" => l.run_blocks as f32,
+        "run_blocks_lost" => l.run_blocks_lost as f32,
+        "pressures_allowed" => l.pressures_allowed as f32,
+        "sacks_allowed" => l.sacks_allowed as f32,
         "tackles" => l.tackles as f32,
         "tackles_for_loss" => l.tackles_for_loss as f32,
         "sacks" => l.sacks as f32,
@@ -131,6 +151,11 @@ pub fn offense_score(l: &PlayerLine) -> f32 {
 
 pub fn defense_score(l: &PlayerLine) -> f32 {
     points(&DEFENSE_POINTS, l)
+}
+
+/// An offensive lineman's blocking.
+pub fn block_score(l: &PlayerLine) -> f32 {
+    points(&BLOCK_POINTS, l)
 }
 
 /// How good a game (or a season) was: points for production at his side
@@ -257,6 +282,11 @@ pub struct Awards {
     /// the Year.
     #[serde(default)]
     pub mvp_runners_up: Vec<u32>,
+    /// The MVP race's scores, the winner's first: points (a passer's
+    /// × `MVP_PASSER`) plus `MVP_WIN` a team win. The other two awards go by
+    /// points alone.
+    #[serde(default)]
+    pub mvp_scores: Vec<f32>,
     #[serde(default)]
     pub offensive_runners_up: Vec<u32>,
     #[serde(default)]
@@ -279,13 +309,13 @@ fn ranked<'a>(
     candidates: impl Iterator<Item = (&'a Player, &'a PlayerLine)>,
     score: impl Fn(&Player, &PlayerLine) -> f32,
     n: usize,
-) -> Vec<u32> {
+) -> Vec<(u32, f32)> {
     let mut all: Vec<(f32, u32)> = candidates
         .map(|(p, l)| (score(p, l), p.id))
         .filter(|(s, _)| *s > 0.0)
         .collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    all.into_iter().take(n).map(|(_, id)| id).collect()
+    all.into_iter().take(n).map(|(s, id)| (id, s)).collect()
 }
 
 /// The season's awards. `wins[team]` and `team_snaps[team]` (offense and
@@ -337,7 +367,7 @@ pub fn awards(
         },
         1 + RUNNERS_UP,
     );
-    let mvp = mvps.first().copied();
+    let mvp = mvps.first().map(|m| m.0);
     let offensive = ranked(
         with().filter(|(p, _)| Some(p.id) != mvp),
         off,
@@ -355,15 +385,16 @@ pub fn awards(
         mine.1 > 0 && mine.0 as f32 >= REGULAR * mine.1 as f32
     };
     let (mut all_league, mut second_team) = (Vec::new(), Vec::new());
-    for (position, n) in ALL_LEAGUE {
+    for (position, style, n) in ALL_LEAGUE {
         let mut ranked: Vec<(f32, u32)> = with()
-            .filter(|(p, _)| p.position == position)
+            .filter(|(p, _)| p.position == position && (style.is_none() || p.style == style))
             .map(|(p, l)| {
                 let ovr = f32::from(p.ovr());
                 let s = match position {
                     Position::Ol => {
+                        // OVR settles near ties, as for defenders.
                         if regular(p, l) {
-                            ovr
+                            (block_score(l) + ovr / 10.0).max(0.1)
                         } else {
                             0.0
                         }
@@ -395,18 +426,20 @@ pub fn awards(
             } else {
                 &mut second_team
             };
-            team.push((position.label().to_string(), id));
+            team.push((label_of(position, style).to_string(), id));
         }
     }
+    let ids = |race: Vec<(u32, f32)>| race.into_iter().skip(1).map(|x| x.0).collect();
     Awards {
         mvp,
-        offensive_player: offensive.first().copied(),
-        defensive_player: defensive.first().copied(),
+        offensive_player: offensive.first().map(|x| x.0),
+        defensive_player: defensive.first().map(|x| x.0),
         all_league,
         second_team,
-        mvp_runners_up: mvps.into_iter().skip(1).collect(),
-        offensive_runners_up: offensive.into_iter().skip(1).collect(),
-        defensive_runners_up: defensive.into_iter().skip(1).collect(),
+        mvp_scores: mvps.iter().map(|m| m.1).collect(),
+        mvp_runners_up: ids(mvps),
+        offensive_runners_up: ids(offensive),
+        defensive_runners_up: ids(defensive),
     }
 }
 

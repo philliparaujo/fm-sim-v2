@@ -365,7 +365,7 @@ impl Skills {
             S => (0.62, 0.92, 2.65, 3.8, 0.22, 0.28, 0.0),
         };
         let (arm, accuracy) = match position {
-            Qb => (26.5, 0.04),
+            Qb => (26.5, 0.0415),
             _ => (19.0, 0.08),
         };
         // (power, finesse, pass_block, run_block, shed, vision, diagnose, scramble)

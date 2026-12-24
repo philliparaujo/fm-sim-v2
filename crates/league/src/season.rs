@@ -230,12 +230,24 @@ impl Run {
         let mut players = team::base_rosters(&mut teams, &mut next_id, &mut rng);
         let picks = config.teams * config.draft_rounds;
         let prospects = team::prospects(picks, &mut next_id, &mut rng);
-        let pool = prospects.iter().map(|p| p.id).collect();
+        let mut pool: Vec<u32> = prospects.iter().map(|p| p.id).collect();
+        if config.empty_rosters {
+            // Everyone goes back in the pool: the league's talent is the
+            // same, and nobody starts with any of it.
+            for p in &mut players {
+                p.team = None;
+                p.number = 0;
+                pool.push(p.id);
+            }
+            for t in &mut teams {
+                t.roster.clear();
+            }
+        }
         players.extend(prospects);
         let schedule = schedule::generate(&config, &mut Pcg32::derive(seed, SCHEDULE));
         let draft = Draft::new(
             config.teams,
-            config.draft_rounds,
+            config.total_rounds(),
             pool,
             &mut Pcg32::derive(seed, DRAFT),
         );
@@ -303,6 +315,21 @@ impl Run {
             t.emblem = names::emblem(&t.nickname).to_string();
             t.pattern = names::PATTERNS[t.id % names::PATTERNS.len()];
         }
+        // Or from when awards kept fewer runners-up and no scores.
+        if run.awards.as_ref().is_some_and(|a| a.mvp_scores.is_empty()) {
+            let fresh = run.compute_awards();
+            if let Some(a) = &mut run.awards {
+                a.mvp = fresh.mvp;
+                a.mvp_runners_up = fresh.mvp_runners_up;
+                a.mvp_scores = fresh.mvp_scores;
+                a.offensive_player = fresh.offensive_player;
+                a.offensive_runners_up = fresh.offensive_runners_up;
+                a.defensive_player = fresh.defensive_player;
+                a.defensive_runners_up = fresh.defensive_runners_up;
+            }
+        }
+        // Or from when most had a pattern.
+        team::mostly_plain(&mut run.teams);
         Ok(run)
     }
 
@@ -400,16 +427,80 @@ impl Run {
             .player(player)
             .map(|p| p.position)
             .ok_or("no such player")?;
-        if !draft::allowed(&self.roster(t), position) {
-            return Err(format!("your {} group is full", position.label()));
+        if let Some(why) = self.draft_block(t, position) {
+            return Err(why);
         }
         Ok(self.take(t, player))
+    }
+
+    /// Why team `t` can't take a `position` now: the group is at its cap
+    /// or, in a draft from empty rosters, it needs its picks left for the spots it has to fill (a base
+    /// roster's), or the ones left are all needed by teams short of theirs.
+    /// So every team always ends with at least a base roster.
+    pub fn draft_block(&self, t: usize, position: Position) -> Option<String> {
+        if !draft::allowed(&self.roster(t), position) {
+            return Some(format!("your {} group is full", position.label()));
+        }
+        if !self.config.empty_rosters {
+            return None;
+        }
+        let short = |team: usize, p: Position| {
+            let have = self.roster(team).iter().filter(|x| x.position == p).count();
+            team::base_count(p).saturating_sub(have)
+        };
+        if short(t, position) > 0 {
+            return None;
+        }
+        let missing: Vec<(Position, usize)> = Position::ALL
+            .into_iter()
+            .map(|p| (p, short(t, p)))
+            .filter(|&(_, n)| n > 0)
+            .collect();
+        let left = self.draft.order[self.draft.picks.len()..]
+            .iter()
+            .filter(|&&x| x == t)
+            .count();
+        if missing.iter().map(|m| m.1).sum::<usize>() >= left {
+            let list: Vec<String> = missing
+                .iter()
+                .map(|(p, n)| format!("{n} {}", p.label()))
+                .collect();
+            return Some(format!(
+                "your last {left} picks have to fill your roster: {}",
+                list.join(", ")
+            ));
+        }
+        let supply = self
+            .pool()
+            .iter()
+            .filter(|p| p.position == position)
+            .count();
+        let demand: usize = (0..self.teams.len()).map(|o| short(o, position)).sum();
+        (supply <= demand).then(|| {
+            format!(
+                "you have enough at {}, and the ones left are needed by teams short of theirs",
+                position.label()
+            )
+        })
+    }
+
+    /// The CPU's choice for team `t` from the players it may take.
+    fn choose(&self, t: usize) -> Option<u32> {
+        let mut pool = self.pool();
+        if self.config.empty_rosters {
+            let open: Vec<bool> = Position::ALL
+                .into_iter()
+                .map(|p| self.draft_block(t, p).is_none())
+                .collect();
+            pool.retain(|p| open[p.position as usize]);
+        }
+        draft::choose(&self.roster(t), self.teams[t].strategy, &pool)
     }
 
     /// The best pick for the team on the clock, by its strategy.
     pub fn suggest(&self) -> Option<u32> {
         let t = self.draft.on_clock()?;
-        draft::choose(&self.roster(t), self.teams[t].strategy, &self.pool())
+        self.choose(t)
     }
 
     /// Finishes the draft, picking for the human team too.
@@ -427,8 +518,7 @@ impl Run {
     }
 
     fn cpu_pick(&mut self, t: usize) -> Option<Pick> {
-        let choice = draft::choose(&self.roster(t), self.teams[t].strategy, &self.pool());
-        match choice {
+        match self.choose(t) {
             Some(id) => Some(self.take(t, id)),
             None => {
                 // Nobody fits under the caps: the team passes.
@@ -897,14 +987,30 @@ impl Run {
     /// for each team that played.
     pub fn players_of_week(&self) -> Option<WeekHonors> {
         let last = self.results.last()?;
+        Some(self.honors_of(last.week, last.round))
+    }
+
+    /// Every week's (and playoff round's) honors so far, in order, from the
+    /// box scores.
+    pub fn weekly_honors(&self) -> Vec<WeekHonors> {
+        let mut weeks: Vec<(usize, Option<u8>)> =
+            self.results.iter().map(|g| (g.week, g.round)).collect();
+        weeks.dedup();
+        weeks
+            .into_iter()
+            .map(|(week, round)| self.honors_of(week, round))
+            .collect()
+    }
+
+    fn honors_of(&self, week: usize, round: Option<u8>) -> WeekHonors {
         let games: Vec<&GameResult> = self
             .results
             .iter()
-            .filter(|g| g.week == last.week && g.round == last.round)
+            .filter(|g| g.week == week && g.round == round)
             .collect();
-        let label = match last.round {
+        let label = match round {
             Some(r) => self.config.round_label(usize::from(r)),
-            None => format!("Week {}", last.week + 1),
+            None => format!("Week {}", week + 1),
         };
         struct Scored {
             score: f32,
@@ -955,11 +1061,11 @@ impl Run {
             }
         }
         teams.sort_by_key(|x| x.0);
-        Some(WeekHonors {
+        WeekHonors {
             label,
             league,
             teams,
-        })
+        }
     }
 
     /// Plays weeks until the season is over.
@@ -1445,6 +1551,63 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_from_nothing_fills_every_roster() {
+        for (teams, rounds, seed) in [(8, 4, 1), (12, 9, 2), (32, 15, 3)] {
+            let config = LeagueConfig {
+                empty_rosters: true,
+                ..LeagueConfig::sized(teams, rounds).unwrap()
+            };
+            let mut run = Run::with_config(seed, Some(0), config);
+            assert!(run.teams.iter().all(|t| t.roster.is_empty()));
+            assert_eq!(run.pool().len(), run.players.len());
+            // The human hoards quarterbacks, then takes whoever he can.
+            let mut refused = 0;
+            while run.stage == Stage::Draft {
+                run.draft_until_human();
+                if run.stage != Stage::Draft {
+                    break;
+                }
+                let pool: Vec<u32> = run.pool().iter().map(|p| p.id).collect();
+                let qb = run
+                    .pool()
+                    .iter()
+                    .find(|p| p.position == Position::Qb)
+                    .map(|p| p.id);
+                let took = qb
+                    .into_iter()
+                    .chain(pool)
+                    .any(|id| match run.draft_pick(id) {
+                        Ok(_) => true,
+                        Err(_) => {
+                            refused += 1;
+                            false
+                        }
+                    });
+                assert!(took, "nobody he can take");
+            }
+            assert!(refused > 0);
+            for t in 0..teams {
+                let roster = run.roster(t);
+                assert_eq!(roster.len(), team::BASE_SIZE + rounds, "team {t}");
+                for (p, n) in team::BASE {
+                    let have = roster.iter().filter(|x| x.position == p).count();
+                    assert!(have >= n && have <= team::cap(p), "team {t}: {have} {p:?}");
+                }
+            }
+            // The teams the CPU built are close to each other.
+            let s: Vec<f32> = (1..teams)
+                .map(|t| team::strength(run.roster(t).into_iter()))
+                .collect();
+            let (lo, hi) = s
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+            println!("{teams} teams: strength {lo:.1} to {hi:.1}");
+            assert!(hi - lo < 9.0, "strengths {s:?}");
+            run.sim_week().unwrap();
+        }
+    }
+
+    #[test]
     fn a_full_run_goes_from_the_draft_to_a_champion() {
         let mut run = Run::new(11, Some(0));
         let made = run.draft_until_human();
@@ -1476,6 +1639,40 @@ mod tests {
         let awards = run.awards.as_ref().unwrap();
         assert!(awards.mvp.is_some() && awards.defensive_player.is_some());
         assert_eq!(awards.all_league.len(), 24);
+        assert_eq!(awards.mvp_runners_up.len(), 4);
+        assert_eq!(awards.mvp_scores.len(), 5);
+        assert!(awards.mvp_scores.windows(2).all(|w| w[0] >= w[1]));
+        // A save from before the scores gets them back, and the same MVP.
+        let mut old = run.clone();
+        let a = old.awards.as_mut().unwrap();
+        a.mvp_scores.clear();
+        a.mvp_runners_up.truncate(2);
+        assert_eq!(Run::load(&old.save()).unwrap().awards, run.awards);
+        // Every week and playoff round has its players of the week.
+        let honors = run.weekly_honors();
+        assert_eq!(honors.len(), 14 + 2);
+        assert!(honors.iter().all(|h| h.league.len() == 2));
+        assert_eq!(honors.last(), run.players_of_week().as_ref());
+        // Linemen are picked by their blocking, which follows their OVR.
+        let line: Vec<(f32, &PlayerLine)> = run
+            .season
+            .values()
+            .filter(|l| l.pass_blocks + l.run_blocks > 500)
+            .filter_map(|l| Some((f32::from(run.player(l.id)?.ovr()), l)))
+            .collect();
+        let n = line.len() as f32;
+        let mean = |f: &dyn Fn(f32, &PlayerLine) -> f32| {
+            line.iter().map(|(o, l)| f(*o, l)).sum::<f32>() / n
+        };
+        let (mo, ms) = (mean(&|o, _| o), mean(&|_, l| stats::block_score(l)));
+        let cov = mean(&|o, l| (o - mo) * (stats::block_score(l) - ms));
+        let r = cov
+            / (mean(&|o, _| (o - mo).powi(2)) * mean(&|_, l| (stats::block_score(l) - ms).powi(2)))
+                .sqrt();
+        println!("OL: {n} regulars, mean score {ms:.0}, r with OVR {r:.2}");
+        assert!(r > 0.3, "blocking follows OVR: {r}");
+        let count = |s: &str| awards.all_league.iter().filter(|(p, _)| p == s).count();
+        assert_eq!([count("OT"), count("OG"), count("C")], [2, 2, 1]);
         let table = run.standings();
         assert_eq!(table.iter().map(Standing::games).sum::<u32>(), 2 * 84);
         assert!(table[0].pct() >= table[11].pct());

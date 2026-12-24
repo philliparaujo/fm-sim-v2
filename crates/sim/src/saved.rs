@@ -9,15 +9,16 @@
 //!
 //! What makes a play worth saving is [`rating`]: yards gained, points
 //! scored, takeaways (more in the red zone) and sacks (a strip sack is
-//! both), the moves and broken tackles that beat a defender, all scaled up
-//! when the game is close late, and again for a play that ties it, takes
-//! the lead, or takes the ball from a team trying to. A game keeps its
+//! both), the moves and broken tackles that beat a defender, and how long a
+//! scrimmage play stayed alive; all scaled up a little when the game is
+//! close late, and again for a play that ties it, takes the lead, or takes
+//! the ball from a team trying to. The screens show it as the play's points. A game keeps its
 //! best `KEEP` plays rated at least `MIN_RATING` (`Game::saved`, when the
 //! game's `highlights` config is on).
 //!
 //! Tuning knobs: the rating's weights (`PER_YARD`, `TOUCHDOWN`, `SCORE`,
-//! `TAKEAWAY`, `POINTS_OFF`, `SACK`, `ESCAPE`), its late-game factors (`CLOSE`,
-//! `CLOSE_MARGIN`, `LEAD_CHANGE`, `TWO_MINUTE`), `MIN_RATING` and `KEEP`.
+//! `TAKEAWAY`, `POINTS_OFF`, `SACK`, `ESCAPE`, `BROKE_FREE`, `LONG_PLAY`, `PER_SECOND`,
+//! `MAX_SECONDS`), its late-game factors (`CLOSE`, `CLOSE_MARGIN`, `LEAD_CHANGE`, `TWO_MINUTE`), `MIN_RATING` and `KEEP`.
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +31,7 @@ use crate::playbook::{DefenseCall, OffenseCall};
 use crate::players::{ON_FIELD, Physical};
 use crate::rng::Pcg32;
 use crate::skills::{Profile, Skills};
+use crate::units::TICK_HZ;
 use crate::world::{Board, Replay};
 
 const PER_YARD: f32 = 0.5;
@@ -41,15 +43,22 @@ const TAKEAWAY: f32 = 18.0;
 const POINTS_OFF: f32 = 10.0;
 const SACK: f32 = 8.0;
 /// Each move or broken tackle that beat a defender.
-const ESCAPE: f32 = 5.0;
+const ESCAPE: f32 = 7.0;
+/// Breaking out of a pile.
+const BROKE_FREE: f32 = 9.0;
+/// Each second a run or pass lasted past `LONG_PLAY` (about an average
+/// play), up to `MAX_SECONDS` of them.
+const PER_SECOND: f32 = 2.0;
+const LONG_PLAY: f32 = 4.0;
+const MAX_SECONDS: f32 = 8.0;
 /// The 4th quarter or overtime with the margin at the snap within
 /// `CLOSE_MARGIN`.
-const CLOSE: f32 = 1.25;
+const CLOSE: f32 = 1.12;
 const CLOSE_MARGIN: i32 = 8;
 /// A play that ties the game or puts the team ahead, late and close.
-const LEAD_CHANGE: f32 = 1.2;
+const LEAD_CHANGE: f32 = 1.12;
 /// The last two minutes of the 4th quarter or overtime, close.
-const TWO_MINUTE: f32 = 1.1;
+const TWO_MINUTE: f32 = 1.05;
 pub const MIN_RATING: f32 = 15.0;
 pub const KEEP: usize = 3;
 
@@ -90,11 +99,24 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
     if r.outcome == Outcome::Sack || strip {
         v += SACK;
     }
-    let escapes = events
-        .iter()
-        .filter(|e| matches!(e.kind, EventKind::Duel { result, .. } if result == "escaped" || result == "broke free"))
-        .count();
-    v += ESCAPE * escapes as f32;
+    for e in events {
+        v += match e.kind {
+            EventKind::Duel {
+                result: "escaped", ..
+            } => ESCAPE,
+            EventKind::Duel {
+                result: "broke free",
+                ..
+            } => BROKE_FREE,
+            _ => 0.0,
+        };
+    }
+    if matches!(r.kind, PlayKind::Pass | PlayKind::Run) && r.outcome != Outcome::Incomplete {
+        let seconds = events
+            .last()
+            .map_or(0.0, |e| e.tick as f32 / TICK_HZ as f32);
+        v += PER_SECOND * (seconds - LONG_PLAY).clamp(0.0, MAX_SECONDS);
+    }
     let late = r.period >= 4;
     let margin = i32::from(r.before[0]) - i32::from(r.before[1]);
     if late && margin.abs() <= CLOSE_MARGIN {
@@ -443,6 +465,7 @@ mod tests {
             outcome,
             yards,
             turnover: outcome == Outcome::FumbleLost,
+            return_yards: 0.0,
         }
     }
 
@@ -461,6 +484,22 @@ mod tests {
             rating(&strip, &events),
             rating(&run, &[])
         );
+    }
+
+    #[test]
+    fn a_long_play_outrates_a_quick_clutch_one() {
+        let ev = |tick| Event {
+            tick,
+            kind: EventKind::Fumble { carrier: 0, by: 12 },
+        };
+        let run = record(PlayKind::Run, Outcome::Tackle, 30.0, 30.0);
+        let long = rating(&run, &[ev(300)]);
+        let mut clutch = run.clone();
+        clutch.period = 4;
+        clutch.seconds = 60.0;
+        assert!(rating(&clutch, &[ev(90)]) > rating(&run, &[ev(90)]));
+        assert!(long > rating(&clutch, &[ev(90)]));
+        assert_eq!(rating(&run, &[ev(3000)]), 15.0 + PER_SECOND * MAX_SECONDS);
     }
 
     #[test]

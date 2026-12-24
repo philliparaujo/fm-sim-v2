@@ -475,6 +475,9 @@ pub struct PlayRecord {
     pub yards: f32,
     /// An interception or a lost fumble.
     pub turnover: bool,
+    /// Yards a kick was run back.
+    #[serde(default)]
+    pub return_yards: f32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1373,6 +1376,7 @@ impl Game {
             outcome: r.outcome,
             yards: r.yards,
             turnover: matches!(r.outcome, Outcome::Interception | Outcome::FumbleLost),
+            return_yards: r.kick.map_or(0.0, |k| k.return_yards),
         });
         if let (Some((index, setup)), Some(board)) = (self.snap.take(), board) {
             let record = self.log.last().expect("just logged").clone();

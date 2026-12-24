@@ -1391,22 +1391,25 @@ pub const RETIRED_COLORS: &[(&str, (&str, &str))] = &[
     ("#1b5e20", ("#7fb3d5", "#0b1f3a")),
 ];
 
-/// How a team's second color goes on its uniform. Each leaves most of the
-/// jersey in the first color, so the two sides stay easy to tell apart.
+/// How a team's second color goes on its uniform, round the player's body.
+/// Most teams are solid (`team::mostly_plain`). Each leaves most of the
+/// body in the first color, so the two sides stay easy to tell apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Pattern {
     #[default]
     Solid,
-    /// One stripe down the middle.
+    /// One band around the body.
     Stripe,
     /// Two thin ones.
     Twin,
-    /// Trim around the edge.
+    /// Trim at the shoulders and the hem.
     Rim,
-    /// A diagonal band.
+    /// Diagonal bands.
     Sash,
+    /// A zigzag.
     Chevron,
+    /// A row of stars.
     Stars,
 }
 

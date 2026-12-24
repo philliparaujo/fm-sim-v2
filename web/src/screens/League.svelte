@@ -27,6 +27,7 @@
     type Schedule,
     type Session,
     type Standing,
+    type WeekHonors,
   } from "../lib/league";
 
   type Tab = "standings" | "schedule" | "stats" | "awards";
@@ -48,6 +49,10 @@
   const detailTeam = $derived(detail === null ? null : (session.teams[session.names[String(detail)]?.[3] ?? -1] ?? null));
   const playoffGames = $derived(scores.map((s, i) => [s, i] as const).filter(([s]) => s[1] !== null));
   const bracket = $derived(st.roundLabels.map((_, round) => playoffGames.filter(([s]) => s[1] === round)));
+  /** Every week's Offensive and Defensive Players of the Week, latest first. */
+  const honors = $derived(
+    after(rev, () => (tab === "awards" ? parse<[string, WeekHonors["league"]][]>(session.league.weeklyHonors()).reverse() : [])),
+  );
   const seedOf = (t: number) => session.seedOf(t);
   /** The round being played: its games [home, away], and the seeds resting. */
   const next = $derived(st.stage === "Playoffs" ? after(rev, () => upcoming(session)) : []);
@@ -116,6 +121,8 @@
     const n = session.names[String(id)];
     return l && n ? points(l, n[2]) : 0;
   };
+  /** What award `k` was ranked by: the MVP score, or his points. */
+  const awardPts = (k: string, id: number, place: number) => (k === "mvp" ? (awards?.mvp_scores[place] ?? pts(id)) : pts(id));
 </script>
 
 <div class="league table">
@@ -239,7 +246,7 @@
               <button class="winner" class:me={t.id === session.human} onclick={() => (detail = id)}>
                 <span class="top"><TeamTag team={t} /> <b>{n[0]}</b> <span class="muted">{n[2]}</span> <Ovr ovr={n[4]} pct={n[5]} size="0.8rem" /></span>
                 <span class="line muted">{seasonLines.get(id) ? statLine(seasonLines.get(id) as PlayerLine) : ""}</span>
-                <span class="fp"><b>{pts(id).toFixed(1)}</b> pts</span>
+                <span class="fp"><b>{awardPts(k, id, 0).toFixed(1)}</b> pts{#if k === "mvp"}&nbsp;<small class="muted" title="A quarterback's points count 1.5 times, and every team win adds 8">with wins and QB bonus</small>{/if}</span>
               </button>
             {:else}
               <span class="muted">—</span>
@@ -252,7 +259,7 @@
                   <TeamTag team={session.teams[rn[3]]} />
                   <span class="nm">{rn[0]}</span>
                   <span class="muted">{rn[2]}</span>
-                  <span class="fp muted">{pts(rid).toFixed(1)}</span>
+                  <span class="fp muted">{awardPts(k, rid, j + 1).toFixed(1)}</span>
                 </button>
               {/if}
             {/each}
@@ -288,15 +295,41 @@
             {/each}
             <p class="muted small"><i class="key first"></i> first team <i class="key second"></i> second team</p>
           </section>
+          {@render weekHonors()}
           {@render seasonPlays()}
         </div>
       </div>
     {:else}
       <section class="felt-panel"><p class="muted">Awards are handed out when the season ends.</p></section>
+      {@render weekHonors()}
       {@render seasonPlays()}
     {/if}
   {/if}
 </div>
+
+{#snippet weekHonors()}
+  {#if honors.length}
+    <section class="felt-panel plays">
+      <h2 class="bc">Players of the week</h2>
+      {#each honors as [label, league] (label)}
+        <div class="week-honors">
+          <h3 class="bc">{label}</h3>
+          {#each league as [award, id, l] (award)}
+            {@const n = session.names[String(id)]}
+            {#if n}
+              <button class="who" class:me={n[3] === session.human} onclick={() => (detail = id)}>
+                <TeamTag team={session.teams[n[3]]} />
+                <b>{n[0]}</b> <span class="muted">{n[2]}</span>
+                <span class="line muted">{statLine(l)}</span>
+                <span class="fp"><b>{points(l, n[2]).toFixed(1)}</b> pts</span>
+              </button>
+            {/if}
+          {/each}
+        </div>
+      {/each}
+    </section>
+  {/if}
+{/snippet}
 
 {#snippet seasonPlays()}
   {#if plays.length}
@@ -305,7 +338,7 @@
       {#each plays as p, k (p.i)}
         <PlayItem
           team={session.teams[p.team]}
-          rank={k + 1}
+          rank={k + 1} points={p.rating}
           reason={p.reason}
           when={p.label}
           summary={namedSummary(session, p.record.summary, p.roles)}
@@ -356,6 +389,21 @@
     margin: 0 0 0.4rem;
     color: var(--gold);
     font-size: 0.95rem;
+  }
+  .week-honors {
+    padding: 0.35rem 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .week-honors h3 {
+    margin: 0;
+    font-size: 0.8rem;
+  }
+  .week-honors b {
+    white-space: nowrap;
+  }
+  .week-honors .fp {
+    margin-left: auto;
+    white-space: nowrap;
   }
   .divs {
     display: grid;

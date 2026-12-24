@@ -31,7 +31,11 @@
   const draft = $derived(after(rev, () => parse<DraftView>(session.league.draft())));
   const onClock = $derived(st.onClock);
   const myTurn = $derived(st.stage === "Draft" && onClock === session.human);
-  const filtered = $derived(draft.pool.filter((p) => filter === "All" || p.group === filter || p.position === filter));
+  /** Every prospect's card. Drafting doesn't change them, so they're read once. */
+  // svelte-ignore state_referenced_locally
+  const cards = new Map(parse<PlayerView[]>(session.league.draftPool()).map((p) => [p.id, p]));
+  const left = $derived(draft.pool.map((id) => cards.get(id)).filter((p): p is PlayerView => p !== undefined));
+  const filtered = $derived(left.filter((p) => filter === "All" || p.group === filter || p.position === filter));
   const pool = $derived(filtered.slice(0, shown));
   const needOf = $derived(new Map(draft.needs.map((n) => [n.position, n])));
   const counts = $derived(POSITIONS.map((pos) => needOf.get(pos)).filter((n): n is Need => n !== undefined));
@@ -47,7 +51,7 @@
     return parts.length ? parts.map((x) => x[0].toUpperCase() + x.slice(1)) : ["Could be better"];
   }
   const take_label = $derived.by(() => {
-    const p = draft.pool.find((x) => x.id === draft.suggestion);
+    const p = cards.get(draft.suggestion ?? 0);
     return p ? `${p.position} ${p.name}` : "";
   });
   const teams = $derived(Math.max(1, draft.order.length / Math.max(1, draft.rounds)));
@@ -231,7 +235,8 @@
               {#if myTurn}
                 <button
                   class="primary take"
-                  disabled={busy}
+                  disabled={busy || p.group in draft.blocked}
+                  title={draft.blocked[p.group] ?? ""}
                   onclick={(e) => {
                     e.stopPropagation();
                     void take(p.id);
@@ -242,7 +247,7 @@
           {/each}
         </div>
         {#if filtered.length > shown}
-          <button class="more" onclick={() => (shown += 60)}>Show more</button>
+          <button class="more" onclick={() => (shown += 60)}>Show more <span class="muted">({filtered.length - shown} left)</span></button>
         {/if}
       </section>
       <aside class="felt-panel">
@@ -285,10 +290,11 @@
 {#if detail !== null}
   <PlayerDetail league={session.league} id={detail} onclose={() => (detail = null)} list={filtered.map((p) => p.id)} onnav={(id) => (detail = id)}>
     {#snippet actions(p)}
-      {#if myTurn && draft.pool.some((x) => x.id === p.id)}
+      {#if myTurn && draft.pool.includes(p.id)}
         <button
           class="primary"
-          disabled={busy}
+          disabled={busy || p.group in draft.blocked}
+          title={draft.blocked[p.group] ?? ""}
           onclick={async () => {
             await take(p.id);
             detail = null;

@@ -11,6 +11,10 @@
 //! - A tackle for loss is a tackle of an offensive ball carrier on a play
 //!   from scrimmage that lost yards; a sack counts as one too.
 //! - Pass defenses are breakups, punch-outs and interceptions.
+//! - An offensive lineman has a pass block on every dropback and a run
+//!   block on every run; he loses it if a defender beats him within
+//!   `RUSH_WIN_WINDOW`. A pressure or a sack is charged to the last lineman
+//!   its rusher beat (to nobody if he came free).
 //! - Special-teams tackles count as tackles.
 //! - A 2-point try counts only as a snap (as in the team line).
 
@@ -19,8 +23,9 @@ use serde::{Deserialize, Serialize};
 use crate::events::{EventKind, Outcome, PlayKind, PlayResult};
 use crate::kicking::{KickKind, KickOutcome};
 use crate::personnel::Role;
-use crate::play::Play;
+use crate::play::{Play, RUSH_WIN_WINDOW};
 use crate::players::{ON_FIELD, Position};
+use crate::units::TICK_HZ;
 
 /// Zero fields are left out of the JSON (most of a line is zeros).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +81,22 @@ pub struct PlayerLine {
     pub yards_after_catch: f32,
     #[serde(skip_serializing_if = "zero")]
     pub drops: u32,
+    /// An offensive lineman's snaps pass blocking, and how many he lost
+    /// (beaten within 2.5 s).
+    #[serde(skip_serializing_if = "zero")]
+    pub pass_blocks: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub pass_blocks_lost: u32,
+    /// And run blocking (his man shed him within 2.5 s).
+    #[serde(skip_serializing_if = "zero")]
+    pub run_blocks: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub run_blocks_lost: u32,
+    /// Pressures and sacks by a rusher who had beaten him.
+    #[serde(skip_serializing_if = "zero")]
+    pub pressures_allowed: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub sacks_allowed: u32,
     #[serde(skip_serializing_if = "zero")]
     pub tackles: u32,
     #[serde(skip_serializing_if = "zero")]
@@ -184,6 +205,12 @@ impl PlayerLine {
         self.receiving_long = self.receiving_long.max(o.receiving_long);
         self.yards_after_catch += o.yards_after_catch;
         self.drops += o.drops;
+        self.pass_blocks += o.pass_blocks;
+        self.pass_blocks_lost += o.pass_blocks_lost;
+        self.run_blocks += o.run_blocks;
+        self.run_blocks_lost += o.run_blocks_lost;
+        self.pressures_allowed += o.pressures_allowed;
+        self.sacks_allowed += o.sacks_allowed;
         self.tackles += o.tackles;
         self.tackles_for_loss += o.tackles_for_loss;
         self.sacks += o.sacks;
@@ -235,6 +262,9 @@ pub fn credit(
     }
     if !counts {
         return;
+    }
+    if kick.is_none() && matches!(r.kind, PlayKind::Pass | PlayKind::Run) {
+        credit_blocks(lines, on, play, r);
     }
     let team = |slot: u8| on[usize::from(slot).min(ON_FIELD - 1)].0;
     let scrimmage = kick.is_none();
@@ -356,6 +386,68 @@ pub fn credit(
         c.rush_yards += r.yards;
         c.rush_long = c.rush_long.max(r.yards);
         c.rush_tds += u32::from(td);
+    }
+}
+
+/// The offensive linemen's blocks, won and lost.
+fn credit_blocks(lines: &mut [Vec<PlayerLine>; 2], on: &OnField, play: &Play, r: &PlayResult) {
+    let pass = r.kind == PlayKind::Pass || r.scramble;
+    let mut lineman = [false; ON_FIELD];
+    for slot in 0..11u8 {
+        let l = at(lines, on, slot);
+        if l.position == Some(Position::Ol) {
+            lineman[usize::from(slot)] = true;
+            if pass {
+                l.pass_blocks += 1;
+            } else {
+                l.run_blocks += 1;
+            }
+        }
+    }
+    // Who beat whom: the last lineman each rusher got past, and the
+    // linemen already charged with a loss.
+    let mut past: [Option<u8>; ON_FIELD] = [None; ON_FIELD];
+    let mut lost = [false; ON_FIELD];
+    for e in &play.events {
+        match e.kind {
+            EventKind::BeatBlock {
+                rusher: by,
+                blocker,
+                ..
+            }
+            | EventKind::Shed {
+                player: by,
+                blocker,
+            } => {
+                let b = usize::from(blocker);
+                if !lineman[b] {
+                    past[usize::from(by)] = None;
+                    continue;
+                }
+                past[usize::from(by)] = Some(blocker);
+                let quick = e.tick as f32 <= RUSH_WIN_WINDOW * TICK_HZ as f32;
+                if quick && !lost[b] {
+                    lost[b] = true;
+                    let l = at(lines, on, blocker);
+                    if pass {
+                        l.pass_blocks_lost += 1;
+                    } else {
+                        l.run_blocks_lost += 1;
+                    }
+                }
+            }
+            EventKind::Pressure { by } if pass => {
+                if let Some(b) = past[usize::from(by)] {
+                    at(lines, on, b).pressures_allowed += 1;
+                }
+            }
+            EventKind::Sack { by, .. } => {
+                if let Some(b) = past[usize::from(by)] {
+                    at(lines, on, b).sacks_allowed += 1;
+                }
+            }
+            _ => {}
+        }
     }
 }
 

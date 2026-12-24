@@ -1,13 +1,13 @@
 <script lang="ts">
   // Full season stats: every player's line in sortable tables by category
-  // (passing, rushing, receiving, defense, kicking, returns), filtered by
+  // (passing, rushing, receiving, blocking, defense, kicking, returns), filtered by
   // team, position and starters, regular season or playoffs, with each
-  // player's fantasy-style points (`points`); team stats for and against;
+  // player's points in that category alone (`categoryPoints`); team stats for and against;
   // and the leaders in each category. Click a player for his card.
   import Ovr from "./Ovr.svelte";
   import PlayerDetail from "./PlayerDetail.svelte";
   import TeamTag from "./TeamTag.svelte";
-  import { after, parse, points as fantasy, record, starters, type PlayerLine, type Session, type Standing, type TeamStats } from "../lib/league";
+  import { after, categoryPoints, parse, points as fantasy, record, starters, type PlayerLine, type Session, type Standing, type TeamStats } from "../lib/league";
   import { fmt, STAT_CATS } from "../lib/statcols";
 
   let { session, rev }: { session: Session; rev: number } = $props();
@@ -37,7 +37,7 @@
       if (team >= 0 && n[3] !== team) continue;
       if (position && n[2] !== position) continue;
       if (startersOnly && !starting.has(l.id)) continue;
-      out.push({ l, name: n[0], pos: n[2], team: n[3], ovr: n[4], pct: n[5], pts: fantasy(l, n[2]) });
+      out.push({ l, name: n[0], pos: n[2], team: n[3], ovr: n[4], pct: n[5], pts: categoryPoints(l, current.key) });
     }
     const s = sort ?? { key: current.sort, desc: true };
     const c = current.cols.find((x) => x.key === s.key);
@@ -117,7 +117,7 @@
         .slice(0, 5);
     const offense = (g: string) => ["QB", "RB", "WR", "TE"].includes(g);
     const defense = (g: string) => ["DE", "DT", "LB", "CB", "S"].includes(g);
-    return [...list, ["Points: offense", top(offense)], ["Points: defense", top(defense)]] as [string, [number, number][]][];
+    return [...list, ["Points: offense", top(offense)], ["Points: blocking", top((g) => ["OT", "OG", "C"].includes(g))], ["Points: defense", top(defense)]] as [string, [number, number][]][];
   });
   const leaderFmt = (label: string, v: number) =>
     label === "Passer rating" || label === "Punt average" || label.startsWith("Points") ? v.toFixed(1) : String(Math.round(v));
@@ -176,7 +176,7 @@
             <th onclick={() => sortBy("ovr")}>OVR{arrow("ovr")}</th>
             <th onclick={() => sortBy("games")}>G{arrow("games")}</th>
             {#each current.cols as c (c.key)}<th title={c.title ?? ""} onclick={() => sortBy(c.key)}>{c.label}{arrow(c.key)}</th>{/each}
-            <th class="pts" title="Fantasy-style points (PPR offense; splash plays on defense; kicks)" onclick={() => sortBy("pts")}>Pts{arrow("pts")}</th>
+            <th class="pts" title="Fantasy-style points from {current.label.toLowerCase()} alone" onclick={() => sortBy("pts")}>Pts{arrow("pts")}</th>
           </tr>
         </thead>
         <tbody>

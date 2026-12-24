@@ -1,6 +1,7 @@
 // The stat columns every table uses, the season's and a game's box score
-// alike: each category (passing, rushing, receiving, defense, kicking,
-// returns) with who has a line in it, its default sort, and its columns.
+// alike: each category (passing, rushing, receiving, blocking, defense,
+// kicking, returns) with who has a line in it, its default sort (a column,
+// or "pts": the category's points), and its columns.
 // A column marked `season` (per game) only makes sense over a season.
 
 import type { PlayerLine } from "./league";
@@ -71,6 +72,20 @@ export const STAT_CATS: Cat[] = [
       col("yards_after_catch", "YAC"),
       col("drops", "Drops"),
       { key: "ypg", label: "Yds/G", get: (l) => per(v(l, "receiving_yards"), l.games), digits: 1, season: true },
+    ],
+  },
+  {
+    key: "blocking",
+    label: "Blocking",
+    has: (l) => v(l, "pass_blocks") + v(l, "run_blocks") > 0,
+    sort: "pts",
+    cols: [
+      col("pass_blocks", "Pass blk", 0, "Pass-blocking snaps"),
+      { key: "pbw", label: "Pass win%", get: (l) => 100 * per(v(l, "pass_blocks") - v(l, "pass_blocks_lost"), v(l, "pass_blocks")), digits: 1, title: "Pass blocks he wasn't beaten on within 2.5 seconds" },
+      col("run_blocks", "Run blk", 0, "Run-blocking snaps"),
+      { key: "rbw", label: "Run win%", get: (l) => 100 * per(v(l, "run_blocks") - v(l, "run_blocks_lost"), v(l, "run_blocks")), digits: 1, title: "Run blocks his man didn't shed within 2.5 seconds" },
+      col("pressures_allowed", "Pres", 0, "Pressures allowed"),
+      col("sacks_allowed", "Sk", 0, "Sacks allowed"),
     ],
   },
   {

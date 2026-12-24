@@ -126,7 +126,8 @@ export type Need = {
   below: number;
 };
 
-export type DraftView = { pool: PlayerView[]; picks: Pick[]; order: number[]; rounds: number; suggestion: number | null; needs: Need[] };
+/** `pool`: ids, best first (their cards: `draftPool`). `blocked`: why you can't take a position now. */
+export type DraftView = { pool: number[]; blocked: Record<string, string>; picks: Pick[]; order: number[]; rounds: number; suggestion: number | null; needs: Need[] };
 
 export type DepthView = {
   order: Record<string, number[]>;
@@ -197,6 +198,8 @@ export type Awards = {
   all_league: [string, number][];
   second_team: [string, number][];
   mvp_runners_up: number[];
+  /** What the MVP race was ranked by, the winner's first (`stats::MVP_PASSER`, `MVP_WIN`). */
+  mvp_scores: number[];
   offensive_runners_up: number[];
   defensive_runners_up: number[];
 };
@@ -233,6 +236,7 @@ export type SavedPlay = {
   team: number;
   /** One of the last week's best. */
   latest: boolean;
+  /** How good it was to watch (`sim::saved::rating`), shown as its points. */
   rating: number;
   reason: string;
   record: PlayRecord;
@@ -555,6 +559,10 @@ export function statLine(l: PlayerLine): string {
     parts.push(`${v("receptions")} rec, ${r(v("receiving_yards"))} yds`);
     if (v("receiving_tds")) parts.push(`${v("receiving_tds")} rec TD`);
   }
+  if (!parts.length && v("pass_blocks") + v("run_blocks")) {
+    const won = (k: string) => `${r((100 * (v(k) - v(`${k}_lost`))) / Math.max(1, v(k)))}%`;
+    parts.push(`${won("pass_blocks")} pass win, ${won("run_blocks")} run win, ${v("sacks_allowed")} sk allowed`);
+  }
   // Defense for defenders (an offensive player's tackle after a turnover isn't his line).
   if (!parts.length && (v("tackles") || v("sacks") || v("interceptions"))) {
     const d = [`${v("tackles")} tkl`];
@@ -597,24 +605,61 @@ export function groupOf(label: string): string {
   return ({ OT: "OL", OG: "OL", C: "OL", DE: "DL", DT: "DL" } as Record<string, string>)[label] ?? label;
 }
 
-type PointsInfo = { offense: [string, number][]; defense: [string, number][]; kicker: [string, number][] };
+type PointsInfo = { offense: [string, number][]; defense: [string, number][]; kicker: [string, number][]; blocking: [string, number][] };
 let pointsCache: PointsInfo | null = null;
 
 /**
- * Fantasy-style points for a line (`league::stats::week_score`, the same
- * weights): offense for offensive players, defense for defenders, kicks for
- * kickers; punters none.
+ * Fantasy-style points for a line (the league's own tables,
+ * `league::stats`): offense for offensive players, blocking for linemen, defense for
+ * defenders, kicks for kickers; punters none. In a stats table, `categoryPoints`.
  */
 export function points(l: PlayerLine, position: string): number {
   pointsCache ??= parse<PointsInfo>(pointsInfo());
   const g = groupOf(position);
-  const table = ["QB", "RB", "WR", "TE", "OL"].includes(g)
-    ? pointsCache.offense
-    : ["DL", "LB", "CB", "S"].includes(g)
+  const table =
+    g === "OL"
+      ? pointsCache.blocking
+      : ["QB", "RB", "WR", "TE"].includes(g)
+        ? pointsCache.offense
+        : ["DL", "LB", "CB", "S"].includes(g)
+          ? pointsCache.defense
+          : g === "K"
+            ? pointsCache.kicker
+            : [];
+  return table.reduce((sum, [k, w]) => sum + w * (l[k] ?? 0), 0);
+}
+
+/** The offense's points that belong to each stats category (`statcols`). */
+const CATEGORY_STATS: Record<string, string[]> = {
+  passing: ["pass_yards", "pass_tds", "interceptions_thrown"],
+  rushing: ["rush_yards", "rush_tds"],
+  receiving: ["receptions", "receiving_yards", "receiving_tds"],
+};
+/** Returns score like rushing: a tenth a yard, 6 a touchdown. */
+const RETURN_POINTS: [string, number][] = [
+  ["kick_return_yards", 0.1],
+  ["punt_return_yards", 0.1],
+  ["return_tds", 6],
+];
+
+/**
+ * Points from one stats category alone (a quarterback's rushing, not his
+ * passing), for sorting and comparing players in its table. The weights are
+ * `points`' own; lost fumbles count only in the total, since the line
+ * doesn't say how he lost them.
+ */
+export function categoryPoints(l: PlayerLine, category: string): number {
+  pointsCache ??= parse<PointsInfo>(pointsInfo());
+  const table =
+    category === "defense"
       ? pointsCache.defense
-      : g === "K"
+      : category === "kicking"
         ? pointsCache.kicker
-        : [];
+        : category === "blocking"
+          ? pointsCache.blocking
+          : category === "returns"
+            ? RETURN_POINTS
+            : pointsCache.offense.filter(([k]) => CATEGORY_STATS[category]?.includes(k));
   return table.reduce((sum, [k, w]) => sum + w * (l[k] ?? 0), 0);
 }
 

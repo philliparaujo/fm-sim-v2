@@ -24,10 +24,13 @@
     rounds: number[];
     games: number[];
     standard: [number, number];
+    emptyRounds: number;
     byTeams: Record<string, [games: number, playoffs: number, brackets: number[]]>;
   }>(League.leagueOptions());
   let size = $state(options.standard[0]);
   let rounds = $state(options.standard[1]);
+  /** Start every team with nobody and draft whole rosters. */
+  let empty = $state(false);
   // 0: the standard for the league's size.
   let games = $state(0);
   let playoffs = $state(0);
@@ -46,7 +49,7 @@
 
   function preview() {
     if (!playoffChoices.includes(playoffs)) playoffs = 0;
-    const l = League.create(BigInt(Math.max(0, Math.floor(seed))), -1, size, rounds, games, playoffs);
+    const l = League.create(BigInt(Math.max(0, Math.floor(seed))), -1, size, rounds, games, playoffs, empty);
     teams = parse<Team[]>(l.teams());
     l.free();
     pick = null;
@@ -58,7 +61,7 @@
     busy = true;
     try {
       const s = Math.max(0, Math.floor(seed));
-      const league = League.create(BigInt(s), spectate ? -1 : (pick ?? -1), size, rounds, games, playoffs);
+      const league = League.create(BigInt(s), spectate ? -1 : (pick ?? -1), size, rounds, games, playoffs, empty);
       league.setInjuries(injuries);
       league.setFatigue(fatigue);
       const session = new Session(league, await newSlot(), s);
@@ -163,15 +166,18 @@
         <label
           >Draft
           <select bind:value={rounds} onchange={preview}>
-            {#each options.rounds as n (n)}<option value={n}>{n} rounds</option>{/each}
+            {#each options.rounds as n (n)}<option value={n}>{n + (empty ? options.emptyRounds : 0)} rounds</option>{/each}
           </select>
         </label>
+        <label class="check" title="Every team starts with nobody: the players who would have been on rosters go in the draft pool, and you draft your whole team."
+          ><input type="checkbox" bind:checked={empty} onchange={preview} /> Empty rosters</label
+        >
         <label class="check" title="Players get hurt in games and practice, and miss games."><input type="checkbox" bind:checked={injuries} /> Injuries</label>
         <label class="check" title="Players tire over a game and backups rotate in; off, starters play every snap at full strength."
           ><input type="checkbox" bind:checked={fatigue} /> Fatigue and rotation</label
         >
       </div>
-      <p class="muted small">Pick your team, or just watch. Rosters are filled by the draft that follows.</p>
+      <p class="muted small">Pick your team, or just watch. {empty ? `Every team drafts its whole roster, ${rounds + options.emptyRounds} players.` : "Rosters are filled by the draft that follows."}</p>
       <div class="teams">
         {#each teams as t (t.id)}
           <button
@@ -184,7 +190,7 @@
           >
             <span class="crest"><TeamLogo team={t} /><b class="bc">{t.abbr}</b></span>
             <span>{t.name}</span>
-            <small>{strategy[t.strategy] ?? t.strategy} · base {Math.round(t.strength)}</small>
+            <small>{strategy[t.strategy] ?? t.strategy}{empty ? "" : ` · base ${Math.round(t.strength)}`}</small>
           </button>
         {/each}
       </div>
