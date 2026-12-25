@@ -59,6 +59,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::analytics::Snap;
 use crate::calling::{self, CallMode, CallSituation, Memory, Tendencies};
 use crate::ep::{self, FourthDown, FourthDownValues};
 use crate::events::{EventKind, KickResult, Outcome, PlayKind, PlayResult};
@@ -492,6 +493,9 @@ pub struct BoxScore {
     /// The game's best plays, to watch again (with `config.highlights`).
     #[serde(skip)]
     pub saved: Vec<SavedPlay>,
+    /// Every snap from scrimmage, for analytics.
+    #[serde(skip)]
+    pub snaps: Vec<Snap>,
 }
 
 #[derive(Clone, Debug)]
@@ -534,6 +538,7 @@ pub struct Game {
     /// The play in progress's index and setup as built, to save it.
     pub(crate) snap: Option<(u64, PlaySetup)>,
     /// The best plays so far, best first (with `config.highlights`).
+    pub snaps: Vec<Snap>,
     pub saved: Vec<SavedPlay>,
 }
 
@@ -599,6 +604,7 @@ impl Game {
             current: (String::new(), String::new()),
             snap: None,
             saved: Vec::new(),
+            snaps: Vec::new(),
         }
     }
 
@@ -703,6 +709,7 @@ impl Game {
             }),
             injuries: self.injuries.clone(),
             saved: self.saved.clone(),
+            snaps: self.snaps.clone(),
         }
     }
 
@@ -1308,6 +1315,9 @@ impl Game {
         player_stats::credit(&mut self.players, play, &r, kick, &on, counts);
         self.wear_snap(play, &r, kick, &on);
         let team = self.offense;
+        if let Planned::Scrimmage { downs, .. } = &planned {
+            self.snaps.extend(Snap::of(play, &r, team, downs.yard));
+        }
         let situation = std::mem::take(&mut self.current);
         let clock_label = clock_label(self.clock);
         let period = self.period;

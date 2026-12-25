@@ -185,6 +185,18 @@ impl Player {
         ratings::ovr(&self.body(), &self.ratings)
     }
 
+    /// His OVR before rounding, for team ratings.
+    pub fn ovr_exact(&self) -> f32 {
+        ratings::ovr_exact(&self.body(), &self.ratings)
+    }
+
+    /// [`Player::start_ovr`] before rounding.
+    pub fn start_ovr_exact(&self) -> f32 {
+        self.start_ratings().map_or(self.ovr_exact(), |start| {
+            ratings::ovr_exact(&self.body(), &start)
+        })
+    }
+
     /// His OVR if he played `position` (and line build).
     pub fn ovr_at(&self, position: Position, style: Option<Style>) -> u8 {
         let body = Body {

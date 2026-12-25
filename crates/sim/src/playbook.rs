@@ -19,12 +19,14 @@
 //! - A run concept names the gap it is designed to hit on the play side and
 //!   how it is blocked ([`RunScheme`]); `run_game` turns that into blocks,
 //!   pulls and the back's aiming point. Its [`RunCarrier`] says who runs
-//!   it: the back, the QB himself (QB draw, QB power), or whichever the
-//!   QB's read of the unblocked back-side end leaves him (the zone read).
+//!   it: the back, the fullback, a receiver in motion (the jet sweep), the
+//!   QB himself (QB draw, QB power, the sneak), or whichever the QB's read
+//!   of the unblocked back-side end leaves him (the zone read).
 //! - Some pass concepts are built around something else ([`PassTrick`]):
 //!   screens (the center and guards let the rush through, then lead for the
 //!   back or receiver), play action (a run fake, then the back blocks
-//!   while deep routes develop), and the trick plays, the flea flicker
+//!   while deep routes develop), roll-outs (a bootleg off a run fake, a
+//!   sprint-out without one), and the trick plays, the flea flicker
 //!   (handoff, pitch back, throw deep) and the halfback pass (a toss sweep
 //!   the back pulls up and throws). The bubble screen is plain routes: a
 //!   quick throw to the slot with the receivers around him stalk-blocking.
@@ -115,6 +117,16 @@ pub enum RouteKind {
     Sluggo,
     OutAndUp,
     HitchAndGo,
+    /// Starts inside, then whips back out at about 5 yards.
+    Whip,
+    /// Starts inside, stops, and comes back out a step (the jerk, or return).
+    Jerk,
+    /// Back to the QB from about 16 yards.
+    DeepCurl,
+    /// Sells a block, then sneaks across the field and up the far side.
+    Leak,
+    /// Sells a block, then slips over the middle.
+    Delay,
 }
 
 impl RouteKind {
@@ -156,6 +168,11 @@ impl RouteKind {
             RouteKind::Sluggo => "slant and go",
             RouteKind::OutAndUp => "out and up",
             RouteKind::HitchAndGo => "hitch and go",
+            RouteKind::Whip => "whip",
+            RouteKind::Jerk => "jerk",
+            RouteKind::DeepCurl => "deep curl",
+            RouteKind::Leak => "leak",
+            RouteKind::Delay => "delay",
         }
     }
 
@@ -197,6 +214,11 @@ impl RouteKind {
             RouteKind::Sluggo => &[(2.0, 0.0), (6.5, -4.0), (50.0, -5.0)],
             RouteKind::OutAndUp => &[(6.0, 0.0), (7.5, 3.0), (50.0, 4.5)],
             RouteKind::HitchAndGo => &[(7.0, 0.0), (6.3, -0.3), (50.0, 0.5)],
+            RouteKind::Whip => &[(1.5, 0.0), (5.0, -4.0), (5.0, 9.0)],
+            RouteKind::Jerk => &[(1.5, -1.0), (5.0, -6.0), (4.8, -3.5)],
+            RouteKind::DeepCurl => &[(16.0, 0.0), (14.0, -1.0)],
+            RouteKind::Leak => &[(2.0, -5.0), (9.0, -18.0), (40.0, -26.0)],
+            RouteKind::Delay => &[(2.0, -1.0), (5.0, -6.0)],
             RouteKind::Bubble => &[(-1.5, 2.0), (-1.0, 5.0), (2.0, 9.0)],
         }
     }
@@ -234,6 +256,9 @@ impl RouteKind {
             RouteKind::Sluggo => 25.0,
             RouteKind::OutAndUp => 25.0,
             RouteKind::HitchAndGo => 25.0,
+            RouteKind::Whip | RouteKind::Jerk | RouteKind::Delay => 5.0,
+            RouteKind::DeepCurl => 14.0,
+            RouteKind::Leak => 20.0,
         }
     }
 
@@ -241,7 +266,8 @@ impl RouteKind {
     pub fn release_delay(self) -> f32 {
         match self {
             RouteKind::Check => 0.9,
-            RouteKind::Screen => 0.9,
+            RouteKind::Screen | RouteKind::Leak => 0.9,
+            RouteKind::Delay => 0.7,
             _ => 0.0,
         }
     }
@@ -280,6 +306,11 @@ impl RouteKind {
             RouteKind::Sluggo => 2.5,
             RouteKind::OutAndUp => 2.6,
             RouteKind::HitchAndGo => 2.8,
+            RouteKind::Whip => 1.8,
+            RouteKind::Jerk => 1.6,
+            RouteKind::DeepCurl => 2.5,
+            RouteKind::Leak => 3.1,
+            RouteKind::Delay => 2.0,
             RouteKind::Block | RouteKind::Stalk => f32::INFINITY,
         }
     }
@@ -519,6 +550,11 @@ pub enum PassTrick {
     Screen,
     /// A fake handoff to the back, who then stays in to block.
     PlayAction,
+    /// Play action, then the QB rolls out to the strong side and throws on
+    /// the move.
+    Boot,
+    /// The QB sprints out to the strong side at the snap, no fake.
+    Rollout,
     /// Handoff to the back, who pitches it back to the QB.
     FleaFlicker,
     /// A toss sweep the back pulls up and throws.
@@ -526,6 +562,11 @@ pub enum PassTrick {
 }
 
 impl PassTrick {
+    /// The QB fakes a handoff, then throws.
+    pub fn fakes_handoff(self) -> bool {
+        matches!(self, Self::PlayAction | Self::Boot)
+    }
+
     /// A pass dressed up as a run: the trick plays.
     pub fn is_run_fake(self) -> bool {
         matches!(self, Self::FleaFlicker | Self::HalfbackPass)
@@ -730,7 +771,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         back: Wheel,
         drop: 7.0,
         read_at: 1.5,
-        progression: &[Back, Strong(0), Weak(0), Strong(2)],
+        progression: &[Strong(0), Back, Weak(0), Strong(2), Strong(1)],
         trick: PassTrick::None,
         weight: 1.0,
     },
@@ -918,7 +959,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         back: Wheel,
         drop: 7.0,
         read_at: 1.4,
-        progression: &[Strong(1), Back, Strong(0), Weak(0)],
+        progression: &[Strong(1), Strong(0), Back, Weak(0), Strong(2)],
         trick: PassTrick::None,
         weight: 1.0,
     },
@@ -1099,6 +1140,205 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         trick: PassTrick::Screen,
         weight: 0.6,
     },
+    // Playtest round 14.
+    PassConcept {
+        name: "Whip",
+        strong: [Go, Whip, Flat],
+        weak: [Curl, Hook, Flat],
+        back: Check,
+        drop: 6.0,
+        read_at: 1.2,
+        progression: &[Strong(1), Weak(0), Strong(2), Strong(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Jerk",
+        strong: [Hook, Jerk, Flat],
+        weak: [Slant, Hitch, Flat],
+        back: Check,
+        drop: 5.5,
+        read_at: 1.0,
+        progression: &[Strong(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Tosser",
+        strong: [Slant, Slant, Flat],
+        weak: [Curl, Jerk, Flat],
+        back: Swing,
+        drop: 4.5,
+        read_at: 0.8,
+        progression: &[Strong(1), Strong(0), Back, Weak(0)],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Ohio",
+        strong: [Go, Out, Flat],
+        weak: [Slant, Drag, Hitch],
+        back: Check,
+        drop: 6.0,
+        read_at: 1.2,
+        progression: &[Strong(1), Strong(2), Weak(0), Strong(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Fade-Out",
+        strong: [Fade, QuickOut, Flat],
+        weak: [Slant, Hitch, Flat],
+        back: Check,
+        drop: 4.5,
+        read_at: 0.9,
+        progression: &[Strong(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Y-Delay",
+        strong: [Curl, Go, Delay],
+        weak: [Dig, Delay, Hitch],
+        back: Flat,
+        drop: 6.5,
+        read_at: 1.4,
+        progression: &[Strong(2), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 0.8,
+    },
+    PassConcept {
+        name: "Follow",
+        strong: [Shallow, In, Flat],
+        weak: [Dig, Hitch, Flat],
+        back: Check,
+        drop: 6.0,
+        read_at: 1.1,
+        progression: &[Strong(0), Strong(1), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Texas Dig",
+        strong: [Dig, Hook, Flat],
+        weak: [Curl, Hitch, Flat],
+        back: Angle,
+        drop: 6.5,
+        read_at: 1.2,
+        progression: &[Back, Strong(0), Strong(1), Weak(0)],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Deep Curls",
+        strong: [DeepCurl, Flat, Seam],
+        weak: [DeepCurl, Drag, Hitch],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.6,
+        progression: &[Strong(0), Weak(0), Strong(1), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 0.35,
+    },
+    PassConcept {
+        name: "Stutter Seam",
+        strong: [Hook, HitchAndGo, Flat],
+        weak: [Curl, Drag, Hitch],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.5,
+        progression: &[Strong(1), Strong(0), Weak(0), Weak(1), Back],
+        trick: PassTrick::None,
+        weight: 0.2,
+    },
+    PassConcept {
+        name: "Swing Screen",
+        strong: [Stalk, Stalk, Stalk],
+        weak: [Hitch, Hitch, Stalk],
+        back: Swing,
+        drop: 4.0,
+        read_at: 0.8,
+        progression: &[Back, Weak(0)],
+        trick: PassTrick::None,
+        weight: 0.5,
+    },
+    PassConcept {
+        name: "PA Leak",
+        strong: [Go, Leak, Leak],
+        weak: [Post, Drag, Hitch],
+        back: Block,
+        drop: 8.0,
+        read_at: 1.9,
+        progression: &[Strong(1), Weak(0), Weak(1), Strong(0)],
+        trick: PassTrick::PlayAction,
+        weight: 0.15,
+    },
+    PassConcept {
+        name: "PA Glance",
+        strong: [SkinnyPost, Flat, Drag],
+        weak: [Dig, Drag, Hitch],
+        back: Block,
+        drop: 7.0,
+        read_at: 1.6,
+        progression: &[Strong(0), Weak(0), Strong(1), Weak(1)],
+        trick: PassTrick::PlayAction,
+        weight: 0.35,
+    },
+    PassConcept {
+        name: "PA Slide",
+        strong: [Go, Flat, Flat],
+        weak: [Dig, Drag, Hitch],
+        back: Block,
+        drop: 6.5,
+        read_at: 1.2,
+        progression: &[Strong(1), Weak(1), Weak(0), Strong(0)],
+        trick: PassTrick::PlayAction,
+        weight: 0.5,
+    },
+    PassConcept {
+        name: "Boot",
+        strong: [Comeback, Flat, Drag],
+        weak: [Cross, Drag, Hitch],
+        back: Block,
+        drop: 7.0,
+        read_at: 1.6,
+        progression: &[Strong(1), Weak(0), Strong(0), Weak(1)],
+        trick: PassTrick::Boot,
+        weight: 0.5,
+    },
+    PassConcept {
+        name: "Boot Flood",
+        strong: [Go, Out, Flat],
+        weak: [Over, Drag, Hitch],
+        back: Block,
+        drop: 7.0,
+        read_at: 1.7,
+        progression: &[Strong(1), Strong(2), Weak(0), Strong(0)],
+        trick: PassTrick::Boot,
+        weight: 0.5,
+    },
+    PassConcept {
+        name: "Sprint Out",
+        strong: [Curl, Flat, Out],
+        weak: [Drag, Hitch, Hitch],
+        back: Block,
+        drop: 6.0,
+        read_at: 1.1,
+        progression: &[Strong(1), Strong(0), Strong(2), Weak(0)],
+        trick: PassTrick::Rollout,
+        weight: 0.4,
+    },
+    PassConcept {
+        name: "Sprint Smash",
+        strong: [Hitch, Corner, Flat],
+        weak: [Drag, Hitch, Hitch],
+        back: Block,
+        drop: 6.0,
+        read_at: 1.1,
+        progression: &[Strong(0), Strong(1), Strong(2), Weak(0)],
+        trick: PassTrick::Rollout,
+        weight: 0.35,
+    },
 ];
 
 /// Gaps along the line, counted out from the center on one side: A between
@@ -1180,6 +1420,20 @@ pub enum RunCarrier {
     /// The zone read: the back-side end is left unblocked, and the QB
     /// hands off or keeps it by what he does (`play`'s `READ_*`).
     Read,
+    /// A receiver in motion, handed the ball at full speed on his way past
+    /// the QB.
+    Jet,
+    /// The fullback (or second back).
+    Fullback,
+    /// The QB, straight ahead from under center.
+    Sneak,
+}
+
+impl RunCarrier {
+    /// The QB runs it by design.
+    pub fn is_qb(self) -> bool {
+        matches!(self, Self::Qb | Self::Sneak)
+    }
 }
 
 pub const RUN_CONCEPTS: &[RunConcept] = &[
@@ -1400,6 +1654,71 @@ pub const RUN_CONCEPTS: &[RunConcept] = &[
         gun: true,
         weight: 0.7,
     },
+    // Playtest round 14.
+    RunConcept {
+        name: "Jet Sweep",
+        gap: Gap::D,
+        scheme: RunScheme::Zone,
+        carrier: RunCarrier::Jet,
+        gun: false,
+        weight: 0.5,
+    },
+    RunConcept {
+        name: "Jet Power",
+        gap: Gap::C,
+        scheme: RunScheme::Power,
+        carrier: RunCarrier::Jet,
+        gun: false,
+        weight: 0.25,
+    },
+    RunConcept {
+        name: "FB Dive",
+        gap: Gap::A,
+        scheme: RunScheme::Duo,
+        carrier: RunCarrier::Fullback,
+        gun: false,
+        weight: 0.6,
+    },
+    RunConcept {
+        name: "FB Trap",
+        gap: Gap::A,
+        scheme: RunScheme::Trap,
+        carrier: RunCarrier::Fullback,
+        gun: false,
+        weight: 0.35,
+    },
+    RunConcept {
+        name: "QB Sneak",
+        gap: Gap::A,
+        scheme: RunScheme::Duo,
+        carrier: RunCarrier::Sneak,
+        gun: false,
+        weight: 0.05,
+    },
+    RunConcept {
+        name: "QB Sweep",
+        gap: Gap::D,
+        scheme: RunScheme::Power,
+        carrier: RunCarrier::Qb,
+        gun: true,
+        weight: 0.3,
+    },
+    RunConcept {
+        name: "Trap Off-Tackle",
+        gap: Gap::C,
+        scheme: RunScheme::Trap,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.7,
+    },
+    RunConcept {
+        name: "Split Zone Wide",
+        gap: Gap::C,
+        scheme: RunScheme::SplitZone,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.8,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1507,11 +1826,18 @@ impl OffenseCall {
         &FORMATIONS[self.formation]
     }
 
-    /// Whether `play` can be run from `formation` (gun-only runs).
+    /// Whether `play` can be run from `formation` (gun-only runs, a sneak
+    /// from under center, a fullback run with a fullback).
     pub fn legal(formation: &Formation, play: OffensePlay) -> bool {
         match play {
             OffensePlay::Run { concept, .. } => {
-                !(RUN_CONCEPTS[concept].gun && formation.under_center)
+                let c = &RUN_CONCEPTS[concept];
+                !(c.gun && formation.under_center)
+                    && match c.carrier {
+                        RunCarrier::Fullback => formation.has_fullback(),
+                        RunCarrier::Sneak => formation.under_center,
+                        _ => true,
+                    }
             }
             _ => true,
         }
@@ -1602,6 +1928,10 @@ mod tests {
             OutAndUp,
             DeepComeback,
             Tunnel,
+            Whip,
+            Jerk,
+            Leak,
+            Delay,
         ] {
             for (y, outside) in [(3.0, -1.0), (50.0, 1.0), (26.0, 1.0)] {
                 let r = Route::build(kind, Vec2::new(los - 1.0, y), outside, los);

@@ -33,6 +33,11 @@
 //!   threatening him, a deep defender bails to his landmark at a backpedal
 //!   (`BAIL_STEP`), so he can still come up on a run. Every zone defender also drifts toward where the QB is
 //!   looking (`EYES_*`), so looking a defender off works.
+//! - Carrying a back: a zone's landmarks leave nobody for a back who runs
+//!   deep up the sideline (the wheel) while a post holds the deep man. Once
+//!   a back is `CARRY_DEPTH` past the line and running upfield at
+//!   `CARRY_SPEED`, the nearest underneath zone defender within
+//!   `CARRY_RANGE` turns and runs with him, man to man ([`carry`]).
 //! - Nobody covers past the end line: every coverage spot stays
 //!   `END_LINE_ROOM` inside it, and a deep defender's cushion shrinks with
 //!   the room his receiver has left (`END_SQUEEZE`), so near the goal line
@@ -108,6 +113,42 @@ const OUTSIDE_DEEP: f32 = 3.0;
 /// A deep defender's goal stays this far (yards) ahead of him on his way
 /// back to his landmark, so he gets there at a backpedal (about 5 yards/s).
 const BAIL_STEP: f32 = 1.0;
+
+/// When a zone defender carries a back up the field (see the module header).
+const CARRY_DEPTH: f32 = 1.0;
+const CARRY_SPEED: f32 = 3.0;
+const CARRY_RANGE: f32 = 10.0;
+
+/// Hands a back running a wheel to an underneath zone defender, who carries him.
+pub(crate) fn carry(p: &mut Play) {
+    let los = p.los_x();
+    for r in OFFENSE {
+        let going = p.roles[r].is_back()
+            && matches!(&p.job[r], Job::Route { route, .. } if route.kind.depth() > CARRY_RANGE)
+            && p.players.pos[r].x > los + CARRY_DEPTH
+            && p.players.vel[r].x > CARRY_SPEED;
+        if !going
+            || DEFENSE
+                .clone()
+                .any(|d| matches!(p.job[d], Job::Man { man, .. } if man == r))
+        {
+            continue;
+        }
+        let at = p.players.pos[r];
+        let nearest = DEFENSE
+            .filter(|&d| matches!(&p.job[d], Job::Zone(z) if !z.kind.is_deep()))
+            .map(|d| (p.players.pos[d].distance(at), d))
+            .filter(|(away, _)| *away < CARRY_RANGE)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, d)) = nearest {
+            p.job[d] = Job::Man {
+                man: r,
+                cushion: (p.players.pos[d].x - at.x).max(1.0),
+                snap_x: at.x,
+            };
+        }
+    }
+}
 
 pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32) -> Goal {
     let lag = p.players.skills[d].mirror;

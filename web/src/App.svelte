@@ -10,6 +10,7 @@
   import { sound } from "./lib/audio";
   import { record, SPECTATOR_COLORS, type GameResult, type Session } from "./lib/league";
   import { loadSim } from "./lib/sim";
+  import Analytics from "./screens/Analytics.svelte";
   import Depth from "./screens/Depth.svelte";
   import Draft from "./screens/Draft.svelte";
   import Hub from "./screens/Hub.svelte";
@@ -31,6 +32,7 @@
     | "standings"
     | "schedule"
     | "stats"
+    | "analytics"
     | "awards"
     | "plays"
     | "watch"
@@ -134,6 +136,7 @@
     ["standings", "Standings"],
     ["schedule", "Schedule"],
     ["stats", "Stats"],
+    ["analytics", "Analytics"],
     ["draft", "Draft"],
     ["awards", "Awards"],
   ];
@@ -188,6 +191,8 @@
       <Training {session} {rev} {changed} />
     {:else if screen === "standings" || screen === "schedule" || screen === "stats" || screen === "awards"}
       <LeagueScreen {session} {rev} tab={screen} onplays={plays} />
+    {:else if screen === "analytics"}
+      <Analytics {session} {rev} />
     {:else if screen === "plays"}
       <Plays {session} {rev} start={playStart} onback={() => go(playsFrom)} />
     {:else if screen === "watch" && watchSpec}

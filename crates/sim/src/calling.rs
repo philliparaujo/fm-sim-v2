@@ -56,7 +56,7 @@ use crate::math::exp;
 use crate::personnel::{DefPackage, OffPersonnel};
 use crate::playbook::{
     Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, RUN_CONCEPTS,
-    RunScheme,
+    RunCarrier, RunScheme,
 };
 use crate::rng::Pcg32;
 
@@ -68,6 +68,9 @@ const NO_ROOM: f32 = 0.3;
 const BLITZ_ANSWER: f32 = 1.5;
 const TWO_HIGH_RUN: f32 = 0.06;
 const TENDENCY_ANSWER: f32 = 1.3;
+/// Within this of the line to gain a sneak gets this many times its weight.
+const SNEAK_AT: f32 = 1.0;
+const SNEAK: f32 = 60.0;
 const BLITZ_SHARE: f32 = 0.4;
 /// Short yardage (3rd or 4th and 2 or less, or inside the 3): the light
 /// packages (nickel, dime, mug) keep this share of their weight.
@@ -585,6 +588,9 @@ impl OffenseWeights {
                     } else if s.distance >= 8.0 && c.scheme == RunScheme::Draw {
                         w *= 2.0;
                     }
+                }
+                if c.carrier == RunCarrier::Sneak && sit.is_some_and(|s| s.distance <= SNEAK_AT) {
+                    w *= SNEAK;
                 }
                 if let Some(m) = memory {
                     w *= exp(MEMORY_PULL * (m.run[c.gap.depth()].rate() - PRIOR));

@@ -857,11 +857,16 @@ fn slot(position: Position, style: Option<Style>) -> usize {
 /// percentile among a league's rostered players there, as `OVR_CENTER` +
 /// `OVR_PER_SIGMA` × its normal score.
 pub fn ovr(body: &Body, r: &Ratings) -> u8 {
+    ovr_exact(body, r).round() as u8
+}
+
+/// [`ovr`] before rounding, for team ratings.
+pub fn ovr_exact(body: &Body, r: &Ratings) -> f32 {
     let z = scale(
         &reference()[slot(body.position, body.style)],
         raw_ovr(body, r),
     );
-    (OVR_CENTER + OVR_PER_SIGMA * z).round().clamp(1.0, 99.0) as u8
+    (OVR_CENTER + OVR_PER_SIGMA * z).clamp(1.0, 99.0)
 }
 
 /// A raw score's normal score on a position's knots (raw score at each

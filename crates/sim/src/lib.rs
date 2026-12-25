@@ -11,6 +11,7 @@
 //! World units are yards and seconds. Pixels only exist in the renderer.
 
 mod agents;
+pub mod analytics;
 pub mod ball;
 pub mod body;
 pub mod broadcast;

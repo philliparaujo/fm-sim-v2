@@ -324,7 +324,7 @@
           {#if mine}
             <div><span class="muted">Points</span><b class="bc big">{mine.points_for}–{mine.points_against}</b><span class="muted">{mine.points_for - mine.points_against >= 0 ? "+" : ""}{mine.points_for - mine.points_against} differential</span></div>
           {/if}
-          <div><span class="muted">Team OVR</span><Ovr ovr={me.ovr.overall} size="1.6rem" /><span class="muted">OFF {me.ovr.offense} · DEF {me.ovr.defense}</span></div>
+          <div><span class="muted">Team OVR</span><Ovr ovr={me.ovr.overall} size="1.6rem" /><span class="muted">OFF {Math.round(me.ovr.offense)} · DEF {Math.round(me.ovr.defense)}</span></div>
         </div>
         {/if}
         {#if awards}

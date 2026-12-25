@@ -221,9 +221,41 @@ pub const FORMATIONS: &[Formation] = &[
             spot(Z, OFF_LINE, Sideline(WIDE)),
         ],
     },
+    // New formations go last: saved plays name one by its index.
+    Formation {
+        name: "Gun Bunch",
+        personnel: OffPersonnel::P11,
+        under_center: false,
+        skill: [
+            spot(Qb, GUN, Ball(0.0)),
+            spot(Rb, GUN, Ball(-1.8)),
+            spot(X, ON_LINE, Sideline(-WIDE)),
+            spot(H, OFF_LINE, Ball(7.6)),
+            spot(Y, INLINE, Ball(9.2)),
+            spot(Z, OFF_LINE, Ball(10.8)),
+        ],
+    },
+    Formation {
+        name: "Pistol Doubles",
+        personnel: OffPersonnel::P11,
+        under_center: false,
+        skill: [
+            spot(Qb, 4.0, Ball(0.0)),
+            spot(Rb, 7.0, Ball(0.0)),
+            spot(X, ON_LINE, Sideline(-WIDE)),
+            spot(H, SLOT_DEPTH, Sideline(-SLOT_IN)),
+            spot(Y, INLINE, Ball(TE_SPLIT)),
+            spot(Z, OFF_LINE, Sideline(WIDE)),
+        ],
+    },
 ];
 
 impl Formation {
+    /// Whether a fullback (or a second back) lines up in the backfield.
+    pub fn has_fullback(&self) -> bool {
+        self.skill.iter().any(|s| matches!(s.role, Fb | Rb2))
+    }
+
     /// On-field order: LT, LG, C, RG, RT, then the skill spots (QB first).
     pub fn roles(&self) -> [Role; 11] {
         let mut roles = [Role::C; 11];

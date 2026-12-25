@@ -48,7 +48,8 @@ export type Tendencies = {
   two_high: number;
 };
 
-/** A team's OVRs: overall, offense, defense, and each group's starters. */
+/** A team's OVRs: overall, offense, defense, and each group's starters (and slightly the backups).
+ * They have decimals, to rank teams by; `Ovr` shows them rounded. */
 export type TeamRatings = { overall: number; offense: number; defense: number; groups: [string, number][] };
 
 /** What the season's practice has added to each of those OVRs (unrounded, tenths). */

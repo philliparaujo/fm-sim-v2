@@ -397,7 +397,7 @@ impl Profile {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
         let n = (u32::from(c[0]) << 16)
@@ -414,7 +414,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn unbase64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unbase64(s: &str) -> Option<Vec<u8>> {
     let value = |c: u8| B64.iter().position(|&x| x == c).map(|v| v as u32);
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     for q in s.as_bytes().chunks(4) {

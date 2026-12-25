@@ -19,10 +19,13 @@ use league::stats::{self, Category};
 use league::training::TrainingPlan;
 use serde_json::{Value, json};
 use sim::World;
+use sim::analytics::{self, Chalk, Snap};
 use sim::broadcast::{self, Watch};
+use sim::formation::FORMATIONS;
 use sim::game::{Answer, Coach, Game, GameConfig, Situations};
 use sim::highlights::Rules;
-use sim::personnel::Squad;
+use sim::personnel::{DefPackage, Squad};
+use sim::playbook::{Coverage, OffenseCall, OffensePlay, PASS_CONCEPTS, RUN_CONCEPTS};
 use sim::players::Position;
 use sim::rng::Pcg32;
 use sim::units::{ENDZONE_DEPTH, FIELD_WIDTH, GRAVITY, HASH_INSET, TICK_HZ, TOTAL_LENGTH};
@@ -252,6 +255,70 @@ pub fn points_info() -> String {
         "kicker": stats::KICKER_POINTS,
         "blocking": stats::BLOCK_POINTS,
     }))
+}
+
+/// JSON: the playbook, for the analytics screen: every pass and run concept
+/// ({name, family, depth} or {name, family, gap}; its place is its index in
+/// `League.snaps`), the formations, coverages and packages, and the fields
+/// of a snap (`League.snaps`).
+#[wasm_bindgen(js_name = playbookInfo)]
+pub fn playbook_info() -> String {
+    let passes: Vec<Value> = PASS_CONCEPTS
+        .iter()
+        .enumerate()
+        .map(|(concept, c)| {
+            json!({
+                "name": c.name,
+                "family": analytics::family(OffensePlay::Pass { concept }),
+                "depth": c.depth(),
+            })
+        })
+        .collect();
+    let runs: Vec<Value> = RUN_CONCEPTS
+        .iter()
+        .enumerate()
+        .map(|(concept, c)| {
+            json!({
+                "name": c.name,
+                "family": analytics::family(OffensePlay::Run { concept, right: true }),
+                "gap": c.gap,
+            })
+        })
+        .collect();
+    to_json(&json!({
+        "passes": passes,
+        "runs": runs,
+        "formations": FORMATIONS.iter().map(|f| f.name).collect::<Vec<_>>(),
+        "coverages": Coverage::ALL.map(Coverage::label),
+        "packages": DefPackage::ALL.map(DefPackage::label),
+        "fields": Snap::FIELDS,
+    }))
+}
+
+/// JSON: a concept drawn up from a formation (`analytics::Chalk`), runs to
+/// the right. An error if the formation can't run it.
+#[wasm_bindgen(js_name = drawPlay)]
+pub fn draw_play(pass: bool, concept: usize, formation: usize) -> String {
+    let known = if pass {
+        concept < PASS_CONCEPTS.len()
+    } else {
+        concept < RUN_CONCEPTS.len()
+    };
+    if !known || formation >= FORMATIONS.len() {
+        return error("no such play");
+    }
+    let play = if pass {
+        OffensePlay::Pass { concept }
+    } else {
+        OffensePlay::Run {
+            concept,
+            right: true,
+        }
+    };
+    if !OffenseCall::legal(&FORMATIONS[formation], play) {
+        return error("that formation can't run it");
+    }
+    to_json(&Chalk::draw(formation, play))
 }
 
 /// A league run: draft, depth charts, training, weekly sims, standings,
@@ -1052,6 +1119,31 @@ impl League {
     /// JSON: the schedule (week, home, away) and divisions.
     pub fn schedule(&self) -> String {
         to_json(&self.run.schedule)
+    }
+
+    /// Every snap from scrimmage this season, flat: for each, the week, the
+    /// offense's and defense's teams, whether it was a playoff game (0 or 1),
+    /// then `playbookInfo`'s fields. Games played before snaps were kept
+    /// have none.
+    pub fn snaps(&self) -> Vec<f32> {
+        let mut out = Vec::new();
+        for g in &self.run.results {
+            for s in analytics::unpack(&g.snaps) {
+                let (o, d) = if s.team == 0 {
+                    (g.home, g.away)
+                } else {
+                    (g.away, g.home)
+                };
+                out.extend([
+                    g.week as f32,
+                    o as f32,
+                    d as f32,
+                    f32::from(u8::from(g.round.is_some())),
+                ]);
+                out.extend(s.numbers());
+            }
+        }
+        out
     }
 
     /// JSON: game `index`'s box score (results are in the order played).

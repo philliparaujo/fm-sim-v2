@@ -48,6 +48,11 @@
 //!   side's win% and point margin per policy, beside the AI coaching itself.
 //! - `bands [n] [seed]`: `seasons`, then fails unless every band (`BANDS`,
 //!   plan §8) holds. CI runs it.
+//! - `concepts [n] [seed]`: how each pass and run concept does over `n`
+//!   league runs (calls, average and median yards, big plays, sacks, time to
+//!   throw), and which ones the week's and season's best plays come from.
+//!   With `CONCEPT=<part of a pass concept's name>` in the environment, also
+//!   how it does against each coverage.
 //! - `hash [seed] [ticks]`: prints the world's state hash after `ticks` ticks.
 //!   CI compares it with the WASM build's hash to prove cross-platform determinism.
 //!
@@ -61,6 +66,7 @@ use league::season::{GameResult, Stage};
 use league::stats::{self, Category};
 use league::{LeagueConfig, Run, schedule, team};
 use sim::World;
+use sim::analytics::{self, Snap};
 use sim::events::{EventKind, Outcome, PlayKind, PlayResult};
 use sim::game::{BoxScore, Game, GameConfig, TeamStats};
 use sim::math::Vec3;
@@ -94,6 +100,7 @@ fn main() -> ExitCode {
         Some("seasons") => seasons(arg_u64(1, 8), arg_u64(2, 1), false),
         Some("bands") => seasons(arg_u64(1, 8), arg_u64(2, 1), true),
         Some("coach") => coach(arg_u64(1, 400), arg_u64(2, 1)),
+        Some("concepts") => concepts(arg_u64(1, 8), arg_u64(2, 1)),
         Some("nfl") => nfl(arg_u64(1, 4), arg_u64(2, 1)),
         Some("hash") => {
             let mut w = World::new(arg_u64(1, 42));
@@ -106,7 +113,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: harness <plays [n] [seed] | pocket [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
-                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | hash [seed] [ticks]>"
+                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | concepts [n] [seed] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
         }
@@ -2599,7 +2606,7 @@ fn group_ovrs(run: &Run) -> Vec<Vec<f32>> {
             team::ratings(run.roster(t).into_iter())
                 .groups
                 .iter()
-                .map(|&(_, o)| f32::from(o))
+                .map(|&(_, o)| o)
                 .collect()
         })
         .collect()
@@ -2944,4 +2951,150 @@ fn seasons(n: u64, seed: u64, check: bool) -> ExitCode {
 fn position_is_offense(p: sim::players::Position) -> bool {
     use sim::players::Position::*;
     matches!(p, Qb | Rb | Wr | Te | Ol)
+}
+
+/// How the playbook's concepts do in league play, and what the highlights
+/// are made of.
+fn concepts(n: u64, seed: u64) -> ExitCode {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    let runs: Vec<Run> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                s.spawn(move || {
+                    (0..n)
+                        .filter(|i| i % threads == t)
+                        .map(|i| {
+                            let mut run = Run::new(seed.wrapping_add(i), None);
+                            run.auto_draft();
+                            run.sim_to_end().expect("an all-CPU run finishes");
+                            run
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    let snaps: Vec<Snap> = runs
+        .iter()
+        .flat_map(|r| &r.results)
+        .flat_map(|g| analytics::unpack(&g.snaps))
+        .collect();
+    // Saved plays by concept: the weeks' and the season's ten.
+    let mut best: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut season = best.clone();
+    let mut total = [0u32; 2];
+    for r in &runs {
+        for (k, p) in r.plays.iter().enumerate() {
+            let name = p.play.record.play.clone();
+            let name = name
+                .trim_end_matches(" Left")
+                .trim_end_matches(" Right")
+                .to_string();
+            if k < league::season::SEASON_PLAYS {
+                *season.entry(name.clone()).or_default() += 1;
+                total[1] += 1;
+            }
+            *best.entry(name).or_default() += 1;
+            total[0] += 1;
+        }
+    }
+    println!(
+        "{} runs, {} snaps; {} of the weeks' and {} of the seasons' best plays",
+        runs.len(),
+        snaps.len(),
+        total[0],
+        total[1]
+    );
+    let names: Vec<(bool, usize, &str)> = PASS_CONCEPTS
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (true, i, c.name))
+        .chain(
+            RUN_CONCEPTS
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (false, i, c.name)),
+        )
+        .collect();
+    if let Ok(which) = std::env::var("CONCEPT") {
+        for (k, c) in Coverage::ALL.iter().enumerate() {
+            let of: Vec<&Snap> = snaps
+                .iter()
+                .filter(|s| {
+                    s.pass
+                        && PASS_CONCEPTS[usize::from(s.concept)].name.contains(&which)
+                        && usize::from(s.coverage) == k
+                })
+                .collect();
+            let n = of.len().max(1) as f32;
+            println!(
+                "{:<12} {:>5} avg {:>5.2} 40+ {:>5.2}% sack {:>5.1}% deep wide throws {:>5.1}% comp {:>5.1}%",
+                c.label(),
+                of.len(),
+                of.iter().map(|s| s.yards).sum::<f32>() / n,
+                100.0 * of.iter().filter(|s| s.yards >= 40.0).count() as f32 / n,
+                100.0 * of.iter().filter(|s| s.sack).count() as f32 / n,
+                100.0 * of.iter().filter(|s| s.thrown && s.before > 12.0).count() as f32 / n,
+                100.0
+                    * of.iter()
+                        .filter(|s| s.thrown && s.before > 12.0 && s.complete)
+                        .count() as f32
+                    / of.iter()
+                        .filter(|s| s.thrown && s.before > 12.0)
+                        .count()
+                        .max(1) as f32,
+            );
+        }
+    }
+    println!(
+        "{:<18}{:>7}{:>7}{:>7}{:>7}{:>7}{:>7}{:>7}{:>7}{:>7}{:>7}{:>7}{:>7}",
+        "",
+        "calls",
+        "avg",
+        "median",
+        "succ%",
+        "20+%",
+        "40+%",
+        "TD%",
+        "sack%",
+        "INT%",
+        "TTT",
+        "best",
+        "season"
+    );
+    for (pass, i, name) in names {
+        let of: Vec<&Snap> = snaps
+            .iter()
+            .filter(|s| s.pass == pass && usize::from(s.concept) == i)
+            .collect();
+        let n = of.len().max(1) as f32;
+        let mut yards: Vec<f32> = of.iter().map(|s| s.yards).collect();
+        yards.sort_by(f32::total_cmp);
+        let pct = |f: &dyn Fn(&Snap) -> bool| 100.0 * of.iter().filter(|s| f(s)).count() as f32 / n;
+        let thrown: Vec<f32> = of
+            .iter()
+            .filter(|s| s.throw > 0.0)
+            .map(|s| s.throw)
+            .collect();
+        println!(
+            "{name:<18}{:>7}{:>7.2}{:>7.1}{:>7.1}{:>7.1}{:>7.2}{:>7.1}{:>7.1}{:>7.1}{:>7.2}{:>7}{:>7}",
+            of.len(),
+            yards.iter().sum::<f32>() / n,
+            yards.get(yards.len() / 2).copied().unwrap_or(0.0),
+            pct(&|s| s.success),
+            pct(&|s| s.yards >= 20.0),
+            pct(&|s| s.yards >= 40.0),
+            pct(&|s| s.touchdown),
+            pct(&|s| s.sack),
+            pct(&|s| s.interception),
+            thrown.iter().sum::<f32>() / thrown.len().max(1) as f32,
+            best.get(name).copied().unwrap_or(0),
+            season.get(name).copied().unwrap_or(0),
+        );
+    }
+    ExitCode::SUCCESS
 }

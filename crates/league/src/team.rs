@@ -119,13 +119,32 @@ pub fn starters(position: Position) -> &'static [f32] {
     }
 }
 
+/// The share of its group's weight each backup gets in the team's OVRs,
+/// best first: a little, by how much he plays (a quarterback only if the
+/// starter's hurt; a second back a quarter of the snaps). The kicker and
+/// punter have none.
+fn backups(position: Position) -> &'static [f32] {
+    match position {
+        Position::Qb => &[0.04],
+        Position::Rb => &[0.15],
+        Position::Wr => &[0.06],
+        Position::Te => &[0.1],
+        Position::Ol => &[0.04],
+        Position::Dl => &[0.08, 0.06],
+        Position::Lb => &[0.05],
+        Position::Cb => &[0.06],
+        Position::S => &[0.05],
+        Position::K | Position::P => &[],
+    }
+}
+
 const GROUP_SPREAD: f32 = 0.6;
 const BASE_LEVEL: f32 = -0.35;
 const STARTER_SD: f32 = 0.5;
 const BACKUP_DROP: f32 = 1.1;
 const LEVEL_PASSES: usize = 4;
 /// An empty starting slot's OVR, for strength.
-const EMPTY_SLOT: u8 = 35;
+const EMPTY_SLOT: f32 = 35.0;
 /// OVR per unit of quality, for leveling.
 const OVR_PER_Q: f32 = 9.0;
 const PROSPECT_BASE: f32 = -1.0;
@@ -283,27 +302,34 @@ impl Draft {
 }
 
 /// Team strength: weighted mean OVR of its best players at each starting
-/// slot.
+/// slot, and slightly of their `backups`, from OVRs before rounding.
 pub fn strength<'a>(players: impl Iterator<Item = &'a Player>) -> f32 {
-    let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+    let mut by: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
     for p in players {
-        by[p.position as usize].push(p.ovr());
+        by[p.position as usize].push(p.ovr_exact());
     }
     strength_of(&mut by)
 }
 
-fn strength_of(by: &mut [Vec<u8>]) -> f32 {
+fn strength_of(by: &mut [Vec<f32>]) -> f32 {
     weighted(by, &Position::ALL)
 }
 
-/// The weighted mean OVR of `positions`' starting slots.
-fn weighted(by: &mut [Vec<u8>], positions: &[Position]) -> f32 {
+/// The weighted mean OVR of `positions`' starting slots and `backups`
+/// (who take their share out of their starters' weight).
+fn weighted(by: &mut [Vec<f32>], positions: &[Position]) -> f32 {
     let (mut sum, mut total) = (0.0, 0.0);
     for &position in positions {
         let g = &mut by[position as usize];
-        g.sort_unstable_by(|a, b| b.cmp(a));
-        for (k, w) in starters(position).iter().enumerate() {
-            sum += w * f32::from(g.get(k).copied().unwrap_or(EMPTY_SLOT));
+        g.sort_unstable_by(|a, b| b.total_cmp(a));
+        let group: f32 = starters(position).iter().sum();
+        let bench: f32 = backups(position).iter().sum();
+        let slots = starters(position)
+            .iter()
+            .map(|w| w * (1.0 - bench))
+            .chain(backups(position).iter().map(|share| share * group));
+        for (k, w) in slots.enumerate() {
+            sum += w * g.get(k).copied().unwrap_or(EMPTY_SLOT);
             total += w;
         }
     }
@@ -311,22 +337,23 @@ fn weighted(by: &mut [Vec<u8>], positions: &[Position]) -> f32 {
 }
 
 /// A team's OVRs: overall (its strength), offense, defense, and each
-/// position group's starters.
+/// position group's, to a hundredth: the screens round them, and rank teams
+/// on the decimals.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TeamRatings {
-    pub overall: u8,
-    pub offense: u8,
-    pub defense: u8,
+    pub overall: f32,
+    pub offense: f32,
+    pub defense: f32,
     /// (position label, OVR), in `Position::ALL` order.
-    pub groups: Vec<(&'static str, u8)>,
+    pub groups: Vec<(&'static str, f32)>,
 }
 
 pub fn ratings<'a>(players: impl Iterator<Item = &'a Player>) -> TeamRatings {
-    let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+    let mut by: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
     for p in players {
-        by[p.position as usize].push(p.ovr());
+        by[p.position as usize].push(p.ovr_exact());
     }
-    let round = |x: f32| x.round().clamp(0.0, 99.0) as u8;
+    let round = |x: f32| (x * 100.0).round() / 100.0;
     let (overall, offense, defense, groups) = unrounded(&mut by);
     TeamRatings {
         overall: round(overall),
@@ -338,7 +365,7 @@ pub fn ratings<'a>(players: impl Iterator<Item = &'a Player>) -> TeamRatings {
 
 /// Overall, offense, defense and each group, before rounding.
 #[allow(clippy::type_complexity)]
-fn unrounded(by: &mut [Vec<u8>]) -> (f32, f32, f32, Vec<(&'static str, f32)>) {
+fn unrounded(by: &mut [Vec<f32>]) -> (f32, f32, f32, Vec<(&'static str, f32)>) {
     use Position::*;
     (
         weighted(by, &Position::ALL),
@@ -365,12 +392,12 @@ pub struct TeamGains {
 }
 
 pub fn gains<'a>(players: impl Iterator<Item = &'a Player>) -> TeamGains {
-    let mut now: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
-    let mut then: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+    let mut now: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
+    let mut then: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
     for p in players {
         let at = p.position as usize;
-        now[at].push(p.ovr());
-        then[at].push(p.start_ovr());
+        now[at].push(p.ovr_exact());
+        then[at].push(p.start_ovr_exact());
     }
     let (o1, f1, d1, g1) = unrounded(&mut now);
     let (o0, f0, d0, g0) = unrounded(&mut then);
@@ -418,7 +445,7 @@ pub fn base_rosters(teams: &mut [Team], next_id: &mut u32, rng: &mut Pcg32) -> V
             .iter()
             .zip(&shifts)
             .map(|(team, &shift)| {
-                let mut by: Vec<Vec<u8>> = vec![Vec::new(); Position::ALL.len()];
+                let mut by: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
                 for d in team {
                     // Leveled at the build's mean body (the body is drawn
                     // with the player, below).
@@ -429,7 +456,7 @@ pub fn base_rosters(teams: &mut [Team], next_id: &mut u32, rng: &mut Pcg32) -> V
                         height,
                         weight,
                     };
-                    by[d.position as usize].push(ratings::ovr(&body, &d.ratings(shift)));
+                    by[d.position as usize].push(ratings::ovr_exact(&body, &d.ratings(shift)));
                 }
                 strength_of(&mut by)
             })

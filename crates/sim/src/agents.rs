@@ -150,6 +150,9 @@ fn promote_pending(p: &mut Play) {
             p.job[i] = job;
         }
     }
+    if p.phase == Phase::Backfield {
+        coverage::carry(p);
+    }
     // A man defender whose man stays in to block comes after the QB
     // instead, or robs the middle.
     if p.phase == Phase::Backfield {
@@ -627,6 +630,11 @@ fn escort_goal(p: &Play, i: usize) -> Option<Goal> {
 /// throttled back (to `PATIENCE` of his speed) when it closes within a few
 /// steps, so he can still cut.
 fn steer(p: &Play, c: usize) -> Goal {
+    if p.sneaking(c) {
+        // Head down behind his center, no looking for a lane.
+        let ph = &p.players.phys[c];
+        return Goal::velocity(p.players.pos[c], Vec2::new(ph.speed, 0.0), ph.cut);
+    }
     let (heading, _) = lane(p, c);
     let clear = lane_time(p, c, heading);
     let ph = &p.players.phys[c];

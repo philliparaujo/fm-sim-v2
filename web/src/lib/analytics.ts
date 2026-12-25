@@ -1,0 +1,178 @@
+// The season's snaps for the analytics tab: `League.snaps()` decoded into
+// records, and what a set of them adds up to (`tally`). One snap is one play
+// from scrimmage; kneels, spikes, kicks and penalties aren't in it. Games
+// played before snaps were kept have none.
+import type { League } from "../wasm/fm_sim";
+import { drawPlay, playbookInfo } from "../wasm/fm_sim";
+import { parse } from "./league";
+
+export type PassInfo = { name: string; family: string; depth: number };
+export type RunInfo = { name: string; family: string; gap: "A" | "B" | "C" | "D" };
+type Playbook = { passes: PassInfo[]; runs: RunInfo[]; formations: string[]; coverages: string[]; packages: string[]; fields: string[] };
+
+let book: Playbook | null = null;
+export function playbook(): Playbook {
+  book ??= parse<Playbook>(playbookInfo());
+  return book;
+}
+
+/** `sim::analytics::Snap`, with who played whom. Flags are 0 or 1. */
+export type Snap = {
+  week: number;
+  offense: number;
+  defense: number;
+  playoff: number;
+  pass: number;
+  concept: number;
+  right: number;
+  formation: number;
+  coverage: number;
+  package: number;
+  down: number;
+  distance: number;
+  yard: number;
+  yards: number;
+  /** Runs: yards before contact. Throws: how far downfield the ball was aimed. */
+  before: number;
+  /** Runs: yards after contact. Completions: after the catch. */
+  after: number;
+  throw: number;
+  /** Yards right of the ball a throw was aimed. */
+  lateral: number;
+  complete: number;
+  sack: number;
+  interception: number;
+  fumble_lost: number;
+  touchdown: number;
+  scramble: number;
+  throwaway: number;
+  pressured: number;
+  success: number;
+  thrown: number;
+  passer: number;
+  player: number;
+};
+
+/** Every snap of the season so far, in the order played. */
+export function readSnaps(league: League): Snap[] {
+  const keys = ["week", "offense", "defense", "playoff", ...playbook().fields];
+  const flat = league.snaps();
+  const out: Snap[] = [];
+  for (let at = 0; at + keys.length <= flat.length; at += keys.length) {
+    const s: Record<string, number> = {};
+    for (let k = 0; k < keys.length; k++) s[keys[k]] = flat[at + k];
+    out.push(s as Snap);
+  }
+  return out;
+}
+
+/** A concept's key: its kind and place in the playbook. */
+export const conceptKey = (s: { pass: number; concept: number }) => `${s.pass ? "p" : "r"}${s.concept}`;
+export function conceptInfo(key: string): (PassInfo | RunInfo) & { pass: boolean; concept: number } {
+  const pass = key[0] === "p";
+  const concept = Number(key.slice(1));
+  return { ...(pass ? playbook().passes : playbook().runs)[concept], pass, concept };
+}
+
+export const median = (list: number[]): number | null => {
+  if (!list.length) return null;
+  const s = [...list].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+/** What a set of snaps adds up to. `null` where there's nothing to divide by. */
+export type Tally = ReturnType<typeof tally>;
+export function tally(list: Snap[]) {
+  const sum = (of: Snap[], get: (s: Snap) => number) => of.reduce((a, s) => a + get(s), 0);
+  const per = (x: number, n: number) => (n ? x / n : null);
+  const pct = (x: number, n: number) => (n ? (100 * x) / n : null);
+  const count = (of: Snap[], keep: (s: Snap) => unknown) => of.reduce((a, s) => a + (keep(s) ? 1 : 0), 0);
+  const passes = list.filter((s) => s.pass);
+  const runs = list.filter((s) => !s.pass);
+  const throws = passes.filter((s) => s.thrown);
+  const attempts = passes.filter((s) => s.thrown || s.throwaway);
+  const caught = passes.filter((s) => s.complete);
+  return {
+    plays: list.length,
+    dropbacks: passes.length,
+    attempts: attempts.length,
+    completions: caught.length,
+    runs: runs.length,
+    yards: sum(list, (s) => s.yards),
+    average: per(sum(list, (s) => s.yards), list.length),
+    median: median(list.map((s) => s.yards)),
+    success: pct(count(list, (s) => s.success), list.length),
+    explosive: pct(count(list, explosive), list.length),
+    touchdown: pct(count(list, (s) => s.touchdown), list.length),
+    turnover: pct(count(list, (s) => s.interception || s.fumble_lost), list.length),
+    // Passing.
+    completion: pct(caught.length, attempts.length),
+    perAttempt: per(sum(attempts, (s) => s.yards), attempts.length),
+    perDropback: per(sum(passes, (s) => s.yards), passes.length),
+    time: per(sum(throws, (s) => s.throw), throws.length),
+    depth: per(sum(throws, (s) => s.before), throws.length),
+    airYards: per(sum(caught, (s) => s.yards - s.after), caught.length),
+    afterCatch: per(sum(caught, (s) => s.after), caught.length),
+    sack: pct(count(passes, (s) => s.sack), passes.length),
+    pressure: pct(count(passes, (s) => s.pressured), passes.length),
+    interception: pct(count(attempts, (s) => s.interception), attempts.length),
+    passTouchdown: pct(count(attempts, (s) => s.touchdown && s.complete), attempts.length),
+    passSuccess: pct(count(passes, (s) => s.success), passes.length),
+    passExplosive: pct(count(passes, explosive), passes.length),
+    throwaway: pct(count(passes, (s) => s.throwaway), passes.length),
+    scramble: pct(count(passes, (s) => s.scramble), passes.length),
+    // Rushing.
+    perCarry: per(sum(runs, (s) => s.yards), runs.length),
+    runMedian: median(runs.map((s) => s.yards)),
+    beforeContact: per(sum(runs, (s) => s.before), runs.length),
+    afterContact: per(sum(runs, (s) => s.after), runs.length),
+    stuffed: pct(count(runs, (s) => s.yards < 0.5), runs.length),
+    runSuccess: pct(count(runs, (s) => s.success), runs.length),
+    runExplosive: pct(count(runs, explosive), runs.length),
+    runTouchdown: pct(count(runs, (s) => s.touchdown), runs.length),
+    runFumble: pct(count(runs, (s) => s.fumble_lost), runs.length),
+  };
+}
+
+/** The usual lines for a big play: 20 yards by air, 10 on the ground. */
+export const explosive = (s: Snap): boolean => s.yards >= (s.pass ? 20 : 10);
+
+export function groupBy<K>(list: Snap[], key: (s: Snap) => K): Map<K, Snap[]> {
+  const out = new Map<K, Snap[]>();
+  for (const s of list) {
+    const k = key(s);
+    const g = out.get(k);
+    if (g) g.push(s);
+    else out.set(k, [s]);
+  }
+  return out;
+}
+
+/** The value of `key` most of `list` has. */
+export function commonest(list: Snap[], key: (s: Snap) => number): number {
+  let best = 0;
+  let most = -1;
+  for (const [k, g] of groupBy(list, key)) {
+    if (g.length > most) [best, most] = [k, g.length];
+  }
+  return best;
+}
+
+type Spot = [number, number];
+/** `sim::analytics::Chalk`: spots are yards past the line, and right of the ball. */
+export type Chalk = {
+  formation: string;
+  offense: [string, Spot][];
+  defense: Spot[];
+  routes: { kind: string; read: number | null; points: Spot[] }[];
+  run: Spot[];
+  fake: boolean;
+  blocks: [Spot, Spot][];
+  pulls: Spot[][];
+  roll: [Spot, Spot] | null;
+};
+
+export function chalk(pass: boolean, concept: number, formation: number): Chalk {
+  return parse<Chalk>(drawPlay(pass, concept, formation));
+}

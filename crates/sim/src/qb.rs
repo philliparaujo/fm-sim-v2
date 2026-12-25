@@ -217,8 +217,8 @@ const LEAD_STEPS: usize = 40;
 pub(crate) const OPEN_EARLY: f32 = 1.5;
 const OPEN_DECAY: f32 = 0.5;
 const OPEN_LATE: f32 = 0.2;
-const OPEN_PRESSURED: f32 = -0.1;
-const OPEN_DESPERATE: f32 = -0.6;
+const OPEN_PRESSURED: f32 = 0.05;
+const OPEN_DESPERATE: f32 = -0.2;
 /// A throw longer than `DEEP_FROM` yards needs `DEEP_NEED` more room per
 /// extra yard.
 const DEEP_FROM: f32 = 15.0;
@@ -238,6 +238,8 @@ const UNDER_FIRE: f32 = 0.8;
 /// motion away. He throws it away at `THROW_AWAY` of the margin.
 const PANIC: f32 = 0.03;
 const THROW_AWAY: f32 = 0.5;
+/// Holding it this long past `LATE` with nobody open, he throws it away.
+const THROW_AWAY_LATE: f32 = 0.6;
 /// About to be hit he has no time to turn his head: he only throws to
 /// receivers within this angle (cosine) of where he's looking, so 0 is
 /// anyone in front of his shoulders.
@@ -440,7 +442,7 @@ pub(crate) fn think(p: &mut Play) {
             // Inside the box with nobody near, that's grounding: he holds on.
             // (Not on a screen: he throws it at the back's feet.)
             _ if (hit < sk.throw_motion + THROW_AWAY * PANIC && (p.extending || screen))
-                || t > late + 1.0 =>
+                || t > late + THROW_AWAY_LATE =>
             {
                 p.start_throw(None)
             }

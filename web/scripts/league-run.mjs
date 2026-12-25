@@ -9,7 +9,7 @@
 // season headless to the end of a 14-team playoff. Requires `npm run wasm` first.
 
 import { readFile } from "node:fs/promises";
-import { initSync, League } from "../src/wasm/fm_sim.js";
+import { drawPlay, initSync, League, playbookInfo } from "../src/wasm/fm_sim.js";
 
 const [seed = "1"] = process.argv.slice(2);
 const bytes = await readFile(new URL("../src/wasm/fm_sim_bg.wasm", import.meta.url));
@@ -102,6 +102,17 @@ const awards = check(league.awards());
 const mvp = check(league.player(awards.mvp));
 const secs = (performance.now() - start) / 1000;
 if (state.champion === null || state.champion === undefined) fail("no champion");
+
+// The analytics tab's data: every game logs its snaps, and every concept can be drawn.
+const book = check(playbookInfo());
+const width = 4 + book.fields.length;
+const snaps = league.snaps();
+const perGame = snaps.length / width / check(league.scores()).length;
+if (snaps.length % width || perGame < 90 || perGame > 170) fail(`${perGame.toFixed(1)} snaps logged a game`);
+for (let k = 0; k < book.passes.length; k++) check(drawPlay(true, k, 0));
+for (let k = 0; k < book.runs.length; k++) {
+  if (!book.formations.some((_, f) => !JSON.parse(drawPlay(false, k, f)).error)) fail(`${book.runs[k].name} can't be drawn`);
+}
 console.log(
   `${weeks} weeks played; champion ${teams[state.champion].name}; MVP ${mvp.name} (${mvp.position}, OVR ${mvp.ovr}); ${secs.toFixed(1)} s`,
 );
