@@ -1,7 +1,8 @@
 //! Playing coverage (plan §5.3): how each defender plays the assignment
 //! `defense` gave him.
 //!
-//! - Man: a defender sees his receiver `mirror` seconds late (the play keeps
+//! - Man: a defender sees his receiver a share (`EYES_ON_HIM`) of his
+//!   `mirror` seconds late (the play keeps
 //!   a short memory of every offensive player's path for this) and projects
 //!   that picture to the present. When the receiver breaks, the defender keeps
 //!   driving the old way until he sees it, and that is where separation
@@ -54,6 +55,9 @@ use crate::units::{TOTAL_LENGTH, seconds_to_ticks};
 /// How far ahead (seconds, along the path he sees) a man defender plays
 /// his receiver.
 const MAN_LEAD: f32 = 0.3;
+/// His lag seeing his man's breaks, as a share of his `mirror`: with nobody
+/// else to watch he sees them sooner.
+const EYES_ON_HIM: f32 = 0.45;
 /// Underneath zones: how far ahead they play the receiver in the zone, and
 /// how far toward the QB from there (yards), into the throwing lane.
 const ZONE_LEAD: f32 = 0.6;
@@ -69,7 +73,7 @@ const CLOSE_RATE: f32 = 0.5;
 const TURN: f32 = 4.0;
 /// Share of the gap to his spot a man defender makes up per second.
 /// The average player's; each has his own (`Skills::close`).
-pub(crate) const CATCH_UP: f32 = 2.5;
+pub(crate) const CATCH_UP: f32 = 3.5;
 /// Trail depth over the receiver: with no help, and with deep help.
 const TRAIL_NO_HELP: f32 = 0.9;
 const TRAIL_HELP: f32 = 0.3;
@@ -151,7 +155,7 @@ pub(crate) fn carry(p: &mut Play) {
 }
 
 pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32) -> Goal {
-    let lag = p.players.skills[d].mirror;
+    let lag = p.players.skills[d].mirror * EYES_ON_HIM;
     let (rp, rv) = p.lagged(man, lag);
     // Where he thinks the receiver is now, from what he saw `lag` ago.
     let seen = rp + rv * lag;

@@ -40,7 +40,7 @@
 //!   the line than his set depth (`SET_TACKLE`, `SET_INSIDE`). In a draw's
 //!   set he takes the rusher's inside and rides him upfield instead.
 //! - Run blocks use the same contest with `shed` against `run_block`
-//!   (`RUN_DRIFT`, `RUN_SPREAD`). A defender sheds faster when the ball
+//!   (`RUN_DRIFT`, `KICK_DRIFT`, `RUN_SPREAD`). A defender sheds faster when the ball
 //!   carrier comes near him (`NEAR_BALL`). The run blocker comes off the
 //!   ball faster than the defender holds his spot (`FIRE` over `HOLD`), and
 //!   faster again while he's winning (`DRIVE`). A defender losing a run
@@ -59,8 +59,10 @@ use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
 /// Mean `edge` gain per rep at even skill, and per unit of skill advantage.
-const DRIFT: f32 = 0.034;
+const DRIFT: f32 = 0.024;
 const SKILL: f32 = 0.12;
+/// How fast a pass rusher's advantage in skill flattens out ([`soft`]).
+const SOFT: f32 = 2.0;
 /// Per unit of the move's physical advantage (a ratio, about ±0.3).
 const PHYS: f32 = 0.1;
 /// Starting `edge` for a blocker of `pass_block` 0 (better blockers punch
@@ -113,7 +115,9 @@ const SET_ABSORB: f32 = 0.9;
 /// The average player's; each has his own (`Skills::mirror_lead`).
 pub(crate) const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
-const RUN_DRIFT: f32 = -0.01;
+const RUN_DRIFT: f32 = -0.034;
+/// Blocks on a kick, in the open field, are harder to hold.
+const KICK_DRIFT: f32 = -0.01;
 const RUN_SPREAD: f32 = 0.16;
 const NEAR_BALL: f32 = 0.25;
 const NEAR_BALL_RANGE: f32 = 2.5;
@@ -263,6 +267,11 @@ fn first_move(p: &mut Play, b: usize, d: usize, power: f32, finesse: f32) -> Rus
     }
 }
 
+/// A pass-rush mismatch, flattened: each bit more of it counts less.
+fn soft(edge: f32) -> f32 {
+    edge / (1.0 + SOFT * edge.abs())
+}
+
 /// One rep of every contest; returns the defenders who beat their blocks.
 pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
     let mut won = Vec::new();
@@ -286,7 +295,7 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
                 RushMove::Spin => (sk_d.finesse, (ph_d.cut - ph_b.cut) / ph_b.cut),
             };
             let (spread, bias) = c.mv.shape();
-            let mean = DRIFT + bias + SKILL * (skill - sk_b.pass_block) + PHYS * phys;
+            let mean = DRIFT + bias + SKILL * soft(skill - sk_b.pass_block) + PHYS * phys;
             c.advance = sk_b.anchor;
             if c.mv == RushMove::Bull {
                 c.advance +=
@@ -294,7 +303,12 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
             }
             mean + spread * p.rng.normal()
         } else {
-            let mut mean = RUN_DRIFT + SKILL * (sk_d.shed - sk_b.run_block) + PHYS * force * 2.0;
+            let drift = if p.setup.kick.is_some() {
+                KICK_DRIFT
+            } else {
+                RUN_DRIFT
+            };
+            let mut mean = drift + SKILL * (sk_d.shed - sk_b.run_block) + PHYS * force * 2.0;
             if let Some(h) = p.holder
                 && Side::of(h) == Side::Offense
                 && p.players.pos[h].distance(p.players.pos[d]) < NEAR_BALL_RANGE
@@ -357,6 +371,9 @@ pub(crate) fn help(p: &mut Play) {
             c.helper = (0..11)
                 .find(|&o| p.slide[o] == Some(d) && free(o))
                 .or_else(|| (0..11).find(|&o| free(o)));
+        }
+        if c.pass && c.helper.is_some() {
+            p.doubled |= 1 << d;
         }
         p.contest[d] = Some(c);
     }

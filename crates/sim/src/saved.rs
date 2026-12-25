@@ -7,7 +7,8 @@
 //! are stored compactly: each profile's numbers as little-endian f32s in
 //! base64, about 12 KB a play.
 //!
-//! What makes a play worth saving is [`rating`]: yards gained, points
+//! What makes a play worth saving is [`rating`]: yards gained (a kick's run
+//! back too, and long gains more), a 4th down made, points
 //! scored, takeaways (more in the red zone) and sacks (a strip sack is
 //! both), the moves and broken tackles that beat a defender, and how long a
 //! scrimmage play stayed alive; all scaled up a little when the game is
@@ -16,7 +17,8 @@
 //! best `KEEP` plays rated at least `MIN_RATING` (`Game::saved`, when the
 //! game's `highlights` config is on).
 //!
-//! Tuning knobs: the rating's weights (`PER_YARD`, `TOUCHDOWN`, `SCORE`,
+//! Tuning knobs: the rating's weights (`PER_YARD`,
+//! `PER_BIG_YARD`, `BIG_GAIN`, `BIG_ENOUGH`, `RETURN`, `FOURTH_DOWN`, `TOUCHDOWN`, `SCORE`,
 //! `TAKEAWAY`, `POINTS_OFF`, `SACK`, `ESCAPE`, `BROKE_FREE`, `LONG_PLAY`, `PER_SECOND`,
 //! `MAX_SECONDS`), its late-game factors (`CLOSE`, `CLOSE_MARGIN`, `LEAD_CHANGE`, `TWO_MINUTE`), `MIN_RATING` and `KEEP`.
 
@@ -35,10 +37,20 @@ use crate::units::TICK_HZ;
 use crate::world::{Board, Replay};
 
 const PER_YARD: f32 = 0.5;
-const TOUCHDOWN: f32 = 20.0;
+/// Each yard past `BIG_GAIN` on top, up to `BIG_ENOUGH`, where yards stop
+/// counting: a long gain is one to see whether or not he's caught from
+/// behind.
+const PER_BIG_YARD: f32 = 0.5;
+const BIG_GAIN: f32 = 20.0;
+const BIG_ENOUGH: f32 = 55.0;
+/// A kick returner's yards count this much (he starts with room to run).
+const RETURN: f32 = 0.5;
+const TOUCHDOWN: f32 = 8.0;
+/// Going for it on 4th down and making it.
+const FOURTH_DOWN: f32 = 10.0;
 /// A field goal or a safety.
 const SCORE: f32 = 6.0;
-const TAKEAWAY: f32 = 18.0;
+const TAKEAWAY: f32 = 27.0;
 /// A takeaway in the red zone: points off the board.
 const POINTS_OFF: f32 = 10.0;
 const SACK: f32 = 8.0;
@@ -46,17 +58,17 @@ const SACK: f32 = 8.0;
 const ESCAPE: f32 = 7.0;
 /// Breaking out of a pile.
 const BROKE_FREE: f32 = 9.0;
-/// Each second a run or pass lasted past `LONG_PLAY` (about an average
+/// Each second a run, pass or long return lasted past `LONG_PLAY` (about an average
 /// play), up to `MAX_SECONDS` of them.
 const PER_SECOND: f32 = 2.0;
 const LONG_PLAY: f32 = 4.0;
 const MAX_SECONDS: f32 = 8.0;
 /// The 4th quarter or overtime with the margin at the snap within
 /// `CLOSE_MARGIN`.
-const CLOSE: f32 = 1.12;
+const CLOSE: f32 = 1.2;
 const CLOSE_MARGIN: i32 = 8;
 /// A play that ties the game or puts the team ahead, late and close.
-const LEAD_CHANGE: f32 = 1.12;
+const LEAD_CHANGE: f32 = 1.15;
 /// The last two minutes of the 4th quarter or overtime, close.
 const TWO_MINUTE: f32 = 1.05;
 pub const MIN_RATING: f32 = 15.0;
@@ -70,8 +82,19 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
     }
     let points = |t: usize| i32::from(r.score[t]) - i32::from(r.before[t]);
     let mut v = 0.0;
-    if matches!(r.kind, PlayKind::Pass | PlayKind::Run) && !r.turnover {
-        v += PER_YARD * r.yards.max(0.0);
+    let scrimmage = matches!(r.kind, PlayKind::Pass | PlayKind::Run);
+    // A kick's yards are the run back.
+    let yards = if !scrimmage {
+        RETURN * r.return_yards
+    } else if r.turnover {
+        0.0
+    } else {
+        r.yards
+    };
+    v += PER_YARD * yards.clamp(0.0, BIG_ENOUGH)
+        + PER_BIG_YARD * (yards.min(BIG_ENOUGH) - BIG_GAIN).max(0.0);
+    if scrimmage && r.converted && r.downs.is_some_and(|d| d.down == 4) {
+        v += FOURTH_DOWN;
     }
     for t in 0..2 {
         v += match points(t) {
@@ -111,7 +134,7 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
             _ => 0.0,
         };
     }
-    if matches!(r.kind, PlayKind::Pass | PlayKind::Run) && r.outcome != Outcome::Incomplete {
+    if (scrimmage && r.outcome != Outcome::Incomplete) || r.return_yards >= BIG_GAIN {
         let seconds = events
             .last()
             .map_or(0.0, |e| e.tick as f32 / TICK_HZ as f32);
@@ -499,7 +522,7 @@ mod tests {
         clutch.seconds = 60.0;
         assert!(rating(&clutch, &[ev(90)]) > rating(&run, &[ev(90)]));
         assert!(long > rating(&clutch, &[ev(90)]));
-        assert_eq!(rating(&run, &[ev(3000)]), 15.0 + PER_SECOND * MAX_SECONDS);
+        assert_eq!(rating(&run, &[ev(3000)]), 20.0 + PER_SECOND * MAX_SECONDS);
     }
 
     #[test]

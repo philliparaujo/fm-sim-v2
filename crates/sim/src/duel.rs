@@ -38,7 +38,8 @@
 //!   (`BREAK_RATE`). Teammates arriving join the pile (gang tackles).
 //! - A blocked defender only gets a hand on him once he's holding his own
 //!   in the block (`ENGAGED_GRAB`): a weak grip if it holds, speed lost if
-//!   it doesn't.
+//!   it doesn't (and a swipe that gets nothing isn't first contact, for the
+//!   yards before and after it).
 //! - Fumbles: every hit risks the ball, `FUMBLE` × the technique's force
 //!   (a big hit most, a pile-on strip some) × (1.4 − `ball_security`), more
 //!   from behind, far less for a carrier protecting the ball, far more for a
@@ -68,7 +69,7 @@ pub(crate) const TACKLE_RANGE: f32 = 1.4;
 pub(crate) const DIVE_REACH: f32 = 0.6;
 /// Escape odds: logistic(`SLOPE` × (score − `CENTER`)).
 const SLOPE: f32 = 2.5;
-const CENTER: f32 = 1.0;
+const CENTER: f32 = 1.2;
 /// Score per unit of the move's skill over the tackler's.
 const SKILL: f32 = 0.9;
 /// Score per unit of momentum advantage ((mc − md) / (mc + md)), for the
@@ -95,7 +96,7 @@ const WRAP_HOLD: f32 = 2.0;
 /// Tacklers finish a wrapped carrier at this rate (per second, per unit of
 /// grip over his drive), and a single tackler loses him at this rate per
 /// unit of drive over grip.
-const DOWN_RATE: f32 = 3.0;
+const DOWN_RATE: f32 = 3.5;
 const BREAK_RATE: f32 = 1.6;
 /// Longest a pile stays up (seconds).
 const WRAP_MAX: f32 = 2.0;
@@ -108,10 +109,12 @@ pub(crate) const ENGAGED_GRAB: f32 = 0.15;
 const ENGAGED_GRAB_WINNING: f32 = 0.45;
 const ENGAGED_GRIP: f32 = 0.5;
 /// A carrier who slips a blocked defender's grab keeps this share of speed.
-const GRABBED_SPEED: f32 = 0.65;
+const GRABBED_SPEED: f32 = 0.85;
 /// Score for a passer in the pocket per unit of his feel over the
 /// average's (as a share of it): one who feels the rush slips sacks.
 const SLIP: f32 = 1.2;
+/// And for any passer there: a rusher comes at him off balance.
+const POCKET: f32 = 0.25;
 /// A passer wrapped up this close (seconds) to releasing still gets it
 /// off.
 const DELIVER: f32 = 0.12;
@@ -624,10 +627,10 @@ pub(crate) fn contact(p: &mut Play, h: usize) {
             let Some(c) = p.contest[d].filter(|c| c.edge >= 0.0) else {
                 continue;
             };
-            p.touched(h);
             let grab = p.players.skills[d].engaged_grab;
             let odds = grab + (ENGAGED_GRAB_WINNING - grab) * c.edge.min(1.0);
             if p.rng.chance(odds) {
+                p.touched(h);
                 start_wrap(p, h, d, ENGAGED_GRIP * grip(p, d, Tech::WrapUp));
                 hit(p, h, d, 0.5);
                 return;
@@ -679,7 +682,7 @@ fn score(p: &Play, h: usize, d: usize, duel: Duel, stretch: f32) -> f32 {
     }
     if in_pocket(p, h) {
         // A passer who felt him coming slips him.
-        s += SLIP * (p.players.skills[h].feel / qb::FEEL - 1.0);
+        s += POCKET + SLIP * (p.players.skills[h].feel / qb::FEEL - 1.0);
     }
     s
 }

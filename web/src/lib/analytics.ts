@@ -8,7 +8,7 @@ import { parse } from "./league";
 
 export type PassInfo = { name: string; family: string; depth: number };
 export type RunInfo = { name: string; family: string; gap: "A" | "B" | "C" | "D" };
-type Playbook = { passes: PassInfo[]; runs: RunInfo[]; formations: string[]; coverages: string[]; packages: string[]; fields: string[] };
+type Playbook = { passes: PassInfo[]; runs: RunInfo[]; formations: string[]; coverages: string[]; man: boolean[]; packages: string[]; fields: string[] };
 
 let book: Playbook | null = null;
 export function playbook(): Playbook {
@@ -51,6 +51,10 @@ export type Snap = {
   thrown: number;
   passer: number;
   player: number;
+  /** Dropbacks: how many rushed (0: a game from before that was kept). */
+  rushers: number;
+  /** Dropbacks: the best of them was double-teamed. */
+  doubled: number;
 };
 
 /** Every snap of the season so far, in the order played. */
@@ -81,6 +85,23 @@ export const median = (list: number[]): number | null => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
+/** Whether the defense was in man coverage. */
+export const inMan = (s: Snap): boolean => playbook().man[s.coverage];
+/** A dropback the passer ran with himself (he can also scramble, then throw). */
+export const scrambled = (s: Snap): boolean => !!s.scramble && !s.thrown && !s.throwaway && !s.sack;
+/** Five or more rushed the passer. */
+export const blitzed = (s: Snap): boolean => s.rushers >= 5;
+/** A called run the quarterback carried: designed, a keep or a sneak. */
+export const quarterbackRun = (s: Snap): boolean => !s.pass && s.player === s.passer;
+
+/** A play's type: a pass's family; a run's by who carries it, or where it goes. */
+export function playType(s: Snap): string {
+  if (s.pass) return playbook().passes[s.concept].family;
+  const { family, gap } = playbook().runs[s.concept];
+  if (family === "Jet" || family === "QB run" || family === "Read option") return family;
+  return gap === "A" || gap === "B" ? "Inside run" : "Outside run";
+}
+
 /** What a set of snaps adds up to. `null` where there's nothing to divide by. */
 export type Tally = ReturnType<typeof tally>;
 export function tally(list: Snap[]) {
@@ -93,6 +114,14 @@ export function tally(list: Snap[]) {
   const throws = passes.filter((s) => s.thrown);
   const attempts = passes.filter((s) => s.thrown || s.throwaway);
   const caught = passes.filter((s) => s.complete);
+  const ran = passes.filter(scrambled);
+  const counted = passes.filter((s) => s.rushers > 0);
+  const blitzes = passes.filter(blitzed);
+  const man = attempts.filter(inMan);
+  const zone = attempts.filter((s) => !inMan(s));
+  const type = (name: string) => runs.filter((s) => playType(s) === name);
+  const carry = (of: Snap[]) => per(sum(of, (s) => s.yards), of.length);
+  const games = new Set(list.map((s) => s.week * 1000 + s.offense)).size;
   return {
     plays: list.length,
     dropbacks: passes.length,
@@ -121,7 +150,14 @@ export function tally(list: Snap[]) {
     passSuccess: pct(count(passes, (s) => s.success), passes.length),
     passExplosive: pct(count(passes, explosive), passes.length),
     throwaway: pct(count(passes, (s) => s.throwaway), passes.length),
-    scramble: pct(count(passes, (s) => s.scramble), passes.length),
+    scramble: pct(ran.length, passes.length),
+    perScramble: carry(ran),
+    blitz: pct(blitzes.length, counted.length),
+    perBlitz: carry(blitzes),
+    doubled: pct(count(counted, (s) => s.doubled), counted.length),
+    man: pct(count(list, inMan), list.length),
+    completionMan: pct(count(man, (s) => s.complete), man.length),
+    completionZone: pct(count(zone, (s) => s.complete), zone.length),
     // Rushing.
     perCarry: per(sum(runs, (s) => s.yards), runs.length),
     runMedian: median(runs.map((s) => s.yards)),
@@ -132,6 +168,10 @@ export function tally(list: Snap[]) {
     runExplosive: pct(count(runs, explosive), runs.length),
     runTouchdown: pct(count(runs, (s) => s.touchdown), runs.length),
     runFumble: pct(count(runs, (s) => s.fumble_lost), runs.length),
+    perInside: carry(type("Inside run")),
+    perOutside: carry(type("Outside run")),
+    perJet: carry(type("Jet")),
+    quarterbackRuns: per(count(runs, quarterbackRun), games),
   };
 }
 

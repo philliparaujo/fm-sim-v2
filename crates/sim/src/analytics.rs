@@ -75,6 +75,10 @@ pub struct Snap {
     /// The passer (or QB), and the target or ball carrier.
     pub passer: u16,
     pub player: u16,
+    /// Pass plays: how many rushed at the snap (0: not recorded), and
+    /// whether the best of them was double-teamed.
+    pub rushers: u8,
+    pub doubled: bool,
 }
 
 impl Snap {
@@ -170,11 +174,15 @@ impl Snap {
             thrown,
             passer: id(passer),
             player: id(player),
+            rushers: play.rushers.count_ones().min(7) as u8,
+            doubled: play
+                .top_rusher
+                .is_some_and(|d| play.doubled & (1 << d) != 0),
         })
     }
 
     /// [`Snap::numbers`]' fields, in order.
-    pub const FIELDS: [&'static str; 28] = [
+    pub const FIELDS: [&'static str; 30] = [
         "team",
         "pass",
         "concept",
@@ -203,9 +211,11 @@ impl Snap {
         "thrown",
         "passer",
         "player",
+        "rushers",
+        "doubled",
     ];
 
-    pub fn numbers(&self) -> [f32; 28] {
+    pub fn numbers(&self) -> [f32; 30] {
         let b = |x: bool| f32::from(u8::from(x));
         [
             f32::from(self.team),
@@ -236,6 +246,8 @@ impl Snap {
             b(self.thrown),
             f32::from(self.passer),
             f32::from(self.player),
+            f32::from(self.rushers),
+            b(self.doubled),
         ]
     }
 
@@ -263,14 +275,14 @@ impl Snap {
             self.pressured,
             self.success,
             self.thrown,
-            false,
-            false,
-            false,
+            self.rushers & 1 != 0,
+            self.rushers & 2 != 0,
+            self.rushers & 4 != 0,
         ]));
         out.push(self.concept);
         out.push(self.formation);
         out.push(self.coverage | (self.package << 4));
-        out.push(self.down);
+        out.push(self.down | (u8::from(self.doubled) << 3));
         out.push(self.distance);
         out.push(self.yard);
         out.extend(tenths(self.yards));
@@ -304,7 +316,9 @@ impl Snap {
             formation: b[3],
             coverage: b[4] & 15,
             package: b[4] >> 4,
-            down: b[5],
+            down: b[5] & 7,
+            doubled: b[5] & 8 != 0,
+            rushers: b[1] >> 5,
             distance: b[6],
             yard: b[7],
             yards: tenths(8),
@@ -549,9 +563,10 @@ mod tests {
                 (y.concept, y.pass, y.coverage)
             );
             assert_eq!(
-                (x.passer, x.player, x.package),
-                (y.passer, y.player, y.package)
+                (x.passer, x.player, x.package, x.down),
+                (y.passer, y.player, y.package, y.down)
             );
+            assert_eq!((x.rushers, x.doubled), (y.rushers, y.doubled));
             assert_eq!(x.numbers().len(), Snap::FIELDS.len());
         }
         for (t, s) in b.stats.iter().enumerate() {
@@ -563,7 +578,9 @@ mod tests {
             assert_eq!(of(&|s| s.complete), s.completions);
             assert_eq!(of(&|s| s.sack), s.sacks);
             assert_eq!(of(&|s| s.interception), s.interceptions);
-            assert_eq!(of(&|s| s.thrown || s.throwaway), s.pass_attempts);
+            // A spike is an attempt in the box score, but not a snap here.
+            let attempts = of(&|s| s.thrown || s.throwaway);
+            assert_eq!(attempts, s.pass_attempts - s.spikes);
         }
     }
 

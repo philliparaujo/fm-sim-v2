@@ -43,7 +43,9 @@
 //! deep, `MAX_PROTECT_DEPTH`). Linemen and backs with nobody to block
 //! slide toward the most dangerous rusher near them (`SLIDE_RANGE`,
 //! `SLIDE_COST`) and double him (`trench::help`), so a great rusher draws
-//! the help. Pressure is logged when an unblocked defender first gets
+//! the help; a back can go wide to do it (`BACK_RANGE`). An end who badly
+//! outmatches his tackle keeps the back in more often (`EDGE_HELP`), and a
+//! tight end on his side who isn't an early read (`EDGE_TE`). Pressure is logged when an unblocked defender first gets
 //! within `PRESSURE_RANGE` of the passer.
 //!
 //! Tackles are duels (`duel`). A tackled runner and his tackler go down
@@ -202,8 +204,18 @@ const FEATURE_READS: usize = 2;
 /// the rusher within `SLIDE_RANGE` yards across of him likeliest to beat
 /// his man (the most pass-rush skill over his blocker's pass blocking),
 /// less `SLIDE_COST` per yard across.
-const SLIDE_RANGE: f32 = 4.5;
+const SLIDE_RANGE: f32 = 5.0;
 const SLIDE_COST: f32 = 0.05;
+/// A back who has stayed in can go farther to help, at less a yard.
+const BACK_RANGE: f32 = 9.0;
+const BACK_COST: f32 = 0.015;
+/// Help for an outmatched tackle: the edge an end has on him (his best rush
+/// skill less the tackle's pass blocking) that's no worry, the odds the
+/// back stays in per unit past it, and the edge from which a tight end on
+/// that side who isn't one of the first `FEATURE_READS` reads stays too.
+const EDGE_FINE: f32 = 0.15;
+const EDGE_HELP: f32 = 2.0;
+const EDGE_TE: f32 = 0.35;
 /// Trick plays and QB runs (see the module header).
 const SCREEN_LEAD: f32 = 0.8;
 const SCREEN_DEPTH: f32 = 9.0;
@@ -597,12 +609,19 @@ pub struct Play {
     pub(crate) vision_noise: [f32; 17],
     /// The QB has left the pocket to run.
     pub(crate) scramble: bool,
+    /// He has given up on throwing it.
+    pub(crate) tucked: bool,
     pressure_at: Option<f32>,
     /// Defenders (bits) who engaged a pass blocker, and who beat one in the window.
     rush_engaged: u32,
     rush_won: u32,
     /// Rushers (bits) who have beaten a pass block on this play.
     pub(crate) past_block: u32,
+    /// Who rushed the passer at the snap (bits), the best of them, and who
+    /// was double-teamed at some point.
+    pub(crate) rushers: u32,
+    pub(crate) top_rusher: Option<usize>,
+    pub(crate) doubled: u32,
     /// The same for run blocks on a run play: engaged, and shed in the window.
     run_engaged: u32,
     run_shed: u32,
@@ -876,10 +895,14 @@ impl Play {
             carrier_start: 0,
             vision_noise: [0.0; 17],
             scramble: false,
+            tucked: false,
             pressure_at: None,
             rush_engaged: 0,
             rush_won: 0,
             past_block: 0,
+            rushers: 0,
+            top_rusher: None,
+            doubled: 0,
             run_engaged: 0,
             run_shed: 0,
             contact_x: None,
@@ -1138,6 +1161,7 @@ impl Play {
                         );
                     }
                 }
+                let edge = self.worst_edge();
                 if c.trick != PassTrick::HalfbackPass {
                     let stay_in = c.back == RouteKind::Check && {
                         let front = DEFENSE
@@ -1152,7 +1176,8 @@ impl Play {
                             } else {
                                 STAY_IN
                             };
-                            self.rng.chance(odds)
+                            let help = edge.map_or(0.0, |(_, x)| EDGE_HELP * (x - EDGE_FINE));
+                            self.rng.chance(odds + help.max(0.0))
                         }
                     };
                     for (n, &b) in read.backs.iter().enumerate() {
@@ -1223,6 +1248,25 @@ impl Play {
                     })
                     .filter(|&r| matches!(self.job[r], Job::Route { .. }))
                     .collect();
+                if c.trick == PassTrick::None
+                    && let Some((d, x)) = edge
+                    && x >= EDGE_TE
+                {
+                    let (at, ball) = (self.players.pos[d].y, self.ball_y());
+                    let te = OFFENSE
+                        .filter(|&o| self.roles[o].is_tight_end())
+                        .find(|&o| {
+                            let y = self.players.pos[o].y;
+                            (y - at).abs() < 3.0
+                                && (y - ball) * (at - ball) > 0.0
+                                && matches!(self.job[o], Job::Route { .. })
+                                && !self.progression.iter().take(FEATURE_READS).any(|&r| r == o)
+                        });
+                    if let Some(te) = te {
+                        self.give_route(te, RouteKind::Block, 1.0);
+                        self.progression.retain(|&r| r != te);
+                    }
+                }
                 if c.trick != PassTrick::HalfbackPass {
                     let blockers: Vec<usize> = OFFENSE
                         .filter(|&i| {
@@ -1448,6 +1492,27 @@ impl Play {
         };
     }
 
+    /// The end with the most on the tackle across from him, and how much
+    /// (his best rush skill less the tackle's pass blocking).
+    fn worst_edge(&self) -> Option<(usize, f32)> {
+        DEFENSE
+            .filter(|&d| self.roles[d].is_d_line() && matches!(self.job[d], Job::Rush { .. }))
+            .filter(|&d| self.outside_tackles(self.players.pos[d].y))
+            .filter_map(|d| {
+                let at = self.players.pos[d];
+                let tackle = OFFENSE
+                    .filter(|&o| self.roles[o].is_lineman())
+                    .min_by(|&a, &b| {
+                        let far = |o: usize| self.players.pos[o].distance(at);
+                        far(a).total_cmp(&far(b))
+                    })?;
+                let sk = &self.players.skills[d];
+                let edge = sk.power.max(sk.finesse) - self.players.skills[tackle].pass_block;
+                Some((d, edge))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     /// Sends each free pass blocker to help on the most dangerous rusher
     /// near him (`SLIDE_RANGE`, `SLIDE_COST`).
     fn slide_protection(&mut self, blockers: &[usize], rushers: &[usize]) {
@@ -1470,10 +1535,15 @@ impl Play {
                 continue;
             }
             let y = self.players.pos[b].y;
+            let (range, cost) = if self.roles[b].is_back() {
+                (BACK_RANGE, BACK_COST)
+            } else {
+                (SLIDE_RANGE, SLIDE_COST)
+            };
             self.slide[b] = threat
                 .iter()
-                .filter(|&&(d, _)| (self.players.pos[d].y - y).abs() <= SLIDE_RANGE)
-                .map(|&(d, t)| (d, t - SLIDE_COST * (self.players.pos[d].y - y).abs()))
+                .filter(|&&(d, _)| (self.players.pos[d].y - y).abs() <= range)
+                .map(|&(d, t)| (d, t - cost * (self.players.pos[d].y - y).abs()))
                 .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
                 .map(|(d, _)| d);
         }
@@ -1558,6 +1628,9 @@ impl Play {
             self.players.vel[man] = Vec2::new(0.0, side * JET_SPEED);
         }
         coverage::press(self);
+        if self.is_pass() {
+            self.count_rushers();
+        }
         if !self.is_pass() && self.scheme != Some(RunScheme::Draw) {
             run_game::read_run(self, true);
         } else if matches!(
@@ -2105,6 +2178,22 @@ impl Play {
         }
     }
 
+    /// Notes who is rushing at the snap, for the stats.
+    fn count_rushers(&mut self) {
+        let skill = |d: usize| {
+            let sk = &self.players.skills[d];
+            sk.power.max(sk.finesse)
+        };
+        let rushers: Vec<usize> = DEFENSE
+            .filter(|&d| matches!(self.job[d], Job::Rush { .. }))
+            .collect();
+        self.top_rusher = rushers
+            .iter()
+            .copied()
+            .max_by(|&a, &b| skill(a).total_cmp(&skill(b)));
+        self.rushers = rushers.iter().fold(0, |a, &d| a | 1 << d);
+    }
+
     /// First unblocked defender within `PRESSURE_RANGE` of the passer.
     fn check_pressure(&mut self) {
         if self.pressure_at.is_some() {
@@ -2117,6 +2206,18 @@ impl Play {
         if let Some(d) = by {
             self.pressure_at = Some(self.tick as f32 * DT);
             self.event(EventKind::Pressure { by: d as u8 });
+        }
+    }
+
+    /// The QB tucks it to run: the underneath defenders see it and come up.
+    /// (Deep ones, and those on a man, wait until he crosses the line.)
+    pub(crate) fn tuck(&mut self) {
+        self.tucked = true;
+        for d in DEFENSE {
+            if matches!(&self.job[d], Job::Zone(z) if !z.kind.is_deep()) {
+                let r = self.players.skills[d].diagnose;
+                self.schedule(d, (r * 0.6, r), Job::Pursue);
+            }
         }
     }
 

@@ -970,6 +970,16 @@ fn normal_cdf(z: f32) -> f32 {
     (if z < 0.0 { 1.0 - p } else { p }) as f32
 }
 
+/// What a running quarterback's legs add to his ratings.
+const LEGS: [(Attr, f32); 6] = [
+    (Attr::Spd, 0.25),
+    (Attr::Acc, 0.25),
+    (Attr::Agi, 0.15),
+    (Attr::Elu, 0.25),
+    (Attr::Jkm, 0.2),
+    (Attr::Vis, 0.05),
+];
+
 /// Ratings for a player of quality `q` (0 an average starter).
 pub fn generate(position: Position, style: Option<Style>, q: f32, rng: &mut Pcg32) -> Ratings {
     let noise: Ratings = core::array::from_fn(|_| rng.normal());
@@ -988,14 +998,25 @@ pub fn from_quality(position: Position, style: Option<Style>, q: f32, noise: &Ra
         .map(|&(a, w)| w * noise[a as usize])
         .sum::<f32>()
         / total.max(1e-6);
+    // Some quarterbacks are runners: one in three has some of it, one in
+    // ten all of it.
+    let legs = if position == Position::Qb {
+        ((noise[Attr::Scr as usize] - 0.45) / 0.85).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     core::array::from_fn(|i| {
         let a = Attr::ALL[i];
+        let legs = LEGS
+            .iter()
+            .find(|(l, _)| *l == a)
+            .map_or(0.0, |(_, x)| x * legs);
         let z = if used.iter().any(|(u, _)| *u == a) {
             QUALITY_SPREAD * QUALITY_CORR * q + own * noise[i] + SPECIALIZE * (noise[i] - level)
         } else {
             noise[i]
         };
-        (m[i] + a.spread() * z).clamp(0.0, 1.0)
+        (m[i] + a.spread() * z + legs).clamp(0.0, 1.0)
     })
 }
 
@@ -1055,6 +1076,26 @@ pub fn offset(rating: f32, range: f32) -> f32 {
     range * (2.0 * rating - 1.0)
 }
 
+/// How far a back's running ratings carry onto the field, as a share of
+/// their distance from the average back's: blocking and the defense decide
+/// more of a run than the runner does.
+const BACK_SPREAD: f32 = 0.4;
+const CARRYING: [Attr; 13] = [
+    Attr::Str,
+    Attr::Lgd,
+    Attr::Pat,
+    Attr::Spd,
+    Attr::Acc,
+    Attr::Agi,
+    Attr::Vis,
+    Attr::Elu,
+    Attr::Jkm,
+    Attr::Spm,
+    Attr::Sfa,
+    Attr::Trk,
+    Attr::Hrd,
+];
+
 /// A player's body and ratings, plus the moves he has, as the sim's profile.
 pub struct Body {
     pub position: Position,
@@ -1066,7 +1107,17 @@ pub struct Body {
 /// The sim profile for these ratings (the mapping in the module header).
 pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
     use Attr::*;
-    let at = |a: Attr| r[a as usize];
+    let at = |a: Attr| {
+        let x = r[a as usize];
+        if body.position == Position::Rb && CARRYING.contains(&a) {
+            // A great back is worth less over an average one than his
+            // ratings say (`BACK_SPREAD`).
+            let m = mean(Position::Rb, None)[a as usize];
+            m + BACK_SPREAD * (x - m)
+        } else {
+            x
+        }
+    };
     let avg = Skills::default();
     let near = |average: f32, a: Attr, spread: f32| around(average, at(a), spread);
     let p = body.position;

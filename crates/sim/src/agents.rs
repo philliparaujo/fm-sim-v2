@@ -47,6 +47,7 @@ use crate::duel;
 use crate::kicking;
 use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
+use crate::personnel::Role;
 use crate::play::{BlockKind, Flea, Job, Phase, Play};
 use crate::playbook::{Coverage, OffensePlay, RouteKind, RunScheme};
 use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Position, Side};
@@ -562,6 +563,16 @@ fn pursue_goal(p: &Play, i: usize) -> Goal {
         return Goal::arrive(me);
     }
     let (cp, cv) = (p.players.pos[c], p.players.vel[c]);
+    // With nobody deep, the free safety is the last man: he keeps his depth
+    // in front of a run until it gets to him.
+    let last = p.setup.defense.coverage == Coverage::Cover0
+        && p.phase == Phase::Run
+        && p.roles[i] == Role::Fs
+        && Side::of(c) == Side::Offense;
+    if last && me.x - cp.x > LAST_MAN {
+        let depth = me.x.max(p.los_x() + LAST_MAN_DEPTH);
+        return Goal::arrive(Vec2::new(depth, cp.y + cv.y * 0.5));
+    }
     let speed = p.players.phys[i].speed.max(1.0);
     let horizon = p.players.skills[i].pursuit;
     duel::approach(p, i, Goal::through(intercept(me, speed, cp, cv, horizon)))
@@ -644,6 +655,10 @@ fn steer(p: &Play, c: usize) -> Goal {
     Goal::velocity(p.players.pos[c], heading * (ph.speed * pace), ph.cut)
 }
 
+/// The last man in Cover 0 waits for a run this far past the line (yards),
+/// until the runner is this close to being level with him.
+const LAST_MAN_DEPTH: f32 = 9.0;
+const LAST_MAN: f32 = 4.0;
 /// Lane samples: seconds along each heading at the runner's top speed.
 const LANE_SAMPLES: [f32; 6] = [0.2, 0.4, 0.6, 0.85, 1.1, 1.4];
 /// From the end of each lane, seconds straight upfield checked for open

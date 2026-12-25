@@ -28,7 +28,11 @@
 //!   side keeps contain. Linemen attack their gap at the snap of a run,
 //!   meeting it at `FIT_LINE`; linebackers and box defenders once they read
 //!   it (`RUN_READ` × `diagnose`), at `FIT_BACKER` or `FIT_ALLEY` past the
-//!   line. The secondary comes up to pursue after its full `diagnose`.
+//!   line. The secondary comes up to pursue after its full `diagnose`, but
+//!   sees a run off tackle or wider sooner (`WIDE_READ`: it's the force),
+//!   and sooner in man coverage, where a receiver's block gives it away
+//!   (`MAN_READ`). A jet's motion tips it before the snap: the edge and the
+//!   secondary on that side have `MOTION_READ` of the wait.
 //! - A fitting defender fills his gap when the ball comes to it and flows
 //!   with it, staying a step inside, when it goes away; a contain defender
 //!   stays outside the ball. Once the runner is past the line or close,
@@ -46,7 +50,9 @@
 use crate::math::{Vec2, side_sign};
 use crate::personnel::Role;
 use crate::play::{BlockKind, Job, Phase, Play};
-use crate::playbook::{Gap, RunConcept, RunScheme};
+use crate::playbook::{
+    Coverage, Gap, OffensePlay, RUN_CONCEPTS, RunCarrier, RunConcept, RunScheme,
+};
 use crate::players::{DEFENSE, Goal, OFFENSE, Position};
 
 /// How far (yards) a back's read of a lane can be off, for vision 0.
@@ -83,6 +89,12 @@ pub(crate) fn carrier_delay(scheme: RunScheme) -> f32 {
 /// Run keys (linemen firing out low) are quick to read: a front defender
 /// sees run in this share of his `diagnose` time.
 const RUN_READ: f32 = 0.6;
+/// The secondary's share of its `diagnose` time on a run off tackle or
+/// wider, on any run while in man coverage, and (the front's too) on the
+/// side a jet is running to.
+const WIDE_READ: f32 = 0.85;
+const MAN_READ: f32 = 0.6;
+const MOTION_READ: f32 = 0.4;
 /// A draw is built to fool the rush: a rushing lineman takes this many
 /// times his `diagnose` to see the handoff.
 /// The average player's; each has his own (`Skills::draw_read`).
@@ -180,6 +192,10 @@ pub(crate) fn gap_index(gap: Gap, side: f32) -> usize {
 fn front(p: &Play) -> Vec<usize> {
     DEFENSE
         .filter(|&d| {
+            // Cover 0's free safety is the last man, not a gap filler.
+            if p.setup.defense.coverage == Coverage::Cover0 && p.roles[d] == Role::Fs {
+                return false;
+            }
             let at = p.players.pos[d];
             matches!(p.players.position[d], Position::Dl | Position::Lb)
                 || (at.x - p.los_x() < BOX_DEPTH && (at.y - p.ball_y()).abs() < BOX_WIDTH)
@@ -256,10 +272,31 @@ pub(crate) fn assign_fits(p: &mut Play) {
 /// their `diagnose`, the secondary after their full `diagnose` (they come
 /// up to pursue).
 pub(crate) fn read_run(p: &mut Play, linemen_now: bool) {
+    let (wide, jet) = match p.setup.offense.play {
+        OffensePlay::Run { concept, right } => {
+            let c = &RUN_CONCEPTS[concept];
+            let side = if right { 1.0 } else { -1.0 };
+            (
+                c.gap.depth() >= 2,
+                (c.carrier == RunCarrier::Jet).then_some(side),
+            )
+        }
+        _ => (false, None),
+    };
+    let man = p.setup.defense.coverage.is_man();
     for d in DEFENSE {
+        let motion = if jet.is_some_and(|s| (p.players.pos[d].y - p.ball_y()) * s > 0.0) {
+            MOTION_READ
+        } else {
+            1.0
+        };
         let Some((gap, contain)) = p.fit[d] else {
             if !matches!(p.job[d], Job::Pursue) {
-                let r = p.players.skills[d].diagnose;
+                let mut share = if wide { WIDE_READ } else { 1.0 };
+                if man {
+                    share = share.min(MAN_READ);
+                }
+                let r = p.players.skills[d].diagnose * share.min(motion);
                 p.schedule(d, (r, r + 0.3), Job::Pursue);
             }
             continue;
@@ -274,7 +311,7 @@ pub(crate) fn read_run(p: &mut Play, linemen_now: bool) {
             let r = sk.diagnose * sk.draw_read;
             p.schedule(d, (r, r + 0.2), job);
         } else {
-            let r = p.players.skills[d].diagnose * RUN_READ;
+            let r = p.players.skills[d].diagnose * RUN_READ * motion;
             p.schedule(d, (r, r + 0.15), job);
         }
     }

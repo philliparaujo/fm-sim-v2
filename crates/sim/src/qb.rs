@@ -75,16 +75,19 @@
 //! - Where he looks (`Play::eyes`) is visible to zone defenders.
 //! - A rusher who gets to him in the pocket can still be slipped: his feel
 //!   counts in the duel (`duel::SLIP`).
-//! - Scramble: once he's reading and feels pressure, if a lane gives him
-//!   `SCRAMBLE_GAIN` of clear ground upfield, he takes off with his
-//!   `scramble` skill times `SCRAMBLE_ODDS` per decision. He runs it like a
-//!   ball carrier, still looking to throw (to anyone open enough) until he
-//!   nears the line.
+//! - Scramble: once he's reading, if a lane gives him clear ground to
+//!   `SCRAMBLE_GAIN` past the line, he may take off when he feels pressure or, with
+//!   his first reads covered (`LOOK_FIRST` seconds in), of his own accord
+//!   (`UNFORCED` as likely). The odds per decision are `SCRAMBLE_BASE` plus
+//!   `SCRAMBLE_LEGS` × how much of a runner he is (`calling::runner`).
+//!   Mostly he tucks it and runs (`TUCK`); otherwise he runs still looking
+//!   to throw (to anyone open enough) until he nears the line.
 //! - A back throwing the halfback pass rolls out instead of working a
 //!   pocket, throws to whoever is open, scrambles like a runner
 //!   (`TRICK_SCRAMBLE`), and runs it if nothing is there within `TRICK_LOOK`.
 
 use crate::agents;
+use crate::calling;
 use crate::events::EventKind;
 use crate::math::Vec2;
 use crate::passing::{self, ThrowPlan};
@@ -255,14 +258,21 @@ pub(crate) const LATE: f32 = 4.0;
 /// Seconds into his reads before he'll check it down to a back (see the
 /// module header).
 const BACK_WAIT: f32 = 0.9;
-/// A scramble lane must give him this much clear ground (yards upfield
-/// before anyone can get to him).
-const SCRAMBLE_GAIN: f32 = 6.0;
-/// Scales the passer's `scramble` skill into odds per decision (ten a
-/// second while he's under fire).
-const SCRAMBLE_ODDS: f32 = 0.1;
-/// The `scramble` skill of a back throwing the halfback pass.
-const TRICK_SCRAMBLE: f32 = 0.8;
+/// A scramble lane must be clear to this far past the line (yards, before
+/// anyone can get to him).
+const SCRAMBLE_GAIN: f32 = 3.5;
+/// The odds he takes off per decision (ten a second) with a lane open and
+/// the rush on him, and how much a pure runner's go up.
+const SCRAMBLE_BASE: f32 = 0.05;
+const SCRAMBLE_LEGS: f32 = 0.16;
+/// The odds without the rush on him, as a share of those, and the seconds
+/// into his reads before he'll think of it.
+const UNFORCED: f32 = 0.35;
+const LOOK_FIRST: f32 = 0.8;
+/// How often he tucks it once he takes off, rather than look to throw.
+const TUCK: f32 = 0.8;
+/// A back throwing the halfback pass takes off with these odds.
+const TRICK_SCRAMBLE: f32 = 0.08;
 /// How long a back throwing the halfback pass looks before he runs it.
 const TRICK_LOOK: f32 = 0.8;
 /// A scrambler stops looking to throw this close to the line.
@@ -280,16 +290,21 @@ pub(crate) fn think(p: &mut Play) {
     let me = p.players.pos[p.qb];
     let sk = p.players.skills[p.qb];
     let hit = time_to_hit(p, me);
-    if !p.scramble && t >= concept.read_at && hit < UNDER_FIRE {
-        let (_, gained) = agents::lane(p, p.qb);
-        // A back throwing the halfback pass is a runner first.
-        let scramble = if p.trick_passer {
+    let pressed = hit < UNDER_FIRE;
+    let covered = !p.trick_passer && t >= concept.read_at + LOOK_FIRST;
+    if !p.scramble && t >= concept.read_at && (pressed || covered) {
+        let odds = if p.trick_passer {
+            // He's a runner first.
             TRICK_SCRAMBLE
         } else {
-            p.players.skills[p.qb].scramble
+            let legs = calling::runner(&p.setup.profiles[p.qb]);
+            (SCRAMBLE_BASE + SCRAMBLE_LEGS * legs) * if pressed { 1.0 } else { UNFORCED }
         };
-        if gained >= SCRAMBLE_GAIN && p.rng.chance(scramble * SCRAMBLE_ODDS) {
+        if p.rng.chance(odds) && me.x + agents::lane(p, p.qb).1 >= p.los_x() + SCRAMBLE_GAIN {
             p.scramble = true;
+            if !p.trick_passer && p.rng.chance(TUCK) {
+                p.tuck();
+            }
             p.event(EventKind::Scramble { passer: p.qb as u8 });
         }
     }
@@ -298,7 +313,7 @@ pub(crate) fn think(p: &mut Play) {
         p.scramble = true;
         p.event(EventKind::Scramble { passer: p.qb as u8 });
     }
-    if p.scramble && me.x > p.los_x() - SCRAMBLE_LAST_LOOK {
+    if p.scramble && (p.tucked || me.x > p.los_x() - SCRAMBLE_LAST_LOOK) {
         return;
     }
     if !p.scramble && !p.trick_passer && !p.climbed && t >= concept.read_at + CLIMB_AT {

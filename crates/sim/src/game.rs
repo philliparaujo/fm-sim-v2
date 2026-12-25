@@ -64,7 +64,7 @@ use crate::calling::{self, CallMode, CallSituation, Memory, Tendencies};
 use crate::ep::{self, FourthDown, FourthDownValues};
 use crate::events::{EventKind, KickResult, Outcome, PlayKind, PlayResult};
 use crate::kicking::{KickKind, KickOutcome, fg_chance};
-use crate::personnel::{DefPackage, Squad};
+use crate::personnel::{DefPackage, Role, Squad};
 use crate::play::{Play, PlaySetup};
 use crate::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay};
 use crate::player_stats::{self, OnField, PlayerLine};
@@ -108,6 +108,10 @@ const MAX_FG: f32 = 66.0;
 const CALLS: u64 = 0x5eed_ca11_0000_0000;
 /// Injury rolls draw from this stream key (xor the play index).
 const INJURIES: u64 = 0x1a7e_0000_0000_0000;
+/// Per unit of a passer's heat (`Memory::heat`): how much less room he asks
+/// for before he throws, and how much quicker he moves through his reads.
+const HURRY_BAR: f32 = 0.5;
+const HURRY_READ: f32 = 0.4;
 const MID: f32 = FIELD_WIDTH / 2.0;
 /// The situation shown for a 2-point try.
 pub const TWO_POINT_LABEL: &str = "2-point try";
@@ -985,6 +989,22 @@ impl Game {
         );
         setup.down = self.downs.down;
         setup.to_go = self.downs.distance;
+        // Hurried a lot lately, the passer gets rid of it a bit sooner (a
+        // composed one less so); with time, he waits for more.
+        let heat = self.memory[o].heat().clamp(-0.15, 0.3);
+        if let Some(qb) = setup
+            .offense
+            .formation()
+            .roles()
+            .iter()
+            .position(|&r| r == Role::Qb)
+        {
+            let sk = &mut setup.profiles[qb].skills;
+            let heat = if heat > 0.0 { heat * sk.nerves } else { heat };
+            sk.open_bar *= 1.0 - HURRY_BAR * heat;
+            sk.read_time *= 1.0 - HURRY_READ * heat;
+            sk.late *= 1.0 - HURRY_READ * heat;
+        }
         self.presnap = PreSnap::default();
         self.build(setup)
     }
@@ -998,6 +1018,11 @@ impl Game {
             period: self.period,
             clock: self.clock,
             hurry: self.pace() == Pace::Hurry,
+            qb: self.lineups[self.offense]
+                .players
+                .iter()
+                .find(|(p, _)| *p == Position::Qb)
+                .map_or(0.0, |(_, p)| calling::runner(p)),
         }
     }
 
@@ -1495,6 +1520,10 @@ impl Game {
         let gained = r.yards;
         self.tally_scrimmage(r, &downs);
         let ok = calling::success(downs.down, downs.distance, gained, touchdown);
+        if call.is_pass() {
+            let hurried = r.pressure.is_some() || r.outcome == Outcome::Sack;
+            self.memory[o].dropback(hurried);
+        }
         self.memory[o].offense(&call, &dcall, ok);
         self.memory[d].defense(&dcall, &call, ok);
         match r.outcome {

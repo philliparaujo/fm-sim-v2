@@ -1,15 +1,16 @@
 <script lang="ts">
   // The analytics tab: what the snaps of the season say (`lib/analytics`).
   // One row of filters (team, its offense or defense, pass or run, down,
-  // coverage) scopes everything under it: the advanced numbers with the
-  // league's average and the team's rank, the plays called and what they
-  // gained (or the same by passer, runner or receiver), the play picked
+  // coverage, pass rush) scopes everything under it: the advanced numbers
+  // with the league's average and the team's rank, the plays called and what
+  // they gained (or the same by type of play, coverage, passer, runner or
+  // receiver), the play picked
   // from that table drawn up with how it has done, and charts of where the
   // throws and runs went.
   import PlayDiagram from "../components/PlayDiagram.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { commonest, conceptInfo, conceptKey, groupBy, playbook, readSnaps, tally, type RunInfo, type Snap, type Tally } from "../lib/analytics";
+  import { commonest, conceptInfo, conceptKey, groupBy, playbook, playType, readSnaps, tally, type RunInfo, type Snap, type Tally } from "../lib/analytics";
   import { after, type Session } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
@@ -25,6 +26,7 @@
   let kind = $state<"all" | "pass" | "run">("all");
   let when = $state("");
   let coverage = $state(-1);
+  let rush = $state<"" | "few" | "blitz">("");
   let playoffs = $state(false);
 
   const SITUATIONS: [string, string, (s: Snap) => boolean][] = [
@@ -43,7 +45,9 @@
   const pool = $derived.by(() => {
     const fits = SITUATIONS.find(([k]) => k === when)?.[2] ?? (() => true);
     return all.filter(
-      (s) => !!s.playoff === playoffs && (kind === "all" || !!s.pass === (kind === "pass")) && (coverage < 0 || s.coverage === coverage) && fits(s),
+      (s) => !!s.playoff === playoffs && (kind === "all" || !!s.pass === (kind === "pass")) && (coverage < 0 || s.coverage === coverage) &&
+        (!rush || (s.rushers > 0 && s.rushers >= 5 === (rush === "blitz"))) &&
+        fits(s),
     );
   });
   const mine = $derived(team < 0 ? pool : pool.filter((s) => s[side] === team));
@@ -72,7 +76,13 @@
     { key: "depth", label: "Depth of target", title: "How far past the line throws are aimed (aDOT)", digits: 1, good: 0 },
     { key: "airYards", label: "Air yards per catch", title: "Yards past the line where it's caught", digits: 1, good: 0 },
     { key: "afterCatch", label: "YAC per catch", title: "Yards after the catch", digits: 1, good: 1 },
-    { key: "scramble", label: "Scramble %", title: "Dropbacks the passer ran with", pct: true, good: 0 },
+    { key: "scramble", label: "Scramble %", title: "Dropbacks the passer ran with himself", pct: true, good: 0 },
+    { key: "perScramble", label: "Yards per scramble", title: "Yards when the passer ran with it", digits: 1, good: 1 },
+    { key: "blitz", label: "Blitzed %", title: "Dropbacks with five or more rushing", pct: true, good: 0 },
+    { key: "perBlitz", label: "Net yards vs blitz", title: "Net yards per dropback with five or more rushing", digits: 2, good: 1 },
+    { key: "doubled", label: "Best rusher doubled %", title: "Dropbacks with two blocking the defense's best pass rusher", pct: true, good: 0 },
+    { key: "completionMan", label: "Completion % vs man", title: "Against Cover 0, Cover 1 and Cover 2 Man", pct: true, good: 1 },
+    { key: "completionZone", label: "Completion % vs zone", title: "Against every other coverage", pct: true, good: 1 },
     { key: "throwaway", label: "Throwaway %", title: "Dropbacks thrown away", pct: true, good: 0 },
   ];
   const RUN_STATS: Stat[] = [
@@ -80,6 +90,10 @@
     { key: "runMedian", label: "Median run", title: "Half the runs gain more", digits: 1, good: 1 },
     { key: "beforeContact", label: "Before contact", title: "Yards a carry before a defender touches him (YBC)", digits: 2, good: 1 },
     { key: "afterContact", label: "After contact", title: "Yards a carry after first contact", digits: 2, good: 1 },
+    { key: "perInside", label: "Yards per inside run", title: "Handoffs between the tackles", digits: 2, good: 1 },
+    { key: "perOutside", label: "Yards per outside run", title: "Handoffs off tackle or wider, jets not counted", digits: 2, good: 1 },
+    { key: "perJet", label: "Yards per jet run", title: "Handoffs to a receiver in motion", digits: 2, good: 1 },
+    { key: "quarterbackRuns", label: "QB runs a game", title: "Called runs the quarterback carried: designed runs, option keeps and sneaks (scrambles are with the passing)", digits: 1, good: 0 },
     { key: "runSuccess", label: "Success %", title: "Runs gaining enough: 40% of the yards to go on 1st down, 60% on 2nd, all on 3rd and 4th", pct: true, good: 1 },
     { key: "stuffed", label: "Stuffed %", title: "Runs for no gain or a loss", pct: true, good: -1 },
     { key: "runExplosive", label: "10+ yard %", title: "Runs of 10 or more", pct: true, good: 1 },
@@ -106,7 +120,7 @@
   };
 
   // ---- The table ----
-  let by = $state<"plays" | "passers" | "runners" | "receivers">("plays");
+  let by = $state<"plays" | "types" | "coverages" | "passers" | "runners" | "receivers">("plays");
   let atLeast = $state(5);
   let sort = $state<{ key: string; desc: boolean }>({ key: "plays", desc: true });
   type Row = { key: string; name: string; note: string; team: number; t: Tally; share: number };
@@ -128,16 +142,23 @@
     ttt: { key: "time", label: "TTT", title: "Time to throw, in seconds", digits: 2 },
     adot: { key: "depth", label: "aDOT", title: "Average depth of target", digits: 1 },
     yac: { key: "afterCatch", label: "YAC", title: "Yards after the catch, a catch", digits: 1 },
+    net: { key: "perDropback", label: "Net", title: "Yards per dropback, sacks and scrambles counted", digits: 1 },
+    ypc: { key: "perCarry", label: "YPC", title: "Yards a carry", digits: 1 },
+    scr: { key: "scramble", label: "Scr", title: "Dropbacks he ran with himself", pct: true },
+    blz: { key: "blitz", label: "Blitz", title: "Dropbacks with five or more rushing", pct: true },
     ybc: { key: "beforeContact", label: "YBC", title: "Yards before contact, a run", digits: 1 },
     aco: { key: "afterContact", label: "YACO", title: "Yards after contact, a run", digits: 1 },
     stf: { key: "stuffed", label: "Stuff", title: "Runs for no gain or a loss", pct: true },
   };
   const cols = $derived.by((): Col[] => {
-    if (by === "passers") return [{ ...C.calls, label: "Drop", title: "Dropbacks" }, C.cmp, C.ypa, C.suc, C.exp, C.int, C.sack, C.prs, C.ttt, C.adot, C.yac];
-    if (by === "runners") return [{ ...C.calls, label: "Att", title: "Carries" }, C.avg, C.med, C.suc, C.exp, C.stf, C.ybc, C.aco, C.td, C.to];
-    if (by === "receivers") return [{ ...C.calls, label: "Tgt", title: "Targets" }, C.cmp, C.ypa, C.suc, C.exp, C.adot, C.yac, C.td, C.int];
+    if (by === "passers") return [{ ...C.calls, label: "Drop", title: "Dropbacks" }, C.cmp, C.ypa, C.suc, C.exp, C.int, C.sack, C.prs, C.blz, C.ttt, C.adot, C.yac, C.scr];
+    if (by === "runners") return [{ ...C.calls, label: "Att", title: "Carries" }, { ...C.share, title: "Share of his team's carries" }, C.avg, C.med, C.suc, C.exp, C.stf, C.ybc, C.aco, C.td, C.to];
+    if (by === "receivers") return [{ ...C.calls, label: "Tgt", title: "Targets" }, { ...C.share, title: "Share of his team's targets" }, C.cmp, C.ypa, C.suc, C.exp, C.adot, C.yac, C.td, C.int];
     const passing = [C.cmp, C.sack, C.ttt, C.adot, C.yac];
     const running = [C.stf, C.ybc, C.aco];
+    if (by === "coverages") {
+      return [C.calls, C.share, C.suc, C.exp, C.td, C.to, ...(kind === "run" ? [] : [C.net, C.cmp, C.ypa, C.int, C.sack, C.prs, C.blz]), ...(kind === "pass" ? [] : [C.ypc, C.stf, C.ybc])];
+    }
     return [C.calls, C.share, C.avg, C.med, C.suc, C.exp, C.td, C.to, ...(kind === "run" ? [] : passing), ...(kind === "pass" ? [] : running)];
   });
   const groups = $derived.by((): Row[] => {
@@ -147,10 +168,32 @@
         return { key, name: c.name, note: c.name.startsWith(c.family) ? "" : c.family, team: -1, t: tally(list), share: (100 * list.length) / mine.length };
       });
     }
+    if (by === "types") {
+      return [...groupBy(mine, playType)].map(([name, list]) => ({ key: (list[0].pass ? "p" : "r") + name, name, note: "", team: -1, t: tally(list), share: (100 * list.length) / mine.length }));
+    }
+    if (by === "coverages") {
+      return [...groupBy(mine, (s) => s.coverage)].map(([k, list]) => ({
+        key: String(k),
+        name: book.coverages[k],
+        note: book.man[k] ? (book.coverages[k].includes("Man") ? "" : "Man") : "Zone",
+        team: -1,
+        t: tally(list),
+        share: (100 * list.length) / mine.length,
+      }));
+    }
     const list = by === "passers" ? mine.filter((s) => s.pass) : by === "runners" ? mine.filter((s) => !s.pass) : mine.filter((s) => s.thrown);
+    // A runner's or receiver's share is of what his own offense did.
+    const chances = groupBy(
+      pool.filter((s) => (by === "runners" ? !s.pass : s.thrown)),
+      (s) => s.offense,
+    );
+    const share = (g: Snap[]) => {
+      const offenses = new Set(g.map((s) => s.offense));
+      return (100 * g.length) / [...offenses].reduce((a, o) => a + (chances.get(o)?.length ?? 0), 0);
+    };
     return [...groupBy(list, (s) => (by === "passers" ? s.passer : s.player))].map(([id, g]) => {
       const n = session.names[String(id)];
-      return { key: String(id), name: session.name(id), note: n?.[2] ?? "", team: n?.[3] ?? -1, t: tally(g), share: 0 };
+      return { key: String(id), name: session.name(id), note: n?.[2] ?? "", team: n?.[3] ?? -1, t: tally(g), share: by === "passers" ? 0 : share(g) };
     });
   });
   const rows = $derived.by(() => {
@@ -315,6 +358,11 @@
       <option value={-1}>Any coverage</option>
       {#each book.coverages as c, k (k)}<option value={k}>{c}</option>{/each}
     </select>
+    <select bind:value={rush} aria-label="Pass rush" title="Dropbacks only: how many rushed the passer">
+      <option value="">Any pass rush</option>
+      <option value="few">4 or fewer rushers</option>
+      <option value="blitz">Blitz (5 or more)</option>
+    </select>
     <label class="small"><input type="checkbox" bind:checked={playoffs} /> Playoffs</label>
     <span class="muted small">{mine.length.toLocaleString()} plays{team >= 0 && side === "defense" ? " against" : ""}</span>
   </div>
@@ -346,6 +394,8 @@
           <div class="bar">
             <span class="seg">
               <button class:active={by === "plays"} onclick={() => (by = "plays")}>Plays called</button>
+              <button class:active={by === "types"} onclick={() => (by = "types")}>Types of play</button>
+              <button class:active={by === "coverages"} onclick={() => (by = "coverages")}>Coverages</button>
               <button class:active={by === "passers"} onclick={() => (by = "passers")}>Passers</button>
               <button class:active={by === "runners"} onclick={() => (by = "runners")}>Runners</button>
               <button class:active={by === "receivers"} onclick={() => (by = "receivers")}>Receivers</button>
@@ -359,18 +409,22 @@
             <table class="stats sortable">
               <thead>
                 <tr>
-                  <th class="left" onclick={() => sortBy("name")}>{by === "plays" ? "Play" : "Player"}{arrow("name")}</th>
+                  <th class="left" onclick={() => sortBy("name")}>{by === "plays" ? "Play" : by === "types" ? "Type" : by === "coverages" ? "Coverage" : "Player"}{arrow("name")}</th>
                   {#each cols as c (c.key)}<th title={c.title} onclick={() => sortBy(c.key)}>{c.label}{arrow(c.key)}</th>{/each}
                 </tr>
               </thead>
               <tbody>
                 {#each rows as r (r.key)}
-                  <tr class:me={by === "plays" ? r.key === shown?.key : r.team === session.human && team < 0}>
+                  <tr class:me={by === "plays" ? r.key === shown?.key : r.team >= 0 && r.team === session.human && team < 0}>
                     <td class="left">
-                      <button class="link" onclick={() => (by === "plays" ? (picked = r.key) : (detail = Number(r.key)))}>
-                        {#if by === "plays"}<i class="key" style:background={r.key[0] === "p" ? PASS : RUN}></i>{:else if r.team >= 0}<TeamTag team={session.teams[r.team]} />{/if}
-                        {r.name} <span class="muted">{r.note}</span>
-                      </button>
+                      {#if by === "types" || by === "coverages"}
+                        <span class="kind">{#if by === "types"}<i class="key" style:background={r.key[0] === "p" ? PASS : RUN}></i>{/if}{r.name} <span class="muted">{r.note}</span></span>
+                      {:else}
+                        <button class="link" onclick={() => (by === "plays" ? (picked = r.key) : (detail = Number(r.key)))}>
+                          {#if by === "plays"}<i class="key" style:background={r.key[0] === "p" ? PASS : RUN}></i>{:else if r.team >= 0}<TeamTag team={session.teams[r.team]} />{/if}
+                          {r.name} <span class="muted">{r.note}</span>
+                        </button>
+                      {/if}
                     </td>
                     {#each cols as c (c.key)}<td>{show(c.key === "share" ? r.share : r.t[c.key], c)}</td>{/each}
                   </tr>
@@ -380,7 +434,7 @@
               </tbody>
             </table>
           </div>
-          {#if by === "plays"}<p class="cap"><i class="key" style:background={PASS}></i>Pass <i class="key" style:background={RUN}></i>Run</p>{/if}
+          {#if by === "plays" || by === "types"}<p class="cap"><i class="key" style:background={PASS}></i>Pass <i class="key" style:background={RUN}></i>Run</p>{/if}
         </section>
 
       <div class="grid charts">
@@ -589,6 +643,10 @@
   .link:hover {
     text-decoration: underline;
   }
+  .kind {
+    white-space: nowrap;
+  }
+  .kind .muted,
   .link .muted {
     font-size: 0.75rem;
     font-weight: 400;

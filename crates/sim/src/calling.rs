@@ -42,6 +42,13 @@
 //!   (`BLITZ_ANSWER`); more runs against two-deep shells (`TWO_HIGH_RUN`);
 //!   on defense, two-deep shells against a passing team and eight in the
 //!   box against a running one (`TENDENCY_ANSWER`).
+//! - The quarterback: his designed runs and the read options are called more
+//!   the more of a runner he is (`QB_RUN`, `QB_READ`; [`runner`]).
+//! - Pressure: an offense whose passer has been hurried more than usual
+//!   lately ([`Memory::heat`]) calls more quick passes, screens, draws and
+//!   passes with the back blocking, and fewer deep drops; one whose passer
+//!   has had time does the reverse (`HEAT_PULL`). `game` has him throw a
+//!   little sooner too.
 //! - Short yardage and the goal line: on 3rd or 4th and 2 or less, or
 //!   inside the 3, the light packages keep `SHORT_LIGHT` of their weight
 //!   and base and the 5-2 gain; inside `GOAL_LINE_YARD`, or on 3rd/4th and
@@ -56,9 +63,10 @@ use crate::math::exp;
 use crate::personnel::{DefPackage, OffPersonnel};
 use crate::playbook::{
     Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, RUN_CONCEPTS,
-    RunCarrier, RunScheme,
+    RouteKind, RunCarrier, RunScheme,
 };
 use crate::rng::Pcg32;
+use crate::skills::Profile;
 
 const PRIOR: f32 = 0.45;
 const PRIOR_WEIGHT: f32 = 4.0;
@@ -68,10 +76,23 @@ const NO_ROOM: f32 = 0.3;
 const BLITZ_ANSWER: f32 = 1.5;
 const TWO_HIGH_RUN: f32 = 0.06;
 const TENDENCY_ANSWER: f32 = 1.3;
+/// The usual share of dropbacks hurried; how fast a team's own running
+/// average moves (per dropback); and how hard it pulls the calls toward
+/// quick passes, screens, draws and extra blockers.
+const HURRIED: f32 = 0.27;
+const HEAT_RATE: f32 = 0.12;
+const HEAT_PULL: f32 = 2.5;
 /// Within this of the line to gain a sneak gets this many times its weight.
 const SNEAK_AT: f32 = 1.0;
 const SNEAK: f32 = 60.0;
+/// The weight of the quarterback's designed runs, and of the read options,
+/// for one who never runs, and per unit of how much of a runner he is
+/// ([`runner`]).
+const QB_RUN: (f32, f32) = (0.1, 4.0);
+const QB_READ: (f32, f32) = (0.3, 2.2);
 const BLITZ_SHARE: f32 = 0.4;
+/// The fire zone's weight per unit of the blitz slider.
+const FIRE_ZONE: f32 = 3.8;
 /// Short yardage (3rd or 4th and 2 or less, or inside the 3): the light
 /// packages (nickel, dime, mug) keep this share of their weight.
 const SHORT_LIGHT: f32 = 0.35;
@@ -137,6 +158,8 @@ pub struct CallSituation {
     pub clock: f32,
     /// The offense is in its two-minute drill.
     pub hurry: bool,
+    /// How much of a runner the offense's quarterback is ([`runner`]).
+    pub qb: f32,
 }
 
 /// Coverage families for memory: man, one deep safety in zone, two deep.
@@ -192,6 +215,9 @@ pub struct Memory {
     two_high: f32,
     pressure: f32,
     seen: f32,
+    /// As the offense: how often its passer has been hurried lately (a
+    /// running average over dropbacks, from the usual `HURRIED`).
+    heat: f32,
     /// As the defense: the opponent's snaps and passes.
     opp_snaps: f32,
     opp_passes: f32,
@@ -208,6 +234,7 @@ impl Default for Memory {
             two_high: 0.0,
             pressure: 0.0,
             seen: 0.0,
+            heat: HURRIED,
             opp_snaps: 0.0,
             opp_passes: 0.0,
             allowed: [Stat::default(); 3],
@@ -216,6 +243,17 @@ impl Default for Memory {
 }
 
 impl Memory {
+    /// After a dropback: whether he was hurried or sacked.
+    pub fn dropback(&mut self, hurried: bool) {
+        self.heat += HEAT_RATE * (f32::from(u8::from(hurried)) - self.heat);
+    }
+
+    /// How much more (or less, below 0) than usual the passer has been
+    /// under fire lately, as a share of dropbacks.
+    pub fn heat(&self) -> f32 {
+        self.heat - HURRIED
+    }
+
     /// After a snap on offense.
     pub fn offense(&mut self, call: &OffenseCall, defense: &DefenseCall, success: bool) {
         let f = family(defense.coverage);
@@ -258,6 +296,14 @@ impl Memory {
     fn share(&self, n: f32) -> f32 {
         (n + 0.5 * PRIOR_WEIGHT) / (self.seen + PRIOR_WEIGHT * 2.0)
     }
+}
+
+/// How much of a runner a quarterback is, 0–1: half his top speed, half his
+/// urge to run (`Skills::scramble`). An average one is about 0.2.
+pub fn runner(qb: &Profile) -> f32 {
+    let speed = ((qb.phys.speed - 8.4) / 1.1).clamp(0.0, 1.0);
+    let urge = ((qb.skills.scramble - 0.12) / 0.5).clamp(0.0, 1.0);
+    0.5 * (speed + urge)
 }
 
 /// Whether a play "succeeded" by the usual standard: 40% of the distance
@@ -556,6 +602,17 @@ impl OffenseWeights {
                     let screen = c.trick == PassTrick::Screen;
                     w *= if screen { pull.min(1.0) } else { pull };
                 }
+                // A passer under fire gets it out quicker, behind more
+                // blockers; one with time takes his shots.
+                if let Some(m) = memory {
+                    let quick = if c.trick == PassTrick::Screen {
+                        1.0
+                    } else {
+                        (9.0 - depth) / 6.0
+                    };
+                    let protected = if c.back == RouteKind::Block { 0.5 } else { 0.0 };
+                    w *= exp(HEAT_PULL * m.heat() * (quick + protected).clamp(-1.0, 1.0));
+                }
                 if blitzing && depth <= 6.0 {
                     w *= BLITZ_ANSWER;
                 }
@@ -589,10 +646,20 @@ impl OffenseWeights {
                         w *= 2.0;
                     }
                 }
+                if let Some(s) = sit {
+                    w *= match c.carrier {
+                        RunCarrier::Qb => QB_RUN.0 + QB_RUN.1 * s.qb,
+                        RunCarrier::Read => QB_READ.0 + QB_READ.1 * s.qb,
+                        _ => 1.0,
+                    };
+                }
                 if c.carrier == RunCarrier::Sneak && sit.is_some_and(|s| s.distance <= SNEAK_AT) {
                     w *= SNEAK;
                 }
                 if let Some(m) = memory {
+                    if c.scheme == RunScheme::Draw {
+                        w *= exp(HEAT_PULL * m.heat());
+                    }
                     w *= exp(MEMORY_PULL * (m.run[c.gap.depth()].rate() - PRIOR));
                 }
                 w
@@ -664,7 +731,7 @@ fn defense_weights(
         (1.0 - m) * t,
         0.7 * (1.0 - m) * t,
         0.6 * (1.0 - m) * t,
-        0.8 * b * (1.0 - m) * (1.0 - t),
+        FIRE_ZONE * b * (1.0 - m) * (1.0 - t),
     ];
     if let Some(s) = sit {
         let long = s.down >= 3 && s.distance >= 8.0;
@@ -753,6 +820,7 @@ mod tests {
             period: 1,
             clock: 600.0,
             hurry: false,
+            qb: 0.2,
         }
     }
 

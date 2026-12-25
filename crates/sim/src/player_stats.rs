@@ -63,6 +63,15 @@ pub struct PlayerLine {
     pub rush_tds: u32,
     #[serde(skip_serializing_if = "zero")]
     pub rush_long: f32,
+    /// Rushing yards before a defender touched him.
+    #[serde(skip_serializing_if = "zero")]
+    pub rush_before: f32,
+    /// Dropbacks a passer ran with past where he could throw, counted in
+    /// his rushes too.
+    #[serde(skip_serializing_if = "zero")]
+    pub scrambles: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub scramble_yards: f32,
     #[serde(skip_serializing_if = "zero")]
     pub fumbles: u32,
     #[serde(skip_serializing_if = "zero")]
@@ -105,6 +114,14 @@ pub struct PlayerLine {
     pub sacks: u32,
     #[serde(skip_serializing_if = "zero")]
     pub pressures: u32,
+    /// Snaps he rushed the passer, how many he beat his block on within
+    /// 2.5 s, and how many he was double-teamed on.
+    #[serde(skip_serializing_if = "zero")]
+    pub pass_rushes: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub rush_wins: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub doubled: u32,
     #[serde(skip_serializing_if = "zero")]
     pub interceptions: u32,
     #[serde(skip_serializing_if = "zero")]
@@ -196,6 +213,9 @@ impl PlayerLine {
         self.rush_yards += o.rush_yards;
         self.rush_tds += o.rush_tds;
         self.rush_long = self.rush_long.max(o.rush_long);
+        self.rush_before += o.rush_before;
+        self.scrambles += o.scrambles;
+        self.scramble_yards += o.scramble_yards;
         self.fumbles += o.fumbles;
         self.fumbles_lost += o.fumbles_lost;
         self.targets += o.targets;
@@ -215,6 +235,9 @@ impl PlayerLine {
         self.tackles_for_loss += o.tackles_for_loss;
         self.sacks += o.sacks;
         self.pressures += o.pressures;
+        self.pass_rushes += o.pass_rushes;
+        self.rush_wins += o.rush_wins;
+        self.doubled += o.doubled;
         self.interceptions += o.interceptions;
         self.passes_defended += o.passes_defended;
         self.forced_fumbles += o.forced_fumbles;
@@ -384,6 +407,11 @@ pub fn credit(
         let c = at(lines, on, carrier);
         c.rushes += 1;
         c.rush_yards += r.yards;
+        c.rush_before += r.contact_x.unwrap_or(r.yards).min(r.yards);
+        if r.scramble && scrambler == Some(carrier) {
+            c.scrambles += 1;
+            c.scramble_yards += r.yards;
+        }
         c.rush_long = c.rush_long.max(r.yards);
         c.rush_tds += u32::from(td);
     }
@@ -408,6 +436,12 @@ fn credit_blocks(lines: &mut [Vec<PlayerLine>; 2], on: &OnField, play: &Play, r:
     // linemen already charged with a loss.
     let mut past: [Option<u8>; ON_FIELD] = [None; ON_FIELD];
     let mut lost = [false; ON_FIELD];
+    let mut won = [false; ON_FIELD];
+    for d in 11..ON_FIELD {
+        let l = at(lines, on, d as u8);
+        l.pass_rushes += play.rushers >> d & 1;
+        l.doubled += (play.doubled & play.rushers) >> d & 1;
+    }
     for e in &play.events {
         match e.kind {
             EventKind::BeatBlock {
@@ -420,12 +454,17 @@ fn credit_blocks(lines: &mut [Vec<PlayerLine>; 2], on: &OnField, play: &Play, r:
                 blocker,
             } => {
                 let b = usize::from(blocker);
+                let quick = e.tick as f32 <= RUSH_WIN_WINDOW * TICK_HZ as f32;
+                let d = usize::from(by);
+                if quick && play.rushers >> d & 1 == 1 && !won[d] {
+                    won[d] = true;
+                    at(lines, on, by).rush_wins += 1;
+                }
                 if !lineman[b] {
                     past[usize::from(by)] = None;
                     continue;
                 }
                 past[usize::from(by)] = Some(blocker);
-                let quick = e.tick as f32 <= RUSH_WIN_WINDOW * TICK_HZ as f32;
                 if quick && !lost[b] {
                     lost[b] = true;
                     let l = at(lines, on, blocker);

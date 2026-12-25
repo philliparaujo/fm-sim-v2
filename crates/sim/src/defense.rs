@@ -138,6 +138,11 @@ pub struct DefenseAlignment {
     pub jobs: [Assignment; 11],
 }
 
+/// How far off his man a corner plays when he isn't pressing.
+const MAN_OFF: f32 = 4.5;
+/// How often Cover 1 sends its extra man instead of keeping a robber.
+const COVER_1_BLITZ: f32 = 0.75;
+
 /// Lines the defense up against the offense and hands out assignments.
 pub fn align(
     call: &DefenseCall,
@@ -152,6 +157,7 @@ pub fn align(
     let coverage = call.coverage;
     let s = read.strong;
     let press = coverage.is_man() && rng.chance(0.5);
+    let blitz = coverage == Coverage::Cover1 && rng.chance(COVER_1_BLITZ);
     let at = |depth: f32, y: f32| Vec2::new(los_x + depth, y);
 
     // Slot defenders take the inside receivers: strong #2, weak #2, strong #3, weak #3.
@@ -235,7 +241,7 @@ pub fn align(
 
     let jobs = if coverage.is_man() {
         man_jobs(
-            coverage, &roles, &mut spots, off_roles, off_spots, &read, los_x, ball_y, press,
+            coverage, &roles, &mut spots, off_roles, off_spots, &read, los_x, ball_y, press, blitz,
         )
     } else {
         zone_jobs(coverage, &roles, &spots, los_x, ball_y, s)
@@ -304,6 +310,7 @@ fn man_jobs(
     los_x: f32,
     ball_y: f32,
     press: bool,
+    blitz: bool,
 ) -> [Assignment; 11] {
     let mut jobs = [Assignment::Rush; 11];
     let mut pool: Vec<usize> = (0..11).filter(|&k| !roles[k].is_d_line()).collect();
@@ -366,7 +373,7 @@ fn man_jobs(
         let inside = side_sign(ball_y - rec.y);
         match roles[k] {
             Role::Cb1 | Role::Cb2 | Role::Nb | Role::Db => {
-                let depth = if press { 1.0 } else { 5.0 };
+                let depth = if press { 1.0 } else { MAN_OFF };
                 spots[k] = Vec2::new(los_x + depth, rec.y + inside * 0.8);
             }
             Role::Fs | Role::Ss if !off_roles[r].is_back() => {
@@ -376,8 +383,10 @@ fn man_jobs(
         }
     }
 
-    // Leftovers: Cover 1 and 2-Man keep one as a robber in the middle; the rest blitz.
+    // Leftovers: Cover 1 (unless it's a blitz) and 2-Man keep one as a
+    // robber in the middle; the rest blitz.
     if matches!(coverage, Coverage::Cover1 | Coverage::Cover2Man)
+        && !blitz
         && let Some(&k) = pool.first()
     {
         jobs[k] = Assignment::Zone(Zone::new(ZoneKind::Middle, ball_y, los_x));

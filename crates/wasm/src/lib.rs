@@ -290,6 +290,7 @@ pub fn playbook_info() -> String {
         "runs": runs,
         "formations": FORMATIONS.iter().map(|f| f.name).collect::<Vec<_>>(),
         "coverages": Coverage::ALL.map(Coverage::label),
+        "man": Coverage::ALL.map(Coverage::is_man),
         "packages": DefPackage::ALL.map(DefPackage::label),
         "fields": Snap::FIELDS,
     }))

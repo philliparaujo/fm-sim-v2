@@ -18,8 +18,14 @@
 //! fullback who is resting gives the slot back to the next TE. On the defensive line the backup comes
 //! from the same kind of spot (ends for ends, tackles for tackles, by the
 //! line's end-tackle-tackle-end order) and the two trade places. If every
-//! backup is tired, a fresher man from a later starting slot moves up (the
-//! RB2 spells the RB). QBs, linemen and kickers don't rotate.
+//! backup is tired, a fresher man from a later starting slot moves up.
+//! QBs, linemen and kickers don't rotate.
+//!
+//! Backs split the work by plan as well as by wind ([`TeamWear::back`]):
+//! the first three on the depth chart aim for `BACK_SHARES` of the snaps,
+//! the starter more (up to `LEAD_MOST`) the better he is than his backup.
+//! The back in the game stays until another is owed `STINT` more snaps than
+//! he is, so they come in series; a tired one always sits.
 //!
 //! Injuries (light, a toggle): each snap a player risks `SNAP_RISK` ×
 //! `position_risk` × effort, plus `HIT_RISK` × the energy of each tackle
@@ -48,11 +54,19 @@ const HIT_RISK: f32 = 0.006;
 const FATIGUE_RISK: f32 = 2.0;
 /// Extra weeks out after the game an injury happens in, with their odds.
 const WEEKS: [(u8, f32); 3] = [(0, 0.55), (1, 0.30), (2, 0.15)];
-/// Starting slots per position: the ones rotation rests (the RB's second
-/// is RB2 in 21 personnel; the TEs are Y, U and the fullback).
-const STARTERS: [(Position, usize); 11] = [
+/// The backs' shares of the snaps, starter first; how much more the starter
+/// gets per unit he's better than the next man (`back_quality`), and the
+/// least and most he can.
+const BACK_SHARES: [f32; 3] = [0.6, 0.3, 0.1];
+const LEAD_PER_QUALITY: f32 = 0.8;
+const LEAD_LEAST: f32 = 0.5;
+const LEAD_MOST: f32 = 0.7;
+/// Snaps another back must be owed over the one in the game to spell him.
+const STINT: f32 = 4.0;
+/// Starting slots per position: the ones rotation rests (the TEs are Y, U
+/// and the fullback; backs have their own rotation).
+const STARTERS: [(Position, usize); 10] = [
     (Position::Qb, 1),
-    (Position::Rb, 2),
     (Position::Wr, 3),
     (Position::Te, 3),
     (Position::Ol, 5),
@@ -160,6 +174,9 @@ pub(crate) struct TeamWear {
     pub energy: Vec<f32>,
     pub resting: Vec<bool>,
     pub hurt: Vec<bool>,
+    /// Snaps each back has played, and the one in the game.
+    back_snaps: Vec<u32>,
+    last_back: Option<usize>,
 }
 
 impl TeamWear {
@@ -168,12 +185,24 @@ impl TeamWear {
             energy: vec![fresh.clamp(0.0, 1.0); players],
             resting: vec![false; players],
             hurt: vec![false; players],
+            back_snaps: vec![0; players],
+            last_back: None,
         }
     }
 
     /// After a snap: the players on the field (squad indices) tire, the
     /// rest recover.
     pub fn after_snap(&mut self, squad: &Squad, on: &[usize], effort: f32) {
+        let backs = |i: &usize| squad.players[*i].0 == Position::Rb;
+        if effort >= 1.0 && on.iter().any(&backs) {
+            // With two on the field, the series is still the first one's.
+            if !self.last_back.is_some_and(|i| on.contains(&i)) {
+                self.last_back = on.iter().copied().find(|i| backs(i));
+            }
+            for i in on.iter().filter(|i| backs(i)) {
+                self.back_snaps[*i] += 1;
+            }
+        }
         for (i, (position, profile)) in squad.players.iter().enumerate() {
             let e = &mut self.energy[i];
             if on.contains(&i) {
@@ -198,6 +227,37 @@ impl TeamWear {
         }
     }
 
+    /// Which of the healthy backs (squad indices, in depth order) takes the
+    /// next snap (see the module header).
+    fn back(&self, squad: &Squad, backs: &[usize]) -> Option<usize> {
+        let plan = &backs[..backs.len().min(BACK_SHARES.len())];
+        let mut shares = BACK_SHARES;
+        if let [first, second, ..] = plan {
+            let quality = |i: usize| back_quality(&squad.players[i].1);
+            let lead = (BACK_SHARES[0] + LEAD_PER_QUALITY * (quality(*first) - quality(*second)))
+                .clamp(LEAD_LEAST, LEAD_MOST);
+            for s in &mut shares[1..] {
+                *s *= (1.0 - lead) / (1.0 - BACK_SHARES[0]);
+            }
+            shares[0] = lead;
+        }
+        let planned: f32 = shares[..plan.len()].iter().sum();
+        let played: u32 = plan.iter().map(|&i| self.back_snaps[i]).sum();
+        let owed =
+            |k: usize| shares[k] / planned * (played + 1) as f32 - self.back_snaps[plan[k]] as f32;
+        let fresh = |k: &usize| !self.resting[plan[*k]];
+        let next = (0..plan.len())
+            .filter(fresh)
+            .max_by(|&a, &b| owed(a).total_cmp(&owed(b)).then(b.cmp(&a)));
+        let stays = (0..plan.len())
+            .filter(fresh)
+            .find(|&k| self.last_back == Some(plan[k]));
+        match (stays, next) {
+            (Some(s), Some(n)) if owed(n) < owed(s) + STINT => Some(plan[s]),
+            (_, n) => n.map(|k| plan[k]),
+        }
+    }
+
     /// The squad to play the next snap with: healthy players in depth
     /// order with tired starters swapped out (`fatigue`), physical
     /// profiles scaled by energy.
@@ -211,6 +271,11 @@ impl TeamWear {
             })
             .collect();
         if fatigue {
+            let g = &mut groups[Position::Rb as usize];
+            if let Some(lead) = self.back(squad, g) {
+                // Then the fresh ones, and the tired ones last.
+                g.sort_by_key(|&i| (i != lead, self.resting[i]));
+            }
             for (p, starters) in STARTERS {
                 let g = &mut groups[p as usize];
                 for k in 0..starters.min(g.len()) {
@@ -309,6 +374,12 @@ impl TeamWear {
     }
 }
 
+/// How good a back is with the ball, about 0–1.
+fn back_quality(p: &Profile) -> f32 {
+    let s = &p.skills;
+    (s.vision + s.juke + s.truck) / 6.0 + 0.5 * (p.phys.speed - 8.6) / 2.0
+}
+
 fn need_of(p: Position) -> usize {
     Squad::DEPTH
         .iter()
@@ -382,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tired_rb_goes_to_the_back_not_to_rb2() {
+    fn a_tired_back_goes_to_the_back_of_the_line() {
         let mut s = squad();
         let rb1 = s
             .players
@@ -404,7 +475,46 @@ mod tests {
             .filter(|(p, _)| *p == Position::Rb)
             .map(|(_, p)| p.id)
             .collect();
-        assert_eq!(backs, [9_999, second, starter]);
+        assert_eq!(backs, [second, 9_999, starter]);
+    }
+
+    #[test]
+    fn backs_split_the_snaps() {
+        let mut s = squad();
+        let rb1 = s
+            .players
+            .iter()
+            .position(|(p, _)| *p == Position::Rb)
+            .unwrap();
+        s.players[rb1 + 1].1 = Profile {
+            id: 9_998,
+            ..s.players[rb1].1
+        };
+        let third = Profile {
+            id: 9_999,
+            ..s.players[rb1].1
+        };
+        s.players.insert(rb1 + 2, (Position::Rb, third));
+        let mut w = TeamWear::new(s.players.len(), 1.0);
+        let mut n = [0u32; 3];
+        for _ in 0..600 {
+            let l = w.lineup(&s, true);
+            let id = l
+                .players
+                .iter()
+                .find(|(p, _)| *p == Position::Rb)
+                .unwrap()
+                .1
+                .id;
+            let k = s.players.iter().position(|(_, p)| p.id == id).unwrap();
+            n[k - rb1] += 1;
+            w.after_snap(&s, &[k], 1.0);
+        }
+        // The plan is 360, 180 and 60; with a snap every time and no drives
+        // off, the starter tires and gives a few up.
+        assert!((300..=390).contains(&n[0]), "{n:?}");
+        assert!((150..=220).contains(&n[1]), "{n:?}");
+        assert!((30..=100).contains(&n[2]), "{n:?}");
     }
 
     #[test]

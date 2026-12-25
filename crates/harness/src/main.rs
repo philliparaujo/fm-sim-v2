@@ -53,6 +53,11 @@
 //!   throw), and which ones the week's and season's best plays come from.
 //!   With `CONCEPT=<part of a pass concept's name>` in the environment, also
 //!   how it does against each coverage.
+//! - `targets [n] [seed]`: the season-long numbers beside their targets over
+//!   `n` 32-team league runs: the pass rush and who gets the sacks, the
+//!   backs' carries and yards before contact, runs inside, outside and by
+//!   jet, each coverage, quarterbacks' running by kind, season leaders and
+//!   what the best plays are.
 //! - `hash [seed] [ticks]`: prints the world's state hash after `ticks` ticks.
 //!   CI compares it with the WASM build's hash to prove cross-platform determinism.
 //!
@@ -101,6 +106,7 @@ fn main() -> ExitCode {
         Some("bands") => seasons(arg_u64(1, 8), arg_u64(2, 1), true),
         Some("coach") => coach(arg_u64(1, 400), arg_u64(2, 1)),
         Some("concepts") => concepts(arg_u64(1, 8), arg_u64(2, 1)),
+        Some("targets") => targets(arg_u64(1, 5), arg_u64(2, 1)),
         Some("nfl") => nfl(arg_u64(1, 4), arg_u64(2, 1)),
         Some("hash") => {
             let mut w = World::new(arg_u64(1, 42));
@@ -2953,18 +2959,18 @@ fn position_is_offense(p: sim::players::Position) -> bool {
     matches!(p, Qb | Rb | Wr | Te | Ol)
 }
 
-/// How the playbook's concepts do in league play, and what the highlights
-/// are made of.
-fn concepts(n: u64, seed: u64) -> ExitCode {
+/// `n` finished all-CPU runs of `config`, from `seed` on.
+fn finished_runs(n: u64, seed: u64, config: &LeagueConfig) -> Vec<Run> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
-    let runs: Vec<Run> = std::thread::scope(|s| {
+    std::thread::scope(|s| {
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 s.spawn(move || {
                     (0..n)
                         .filter(|i| i % threads == t)
                         .map(|i| {
-                            let mut run = Run::new(seed.wrapping_add(i), None);
+                            let mut run =
+                                Run::with_config(seed.wrapping_add(i), None, config.clone());
                             run.auto_draft();
                             run.sim_to_end().expect("an all-CPU run finishes");
                             run
@@ -2977,7 +2983,354 @@ fn concepts(n: u64, seed: u64) -> ExitCode {
             .into_iter()
             .flat_map(|h| h.join().unwrap())
             .collect()
-    });
+    })
+}
+
+/// How a 32-team league's seasons compare with the NFL where the averages
+/// (`bands`) don't show it: who gets the carries and what a back's rating
+/// is worth, contact, the pass rush, quarterback runs, runs by kind, man
+/// and zone, season leaders and the season's best plays. The targets are
+/// in brackets.
+fn targets(n: u64, seed: u64) -> ExitCode {
+    use sim::playbook::RunCarrier;
+    use sim::players::Position;
+    let config = LeagueConfig::sized(32, league::draft::ROUNDS).expect("a real size");
+    let runs = finished_runs(n, seed, &config);
+    let games: usize = runs.iter().map(|r| r.results.len()).sum();
+    let team_games = 2.0 * games as f32;
+    let snaps: Vec<Snap> = runs
+        .iter()
+        .flat_map(|r| &r.results)
+        .flat_map(|g| analytics::unpack(&g.snaps))
+        .collect();
+    let mean = |of: &[&Snap], f: &dyn Fn(&Snap) -> f32| {
+        of.iter().map(|s| f(s)).sum::<f32>() / of.len().max(1) as f32
+    };
+    let pct = |of: &[&Snap], f: &dyn Fn(&Snap) -> bool| {
+        100.0 * of.iter().filter(|s| f(s)).count() as f32 / of.len().max(1) as f32
+    };
+    let passes: Vec<&Snap> = snaps.iter().filter(|s| s.pass).collect();
+    let rushes: Vec<&Snap> = snaps.iter().filter(|s| !s.pass).collect();
+    let tried: Vec<&Snap> = passes
+        .iter()
+        .copied()
+        .filter(|s| s.thrown || s.throwaway)
+        .collect();
+    let points: f32 = runs
+        .iter()
+        .flat_map(|r| &r.results)
+        .map(|g| f32::from(g.score[0] + g.score[1]))
+        .sum();
+    println!(
+        "{games} games: {:.1} points  comp {:.1}%  Y/A {:.2}  INT {:.1}%  sack {:.1}%  YPC {:.2}",
+        points / team_games,
+        pct(&tried, &|s| s.complete),
+        mean(&tried, &|s| s.yards),
+        pct(&tried, &|s| s.interception),
+        pct(&passes, &|s| s.sack),
+        mean(&rushes, &|s| s.yards),
+    );
+
+    // Backs.
+    let mut carries = [0.0f32; 3];
+    let mut tiers = [(0u32, 0.0f32, 0.0f32); 5];
+    for r in &runs {
+        for t in 0..r.teams.len() {
+            let mut c: Vec<f32> = r
+                .players
+                .iter()
+                .filter(|p| p.team == Some(t) && p.position == Position::Rb)
+                .filter_map(|p| r.season.get(&p.id))
+                .map(|l| l.rushes as f32 / 17.0)
+                .collect();
+            c.sort_by(|a, b| b.total_cmp(a));
+            for (k, x) in c.iter().take(3).enumerate() {
+                carries[k] += x / (runs.len() * r.teams.len()) as f32;
+            }
+        }
+        for p in r.players.iter().filter(|p| p.position == Position::Rb) {
+            if let Some(l) = r.season.get(&p.id) {
+                let t = &mut tiers[(usize::from(p.ovr()).saturating_sub(48) / 8).min(4)];
+                t.0 += l.rushes;
+                t.1 += l.rush_before;
+                t.2 += l.rush_yards;
+            }
+        }
+    }
+    println!(
+        "\nbefore contact {:.2} [2.5]  after {:.2} [1.9]   RB carries a game {:.1} / {:.1} / {:.1} [13-16 / 6-8 / 1-3]",
+        mean(&rushes, &|s| s.before),
+        mean(&rushes, &|s| s.after),
+        carries[0],
+        carries[1],
+        carries[2],
+    );
+    for (k, (n, before, yards)) in tiers.iter().enumerate() {
+        let c = (*n).max(1) as f32;
+        println!(
+            "  RB OVR {:>2}+  {n:>6} carries  YPC {:.2}  before {:.2}  after {:.2}{}",
+            48 + 8 * k,
+            yards / c,
+            before / c,
+            (yards - before) / c,
+            if k == 4 { "  [1.5 over the first]" } else { "" },
+        );
+    }
+
+    // Runs by kind.
+    println!("\nruns           calls/g    YPC  median  stuff%   10+%   40+%");
+    let kind = |s: &Snap| {
+        let c = &RUN_CONCEPTS[usize::from(s.concept)];
+        match c.carrier {
+            RunCarrier::Jet => 2,
+            RunCarrier::Sneak => 4,
+            RunCarrier::Fullback => 5,
+            RunCarrier::Qb => 3,
+            RunCarrier::Read if s.player == s.passer => 3,
+            _ if c.gap.depth() <= 1 => 0,
+            _ => 1,
+        }
+    };
+    let names = [
+        "inside [3.7-4.3]",
+        "outside [4.3-4.8]",
+        "jet [5.5]",
+        "QB designed",
+        "sneak",
+        "fullback",
+    ];
+    for (k, name) in names.iter().enumerate() {
+        let of: Vec<&Snap> = rushes.iter().copied().filter(|s| kind(s) == k).collect();
+        let mut y: Vec<f32> = of.iter().map(|s| s.yards).collect();
+        y.sort_by(f32::total_cmp);
+        println!(
+            "  {name:<18}{:>5.2}{:>7.2}{:>8.1}{:>8.1}{:>7.1}{:>7.2}",
+            of.len() as f32 / team_games,
+            mean(&of, &|s| s.yards),
+            y.get(y.len() / 2).copied().unwrap_or(0.0),
+            pct(&of, &|s| s.yards < 0.5),
+            pct(&of, &|s| s.yards >= 10.0),
+            pct(&of, &|s| s.yards >= 40.0),
+        );
+    }
+
+    println!("\ncoverage      calls%   comp%  net/db  sack%  succ%    YPC   10+%   40+%");
+    for (k, c) in Coverage::ALL.iter().enumerate() {
+        let of = |list: &[&Snap]| -> Vec<Snap> {
+            list.iter()
+                .filter(|s| usize::from(s.coverage) == k)
+                .map(|s| **s)
+                .collect()
+        };
+        let (p, a, r) = (of(&passes), of(&tried), of(&rushes));
+        let (p, a, r): (Vec<&Snap>, Vec<&Snap>, Vec<&Snap>) =
+            (p.iter().collect(), a.iter().collect(), r.iter().collect());
+        println!(
+            "  {:<12}{:>6.1}{:>8.1}{:>8.2}{:>7.1}{:>7.1}{:>7.2}{:>7.1}{:>7.2}",
+            c.label(),
+            100.0 * (p.len() + r.len()) as f32 / snaps.len() as f32,
+            pct(&a, &|s| s.complete),
+            mean(&p, &|s| s.yards),
+            pct(&p, &|s| s.sack),
+            pct(&p, &|s| s.success),
+            mean(&r, &|s| s.yards),
+            pct(&r, &|s| s.yards >= 10.0),
+            pct(&r, &|s| s.yards >= 40.0),
+        );
+    }
+
+    // The rush.
+    println!(
+        "\nrush     five or more {:.1}% of dropbacks [25-30]   best rusher doubled {:.0}%   pressure {:.1}%",
+        pct(&passes, &|s| s.rushers >= 5),
+        pct(&passes, &|s| s.doubled),
+        pct(&passes, &|s| s.pressured),
+    );
+    for (name, lo, hi) in [("up to 4", 0, 4), ("5", 5, 5), ("6 or more", 6, 9)] {
+        let of: Vec<&Snap> = passes
+            .iter()
+            .copied()
+            .filter(|s| (lo..=hi).contains(&s.rushers))
+            .collect();
+        println!(
+            "  {name:<10} net {:.2} a dropback  sack {:.1}%  time to throw {:.2}",
+            mean(&of, &|s| s.yards),
+            pct(&of, &|s| s.sack),
+            mean(
+                &of.iter().copied().filter(|s| s.thrown).collect::<Vec<_>>(),
+                &|s| s.throw
+            ),
+        );
+    }
+    let mut sacks = [0u32; 11];
+    let mut rushers: Vec<(&str, u8, u32, u32, u32, u32)> = Vec::new();
+    for r in &runs {
+        for p in &r.players {
+            let Some(l) = r.season.get(&p.id) else {
+                continue;
+            };
+            sacks[p.position as usize] += l.sacks;
+            if p.position == Position::Dl {
+                let label = p.position_label();
+                rushers.push((
+                    label,
+                    p.ovr(),
+                    l.pass_rushes,
+                    l.doubled,
+                    l.rush_wins,
+                    l.sacks,
+                ));
+            }
+        }
+    }
+    let total: u32 = sacks.iter().sum();
+    println!(
+        "  sacks by DL {:.0}%  LB {:.0}%  CB and S {:.0}%   [NFL ~75 / 18 / 7]",
+        100.0 * sacks[Position::Dl as usize] as f32 / total as f32,
+        100.0 * sacks[Position::Lb as usize] as f32 / total as f32,
+        100.0 * (sacks[Position::Cb as usize] + sacks[Position::S as usize]) as f32 / total as f32,
+    );
+    type Rusher = (&'static str, u8, u32, u32, u32, u32);
+    for label in ["DE", "DT"] {
+        for (lo, hi) in [(0, 59), (60, 69), (70, 79), (80, 99)] {
+            let sum = |f: fn(&Rusher) -> u32| -> f32 {
+                rushers
+                    .iter()
+                    .filter(|x| x.0 == label && (lo..=hi).contains(&x.1))
+                    .map(f)
+                    .sum::<u32>() as f32
+            };
+            let n = sum(|x| x.2).max(1.0);
+            println!(
+                "  {label} OVR {lo:>2}-{hi}  doubled {:>4.1}%  wins {:>4.1}%  sacks {:.2}%",
+                100.0 * sum(|x| x.3) / n,
+                100.0 * sum(|x| x.4) / n,
+                100.0 * sum(|x| x.5) / n,
+            );
+        }
+    }
+
+    // Quarterbacks on the ground.
+    let ran = |s: &Snap| s.scramble && !s.thrown && !s.throwaway && !s.sack;
+    let ran_with: Vec<&Snap> = passes.iter().copied().filter(|s| ran(s)).collect();
+    println!(
+        "\nQB       scrambles {:.1}% of dropbacks [4-5] for {:.1} yards each   leaves to run at all {:.1}%",
+        pct(&passes, &ran),
+        mean(&ran_with, &|s| s.yards),
+        pct(&passes, &|s| s.scramble),
+    );
+    let mut quick = vec![(0u32, 0.0f32, 0u32, 0u32, 0.0f32, 0u32); 4];
+    for r in &runs {
+        for p in r.players.iter().filter(|p| p.position == Position::Qb) {
+            let Some(l) = r.season.get(&p.id).filter(|l| l.pass_attempts > 150) else {
+                continue;
+            };
+            let run = sim::calling::runner(&p.profile(&[0.0; league::ratings::ATTRS]));
+            let t = match run {
+                x if x < 0.25 => 0,
+                x if x < 0.5 => 1,
+                x if x < 0.75 => 2,
+                _ => 3,
+            };
+            let q = &mut quick[t];
+            q.0 += 1;
+            q.1 += l.games as f32;
+            q.2 += l.scrambles;
+            q.3 += l.rushes - l.scrambles;
+            q.4 += l.rush_yards;
+            q.5 += l.pass_attempts + l.sacked + l.scrambles;
+        }
+    }
+    for ((name, want), q) in [
+        ("pocket", "[2-3%, 0-1, <150]"),
+        ("some legs", "[4-5%, 1-2, 200-300]"),
+        ("runner", ""),
+        ("mobile", "[8-12%, 4-7, 600-900]"),
+    ]
+    .iter()
+    .zip(&quick)
+    {
+        println!(
+            "  {name:<10}{:>4} QBs  scramble {:.1}%  designed (and sneaks, kneels) {:.1} a game  {:.0} yards a season  {want}",
+            q.0,
+            100.0 * q.2 as f32 / q.5.max(1) as f32,
+            q.3 as f32 / q.1.max(1.0),
+            q.4 / q.1.max(1.0) * 17.0,
+        );
+    }
+
+    println!("\nseason leaders (median, max)");
+    type Get = fn(&sim::player_stats::PlayerLine) -> f32;
+    let leaders: [(&str, Get, Option<Position>); 10] = [
+        ("sacks [17-23]", |l| l.sacks as f32, None),
+        (
+            "tackles for loss [20-28]",
+            |l| l.tackles_for_loss as f32,
+            None,
+        ),
+        ("sacked [50-65]", |l| l.sacked as f32, None),
+        ("rushing yards [1700-2000]", |l| l.rush_yards, None),
+        (
+            "QB rushing yards [700-1000]",
+            |l| l.rush_yards,
+            Some(Position::Qb),
+        ),
+        ("carries [300-370]", |l| l.rushes as f32, None),
+        ("receiving yards [1600-1900]", |l| l.receiving_yards, None),
+        ("passing yards [4600-5000]", |l| l.pass_yards, None),
+        ("tackles [160-170]", |l| l.tackles as f32, None),
+        ("LB sacks", |l| l.sacks as f32, Some(Position::Lb)),
+    ];
+    for (name, get, only) in leaders {
+        let mut top: Vec<f32> = runs
+            .iter()
+            .map(|r| {
+                r.season
+                    .values()
+                    .filter(|l| only.is_none_or(|p| l.position == Some(p)))
+                    .map(get)
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        top.sort_by(f32::total_cmp);
+        println!(
+            "  {name:<28}{:>7.0}{:>7.0}",
+            top[top.len() / 2],
+            top[top.len() - 1]
+        );
+    }
+    let thousand = runs
+        .iter()
+        .flat_map(|r| r.season.values())
+        .filter(|l| l.rush_yards >= 1000.0)
+        .count() as f32;
+    println!(
+        "  1,000-yard rushers a season {:.0} [12-16]",
+        thousand / n as f32
+    );
+
+    let best: Vec<_> = runs
+        .iter()
+        .flat_map(|r| r.plays.iter().take(league::season::SEASON_PLAYS))
+        .collect();
+    let of = |f: &dyn Fn(&sim::game::PlayRecord) -> bool| {
+        100.0 * best.iter().filter(|p| f(&p.play.record)).count() as f32 / best.len().max(1) as f32
+    };
+    println!(
+        "\nseason's best plays  touchdowns {:.0}%  passes {:.0}%  runs {:.0}%  returns {:.0}%  takeaways {:.0}%",
+        of(&|r| r.score != r.before),
+        of(&|r| r.kind == PlayKind::Pass && !r.turnover),
+        of(&|r| r.kind == PlayKind::Run && !r.turnover),
+        of(&|r| !matches!(r.kind, PlayKind::Pass | PlayKind::Run)),
+        of(&|r| r.turnover),
+    );
+    ExitCode::SUCCESS
+}
+
+/// How the playbook's concepts do in league play, and what the highlights
+/// are made of.
+fn concepts(n: u64, seed: u64) -> ExitCode {
+    let runs = finished_runs(n, seed, &LeagueConfig::standard());
     let snaps: Vec<Snap> = runs
         .iter()
         .flat_map(|r| &r.results)
