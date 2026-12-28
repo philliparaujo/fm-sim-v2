@@ -553,6 +553,7 @@ impl League {
                     "strategy": t.strategy,
                     "tendencies": t.tendencies,
                     "aggression": t.aggression,
+                    "qb_runner": qb_runner(r, t.id),
                     "strength": league::team::strength(r.roster(t.id).into_iter()),
                     "ovr": league::team::ratings(r.roster(t.id).into_iter()),
                     "gains": league::team::gains(r.roster(t.id).into_iter()),
@@ -1443,4 +1444,14 @@ impl Clip {
     pub fn teams(&self) -> Vec<u32> {
         vec![self.home as u32, self.away as u32]
     }
+}
+
+/// How much of a runner a team's starting (healthy) quarterback is
+/// (`calling::runner`): what its playbook's QB runs go by unless set.
+fn qb_runner(r: &Run, team: usize) -> f32 {
+    let roster = r.roster(team);
+    depth::order(&r.teams[team].depth, &roster, Position::Qb)
+        .into_iter()
+        .find_map(|id| roster.iter().find(|p| p.id == id && p.out == 0))
+        .map_or(0.0, |p| sim::calling::runner(&p.profile(&[0.0; ratings::ATTRS])))
 }

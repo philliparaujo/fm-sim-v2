@@ -45,7 +45,10 @@ const BIG_GAIN: f32 = 20.0;
 const BIG_ENOUGH: f32 = 55.0;
 /// A kick returner's yards count this much (he starts with room to run).
 const RETURN: f32 = 0.5;
-const TOUCHDOWN: f32 = 8.0;
+/// On top of its yards: enough that a touchdown of 20 yards or so beats a
+/// takeaway in the open field, and one from inside the 10 makes the list
+/// (a 1-yard plunge still doesn't, on its own).
+const TOUCHDOWN: f32 = 14.0;
 /// Going for it on 4th down and making it.
 const FOURTH_DOWN: f32 = 10.0;
 /// A field goal or a safety.
@@ -507,6 +510,18 @@ mod tests {
             rating(&strip, &events),
             rating(&run, &[])
         );
+    }
+
+    #[test]
+    fn a_touchdown_from_twenty_beats_a_pick_at_midfield() {
+        let mut td = record(PlayKind::Pass, Outcome::Touchdown, 22.0, 78.0);
+        td.score = [10, 13];
+        let mut pick = record(PlayKind::Pass, Outcome::Interception, 0.0, 50.0);
+        pick.turnover = true;
+        assert!(rating(&td, &[]) > rating(&pick, &[]), "{} vs {}", rating(&td, &[]), rating(&pick, &[]));
+        let mut short = record(PlayKind::Run, Outcome::Touchdown, 3.0, 97.0);
+        short.score = [10, 13];
+        assert!(rating(&short, &[]) >= MIN_RATING);
     }
 
     #[test]

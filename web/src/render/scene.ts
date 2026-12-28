@@ -94,6 +94,9 @@ export class FieldScene {
   private aspect = 1;
   private readonly turf: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshLambertMaterial>;
 
+  /** This scene's label textures (each renderer keeps its own, freed with it). */
+  private readonly labels = new Labels();
+
   constructor(
     canvas: HTMLCanvasElement,
     private readonly meta: SimMeta,
@@ -166,7 +169,7 @@ export class FieldScene {
     this.scene.add(this.arc);
 
     for (let i = 0; i < 22; i++) {
-      this.tokens.push(new Token(i < 11 ? 0 : 1));
+      this.tokens.push(new Token(i < 11 ? 0 : 1, this.labels));
       this.scene.add(this.tokens[i].group);
     }
 
@@ -290,7 +293,7 @@ export class FieldScene {
       this.calloutTick = shown.tick;
       const word = calloutWord(shown);
       if (word) {
-        this.callout.material = labelMaterial(word);
+        this.callout.material = this.labels.callout(word);
         this.calloutPlayer = Number(shown.carrier);
         this.calloutAge = 0;
       }
@@ -389,7 +392,7 @@ export class FieldScene {
     const name = carrier >= 0 ? this.names[carrier] : undefined;
     this.nameplate.visible = name !== undefined;
     if (name !== undefined) {
-      this.nameplate.material = nameMaterial(name);
+      this.nameplate.material = this.labels.name(name);
       // Under him on screen, whichever camera: down the screen's vertical.
       const camera = { all22: this.all22, broadcast: this.broadcast, game: this.game }[this.mode];
       this.screenUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
@@ -418,7 +421,11 @@ export class FieldScene {
 
   dispose() {
     clearGroup(this.overlay);
+    this.labels.dispose();
     this.renderer.dispose();
+    // Let the browser have the context back now, not when it's collected:
+    // it only allows a few at a time.
+    this.renderer.forceContextLoss();
   }
 
   /** Placeholder camera director: a high sideline camera that eases after the ball. */
@@ -511,14 +518,17 @@ class Token {
   /** The fall he's in: which way he's going down (sim radians), forward (+1) or backward (−1). */
   private fall: { yaw: number; sign: number } | null = null;
 
-  constructor(team: number) {
+  constructor(
+    team: number,
+    private readonly labels: Labels,
+  ) {
     this.team = team;
     this.ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9 }));
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.visible = false;
     this.body = new THREE.Mesh(bodyGeometry, TEAM[team]);
     this.yaw.add(this.body);
-    this.label = new THREE.Sprite(labelMaterial("?"));
+    this.label = new THREE.Sprite(labels.label("?"));
     this.label.scale.set(1.6, 0.8, 1);
     this.label.renderOrder = 10;
     this.group.add(this.ring, this.yaw, this.label);
@@ -529,7 +539,7 @@ class Token {
   setPlayer(label: string, mass: number, team: number, color = "#ffffff") {
     this.team = team;
     this.body.material = TEAM[team];
-    this.label.material = labelMaterial(label, color);
+    this.label.material = this.labels.label(label, color);
     // About 18 inches across for a 200 lb player, 22 for a lineman.
     const radius = Math.min(0.32, Math.max(0.24, 0.25 + (mass - 200) * 0.0006));
     this.body.scale.set(radius, PUCK_HEIGHT, radius);
@@ -747,72 +757,95 @@ function calloutWord(e: PlayEvent): string | null {
 /** How far (yards, down the screen) the ball carrier's name sits under him, and its size. */
 const NAMEPLATE_DROP = 1.15;
 const NAMEPLATE_SIZE: [number, number] = [3, 0.75];
-const nameCache = new Map<string, THREE.SpriteMaterial>();
+
+/** One scene's label sprites' materials, drawn once each: the players'
+ * labels, the ball carrier's nameplate, and the duel callouts (which fade,
+ * so they get their own and never share one with a label). */
+class Labels {
+  private readonly labels = new Map<string, THREE.SpriteMaterial>();
+  private readonly names = new Map<string, THREE.SpriteMaterial>();
+  private readonly callouts = new Map<string, THREE.SpriteMaterial>();
+
+  label(text: string, color = "#ffffff"): THREE.SpriteMaterial {
+    return Labels.get(this.labels, `${text}|${color}`, () => labelMaterial(text, color));
+  }
+
+  name(text: string): THREE.SpriteMaterial {
+    return Labels.get(this.names, text, () => nameMaterial(text));
+  }
+
+  callout(word: string): THREE.SpriteMaterial {
+    return Labels.get(this.callouts, word, () => labelMaterial(word));
+  }
+
+  dispose() {
+    for (const cache of [this.labels, this.names, this.callouts]) {
+      for (const m of cache.values()) {
+        m.map?.dispose();
+        m.dispose();
+      }
+      cache.clear();
+    }
+  }
+
+  private static get(cache: Map<string, THREE.SpriteMaterial>, key: string, make: () => THREE.SpriteMaterial) {
+    let m = cache.get(key);
+    if (!m) cache.set(key, (m = make()));
+    return m;
+  }
+}
 
 /** A nameplate: `text` in white with a thin dark outline on a faint pill. */
 function nameMaterial(text: string): THREE.SpriteMaterial {
-  let material = nameCache.get(text);
-  if (!material) {
-    const canvas = document.createElement("canvas");
-    canvas.width = 256;
-    canvas.height = 64;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      const font = (px: number) => `500 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
-      ctx.font = font(40);
-      const width = Math.min(ctx.measureText(text).width, 228);
-      if (ctx.measureText(text).width > 228) ctx.font = font(Math.floor((40 * 228) / ctx.measureText(text).width));
-      ctx.fillStyle = "rgba(10, 14, 11, 0.28)";
-      ctx.beginPath();
-      ctx.roundRect(128 - width / 2 - 12, 8, width + 24, 48, 10);
-      ctx.fill();
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.lineJoin = "round";
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.7)";
-      ctx.strokeText(text, 128, 34);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(text, 128, 34);
-    }
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    material = new THREE.SpriteMaterial({ map: texture, depthTest: false });
-    nameCache.set(text, material);
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const font = (px: number) => `500 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+    ctx.font = font(40);
+    const width = Math.min(ctx.measureText(text).width, 228);
+    if (ctx.measureText(text).width > 228) ctx.font = font(Math.floor((40 * 228) / ctx.measureText(text).width));
+    ctx.fillStyle = "rgba(10, 14, 11, 0.28)";
+    ctx.beginPath();
+    ctx.roundRect(128 - width / 2 - 12, 8, width + 24, 48, 10);
+    ctx.fill();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.7)";
+    ctx.strokeText(text, 128, 34);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(text, 128, 34);
   }
-  return material;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.SpriteMaterial({ map: texture, depthTest: false });
 }
-
-const labelCache = new Map<string, THREE.SpriteMaterial>();
 
 /** A label sprite's material: `text` in `color` (white by default), outlined. */
 function labelMaterial(text: string, color = "#ffffff"): THREE.SpriteMaterial {
-  const key = `${text}|${color}`;
-  let material = labelCache.get(key);
-  if (!material) {
-    const canvas = document.createElement("canvas");
-    canvas.width = 128;
-    canvas.height = 64;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      const font = (px: number) => `700 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
-      ctx.font = font(40);
-      const width = ctx.measureText(text).width;
-      if (width > 116) ctx.font = font(Math.floor((40 * 116) / width));
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.lineWidth = 8;
-      ctx.strokeStyle = "rgba(0,0,0,0.75)";
-      ctx.strokeText(text, 64, 34);
-      ctx.fillStyle = color;
-      ctx.fillText(text, 64, 34);
-    }
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    material = new THREE.SpriteMaterial({ map: texture, depthTest: false });
-    labelCache.set(key, material);
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const font = (px: number) => `700 ${px}px "Barlow Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+    ctx.font = font(40);
+    const width = ctx.measureText(text).width;
+    if (width > 116) ctx.font = font(Math.floor((40 * 116) / width));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = "rgba(0,0,0,0.75)";
+    ctx.strokeText(text, 64, 34);
+    ctx.fillStyle = color;
+    ctx.fillText(text, 64, 34);
   }
-  return material;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.SpriteMaterial({ map: texture, depthTest: false });
 }
 
 /** Goal posts: a gooseneck behind the end line at `x` (`back` the way out of

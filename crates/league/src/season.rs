@@ -685,6 +685,7 @@ impl Run {
             blitz: c(tendencies.blitz),
             man: c(tendencies.man),
             two_high: c(tendencies.two_high),
+            qb_run: tendencies.qb_run.map(|x| x.clamp(0.0, 1.0)),
         };
         t.aggression = aggression.clamp(0.0, 1.0);
         Ok(())

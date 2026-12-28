@@ -46,7 +46,8 @@
     const fits = SITUATIONS.find(([k]) => k === when)?.[2] ?? (() => true);
     return all.filter(
       (s) => !!s.playoff === playoffs && (kind === "all" || !!s.pass === (kind === "pass")) && (coverage < 0 || s.coverage === coverage) &&
-        (!rush || (s.rushers > 0 && s.rushers >= 5 === (rush === "blitz"))) &&
+        // The pass rush is only counted on dropbacks: runs aren't filtered by it.
+        (!rush || !s.pass || (s.rushers > 0 && s.rushers >= 5 === (rush === "blitz"))) &&
         fits(s),
     );
   });
@@ -358,7 +359,7 @@
       <option value={-1}>Any coverage</option>
       {#each book.coverages as c, k (k)}<option value={k}>{c}</option>{/each}
     </select>
-    <select bind:value={rush} aria-label="Pass rush" title="Dropbacks only: how many rushed the passer">
+    <select bind:value={rush} aria-label="Pass rush" title="How many rushed the passer. Dropbacks only: runs are all kept">
       <option value="">Any pass rush</option>
       <option value="few">4 or fewer rushers</option>
       <option value="blitz">Blitz (5 or more)</option>

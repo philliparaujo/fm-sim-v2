@@ -43,7 +43,8 @@
 //!   on defense, two-deep shells against a passing team and eight in the
 //!   box against a running one (`TENDENCY_ANSWER`).
 //! - The quarterback: his designed runs and the read options are called more
-//!   the more of a runner he is (`QB_RUN`, `QB_READ`; [`runner`]).
+//!   the more of a runner he is (`QB_RUN`, `QB_READ`; [`runner`]), unless the
+//!   playbook sets that itself (`Tendencies::qb_run`).
 //! - Pressure: an offense whose passer has been hurried more than usual
 //!   lately ([`Memory::heat`]) calls more quick passes, screens, draws and
 //!   passes with the back blocking, and fewer deep drops; one whose passer
@@ -128,6 +129,11 @@ pub struct Tendencies {
     pub man: f32,
     /// Two deep safeties rather than one.
     pub two_high: f32,
+    /// How much the quarterback's designed runs and read options are
+    /// called, on the scale of [`runner`]; `None` goes by the passer in the
+    /// game (`CallSituation::qb`).
+    #[serde(default)]
+    pub qb_run: Option<f32>,
 }
 
 impl Default for Tendencies {
@@ -140,6 +146,7 @@ impl Default for Tendencies {
             blitz: 0.35,
             man: 0.4,
             two_high: 0.5,
+            qb_run: None,
         }
     }
 }
@@ -646,10 +653,12 @@ impl OffenseWeights {
                         w *= 2.0;
                     }
                 }
-                if let Some(s) = sit {
+                // The playbook's setting, or else how much of a runner the
+                // passer is.
+                if let Some(qb) = tend.qb_run.or(sit.map(|s| s.qb)) {
                     w *= match c.carrier {
-                        RunCarrier::Qb => QB_RUN.0 + QB_RUN.1 * s.qb,
-                        RunCarrier::Read => QB_READ.0 + QB_READ.1 * s.qb,
+                        RunCarrier::Qb => QB_RUN.0 + QB_RUN.1 * qb,
+                        RunCarrier::Read => QB_READ.0 + QB_READ.1 * qb,
                         _ => 1.0,
                     };
                 }

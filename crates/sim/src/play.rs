@@ -214,7 +214,7 @@ const BACK_COST: f32 = 0.015;
 /// back stays in per unit past it, and the edge from which a tight end on
 /// that side who isn't one of the first `FEATURE_READS` reads stays too.
 const EDGE_FINE: f32 = 0.15;
-const EDGE_HELP: f32 = 2.0;
+const EDGE_HELP: f32 = 1.2;
 const EDGE_TE: f32 = 0.35;
 /// Trick plays and QB runs (see the module header).
 const SCREEN_LEAD: f32 = 0.8;

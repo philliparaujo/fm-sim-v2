@@ -73,7 +73,7 @@
     ["Normal", "The usual week."],
     ["Hard", "More growth; tired legs at kickoff; more practice injuries."],
   ];
-  const TENDENCIES: [keyof Scouting["tendencies"], string][] = [
+  const TENDENCIES: [Exclude<keyof Scouting["tendencies"], "qb_run">, string][] = [
     ["pass", "Pass"],
     ["deep", "Deep shots"],
     ["outside", "Outside runs"],
@@ -89,6 +89,7 @@
     ["deep", "Pass depth", "Short", "Deep", "How much the pass calls lean to deep concepts."],
     ["outside", "Run direction", "Inside", "Outside", "The share of runs aimed outside the tackles."],
     ["heavy", "Personnel", "Spread", "Heavy", "How often two backs or two tight ends come on."],
+    ["qb_run", "QB runs", "Pocket", "Runner", "How often designed QB runs and read options are called. Until it's moved it follows the starting QB: his speed and his urge to run."],
   ];
   const DEFENSE_SLIDERS: Slider[] = [
     ["blitz", "Pressure", "Rush four", "Blitz", "How often the defense brings pressure (Cover 0 and 1, the mug front)."],
@@ -97,16 +98,19 @@
     ["aggression", "4th downs and 2-pointers", "Cautious", "Aggressive", "Going for it on 4th down and for two after touchdowns."],
   ];
   const mine = $derived(after(rev, () => session.teams[team]));
-  const value = (k: Slider[0]) => (k === "aggression" ? mine.aggression : mine.tendencies[k]);
+  /** A slider's setting; QB runs follow the starting QB until set. */
+  const of = (t: (typeof session.teams)[number], k: Slider[0]): number =>
+    k === "aggression" ? t.aggression : k === "qb_run" ? (t.tendencies.qb_run ?? t.qb_runner) : t.tendencies[k];
+  const value = (k: Slider[0]) => of(mine, k);
   const average = (k: Slider[0]) =>
-    session.teams.filter((t) => t.id !== team).reduce((sum, t) => sum + (k === "aggression" ? t.aggression : t.tendencies[k]), 0) /
-    Math.max(1, session.teams.length - 1);
-  async function setSlider(k: Slider[0], x: number) {
+    session.teams.filter((t) => t.id !== team).reduce((sum, t) => sum + of(t, k), 0) / Math.max(1, session.teams.length - 1);
+  async function setSlider(k: Slider[0], x: number | null) {
     error = "";
     const tendencies = { ...mine.tendencies };
     let aggression = mine.aggression;
-    if (k === "aggression") aggression = x;
-    else tendencies[k] = x;
+    if (k === "aggression") aggression = x ?? aggression;
+    else if (k === "qb_run") tendencies.qb_run = x;
+    else tendencies[k] = x ?? tendencies[k];
     try {
       parse<null>(session.league.setPlaybook(team, JSON.stringify({ tendencies, aggression })));
       await changed();
@@ -241,8 +245,8 @@
               <span class="track">
                 <input
                   type="range"
-                  min={k === "aggression" ? 0 : 5}
-                  max={k === "aggression" ? 100 : 95}
+                  min={k === "aggression" || k === "qb_run" ? 0 : 5}
+                  max={k === "aggression" || k === "qb_run" ? 100 : 95}
                   step="5"
                   value={Math.round(x * 100)}
                   onchange={(e) => setSlider(k, Number(e.currentTarget.value) / 100)}
@@ -253,6 +257,15 @@
               <small class="hi">{hi}</small>
               <span class="num">{Math.round(x * 100)}%</span>
             </label>
+            {#if k === "qb_run"}
+              <p class="chalk note auto">
+                {#if mine.tendencies.qb_run === null}
+                  Following your QB ({Math.round(mine.qb_runner * 100)}%).
+                {:else}
+                  Your QB: {Math.round(mine.qb_runner * 100)}%. <button class="link" onclick={() => setSlider("qb_run", null)}>Follow him</button>
+                {/if}
+              </p>
+            {/if}
           {/each}
         {/each}
       </section>
@@ -368,6 +381,18 @@
     font-size: 0.82rem;
     opacity: 0.8;
     margin: 0.2rem 0 0.4rem;
+  }
+  .note.auto {
+    margin-top: -0.2rem;
+  }
+  .note .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .radio {
     display: block;

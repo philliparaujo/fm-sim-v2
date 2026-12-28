@@ -1079,4 +1079,12 @@ From a study of many full seasons. `harness targets` prints every number below b
 - **Best plays** (`saved::rating`): touchdowns count less, long gains, 4th-down conversions, takeaways and close late plays more, and return yards count.
 - **Stats and analytics**: yards before and after contact, scrambles and carries a game (Rushing); pass-rush snaps, win and double-team rates (Defense). Analytics has a pass-rush filter, tables by type of play and by coverage, shares of a team's carries and targets, and new numbers: blitz rate and yards against it, best rusher doubled, completions against man and zone, yards a scramble, inside, outside and jet runs, QB runs a game. A snap now keeps the number of rushers and whether the best was doubled; games from before have neither.
 
+### Phase 8 playtest fixes, round 16
+
+- **Pass-rush filter** (`Analytics.svelte`): rushers are only counted on dropbacks, so the filter dropped every run and the rushing numbers read "–". Runs are kept now; the filter only picks dropbacks.
+- **QB runs slider** (`Tendencies::qb_run`, Training): the playbook can set how often designed QB runs and read options are called, on `calling::runner`'s scale. Until it's moved it follows the starting QB (wasm `teams().qb_runner`), as CPU teams always do. Older saves load with it unset.
+- **Labels on the field** (`render/scene.ts`): the label, nameplate and callout textures were cached for the whole page and shared by every scene's renderer; after a few games some came up blank (role labels, JUKE and the like) until a reload. Each scene now draws its own (`Labels`) and frees them, and its WebGL context, when it closes. Callouts no longer share a material with a label, since they fade it.
+- **Backs as receivers** (`play::EDGE_HELP` 1.2, was 2.0; not yet measured): round 15 kept backs in more (the edge help, more 5-man fronts, pressure calls with the back blocking) and tackles finish sooner, and backs' receiving yards fell. An end who outmatches his tackle now keeps the back in less: a check-release back still picks up a free rusher before he goes out.
+- **Best plays** (`saved::TOUCHDOWN` 14, was 8): a touchdown of 20 yards or so beats a takeaway in the open field again, and short scores make the list.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

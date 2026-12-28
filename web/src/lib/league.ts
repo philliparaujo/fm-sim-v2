@@ -46,6 +46,8 @@ export type Tendencies = {
   blitz: number;
   man: number;
   two_high: number;
+  /** How much the QB's designed runs and read options are called (0–1, on the scale of `qb_runner`); null: by the QB. */
+  qb_run: number | null;
 };
 
 /** A team's OVRs: overall, offense, defense, and each group's starters (and slightly the backups).
@@ -67,6 +69,8 @@ export type Team = {
   tendencies: Tendencies;
   /** 4th-down and 2-point aggressiveness, 0–1. */
   aggression: number;
+  /** How much of a runner the starting QB is (0–1, about 0.2 for an average one): what QB runs are called by unless the playbook sets them. */
+  qb_runner: number;
   strength: number;
   ovr: TeamRatings;
   gains: TeamGains;
