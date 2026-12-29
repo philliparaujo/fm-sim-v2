@@ -312,6 +312,16 @@ pub fn strength<'a>(players: impl Iterator<Item = &'a Player>) -> f32 {
     strength_of(&mut by)
 }
 
+/// [`strength`] with every player as he was drafted: practice and moves
+/// since don't count.
+pub fn drafted_strength<'a>(players: impl Iterator<Item = &'a Player>) -> f32 {
+    let mut by: Vec<Vec<f32>> = vec![Vec::new(); Position::ALL.len()];
+    for p in players {
+        by[p.came_in_at().0 as usize].push(p.drafted_ovr_exact());
+    }
+    strength_of(&mut by)
+}
+
 fn strength_of(by: &mut [Vec<f32>]) -> f32 {
     weighted(by, &Position::ALL)
 }

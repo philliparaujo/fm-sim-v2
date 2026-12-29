@@ -51,7 +51,7 @@ export type Snap = {
   thrown: number;
   passer: number;
   player: number;
-  /** Dropbacks: how many rushed (0: a game from before that was kept). */
+  /** How many the defense sent (0: a game from before that was kept, for passes or for runs). */
   rushers: number;
   /** Dropbacks: the best of them was double-teamed. */
   doubled: number;

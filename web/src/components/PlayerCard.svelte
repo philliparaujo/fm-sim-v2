@@ -106,7 +106,7 @@
   }
   .compact .name {
     margin-top: 0.1rem;
-    font-size: 0.9rem;
+    font-size: var(--t-md);
   }
   .top {
     display: flex;
@@ -116,13 +116,13 @@
     font-family: var(--bc);
   }
   .number {
-    font-family: system-ui, sans-serif;
-    font-size: 0.75rem;
+    font-family: var(--body);
+    font-size: var(--t-xs);
     opacity: 0.85;
   }
   .pos {
     padding: 0.05rem 0.35rem;
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     font-weight: 700;
     color: var(--c1);
     background: var(--c2);
@@ -135,13 +135,13 @@
     gap: 0.25rem;
   }
   .ovr small {
-    font-size: 0.6rem;
+    font-size: var(--t-xs);
     opacity: 0.85;
   }
   .name {
     margin-top: 0.2rem;
     font-weight: 800;
-    font-size: 0.98rem;
+    font-size: var(--t-md);
     line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
@@ -161,11 +161,11 @@
     border-radius: 3px;
   }
   .grade small {
-    font-size: 0.55rem;
+    font-size: var(--t-xs);
     color: #b9c2bb;
   }
   .grade b {
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     font-family: var(--bc);
   }
   .foot {
@@ -173,7 +173,7 @@
     flex-wrap: wrap;
     gap: 0.2rem;
     margin-top: auto;
-    font-size: 0.65rem;
+    font-size: var(--t-xs);
   }
   .tag {
     padding: 0 0.3rem;

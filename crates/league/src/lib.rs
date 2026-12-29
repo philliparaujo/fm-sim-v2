@@ -8,6 +8,7 @@
 //! - [`draft`]: the snake draft and CPU picks.
 //! - [`training`]: weekly focus, intensity, installs and move unlocks.
 //! - [`stats`]: season stats, leaders, awards and percentiles.
+//! - [`units`]: how good each team's units have been, on one scale.
 //! - [`season`]: a run from the draft to the champion, and saves.
 
 pub mod config;
@@ -21,6 +22,7 @@ pub mod season;
 pub mod stats;
 pub mod team;
 pub mod training;
+pub mod units;
 
 pub use config::LeagueConfig;
 pub use season::Run;

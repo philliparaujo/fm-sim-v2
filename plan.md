@@ -1087,143 +1087,36 @@ From a study of many full seasons. `harness targets` prints every number below b
 - **Backs as receivers** (`play::EDGE_HELP` 1.2, was 2.0): round 15 kept backs in more (the edge help, more 5-man fronts, pressure calls with the back blocking) and tackles finish sooner, and backs' receiving yards fell. An end who outmatches his tackle now keeps the back in less: a check-release back still picks up a free rusher before he goes out. Measured over 8 league runs each (`harness targets`, which now reports who the passes go to): backs get 15.6% of targets (was 14.8%) for 27.2 yards a team-game (26.2), and sacks (6.7%) and pressures (20.5%) don't move. The NFL's backs get about 20%.
 - **Best plays** (`saved::TOUCHDOWN` 16, was 8): a touchdown of 20 yards or so beats a takeaway in the open field again, and short scores make the list.
 
-### Phase 8, round 17: the UI/UX overhaul (planned, not started)
+### Phase 8, round 17: the UI/UX overhaul
 
-From a playtest and three reviews (style, clutter, UX). The look stays: felt, wood, cards, Barlow Condensed, OVR badges, the score bug. What changes is how many clicks a week takes, what each page leads with, and what the numbers mean. Work on the `ui-redesign` branch, Rust and UI together in each step. Only the second returner (step 6) changes how games play out, so it gets its own commit.
+From a playtest and three reviews (style, clutter, UX). The look stays: felt, wood, cards, Barlow Condensed, OVR badges, the score bug. What changed is how many clicks a week takes, what each page leads with, and what the numbers mean. Only the second returner changes how games play out; the exhibition hash is unchanged (`b5f8192979722785`, native = WASM), and saves from before the round load (`SAVE_VERSION` stays 2).
 
-#### Step 0. Fix CI (first, on `main`)
+- **The weekly loop** (`Hub.svelte`, `Run::last_week`): simming a week takes 1 click (was 3) and watching one 2 (was 4). Any game button runs practice first and stops only when a starter is hurt in it. The Results page is gone: a "Last week" strip on the Week page has the score, record, seed and its change, top play, practice and links. Standings show the seeds if the season ended today (`projected_seeds`). A failed save says so, with a Retry.
+- **Navigation** (`App.svelte`): ten tabs became five (Week, Roster, Training, League, Stats), each opening where it was left, except Stats, which opens on Teams. `TeamPicker` (logo, tag, full name, by division, type to filter) replaces every team dropdown, and a tag shows its team's card on hover or focus (`TagCard`).
+- **Standings, Schedule, Top plays, Awards** are pages of their own. The schedule is one team's season beside one week of the league.
+- **Unit scores** (`league::units`): passing, rushing, their defenses and special teams, then offense, defense and overall, where 50 is average and 10 is one standard deviation, pulled toward 50 by games / (games + 3). They open Analytics (the yards-gained histogram went) and fill Stats → Teams, whose tabs are Summary, Offense, Defense, Special teams and Situational.
+  - `harness units 9` (9 seasons of 32 teams), points a game for one deviation: pass offense 3.95, rush offense 1.50, pass defense 2.46, rush defense 1.41, special teams 1.29.
+  - Weights (%), tuned from that. Passing: net yards a dropback 35, success 30, interceptions 15, touchdowns 10, sacks 5, 20+ yard plays 5. Rushing: success 35, yards a carry 35, fumbles lost 15, stuffed 10, 10+ yard runs 5. Special teams: field goals 30, punt net 25, kick returns 15, return fumbles 10, and 5 each for kick returns allowed, punt returns, PATs and blocks. Offense is 70/30 pass/rush; overall is 50 offense, 35 defense, 15 special teams. Overall goes with point differential at .93 (.90 on the starting weights), and the first half's score with the second half's points at .47.
+  - `TeamStats` counts blocked kicks, return tries and return fumbles. Falling on an onside kick no longer counts as a kick return.
+- **The game screen** (`Watch.svelte`): one speed control (0.5, 1, 1.5, 2, 8×; − and +; remembered), one camera button (C, or 1–3), a Sim menu, a settings menu, and Stats (S): Box, Plays and Reel in one 24rem panel that pauses the game. The box score puts each label between the teams' values, away team first. Simming to the final asks first.
+- **Two kick returners** (`DepthChart::returner2`, `Squad::returner2`, `depth::returners`): KR1 also returns punts. Automatic takes the two best `return_score`s that aren't top starters; the second used to be whoever was last on the WR chart. All bands pass on seeds 1 and 9 (points 23.6/22.8, 3rd down 42.3/41.2%, comp 65.1/64.0%, Y/A 7.17/7.08, INT 2.3/2.5%, sacks 7.2/7.0%, YPC 4.37/4.27); kick returns average 21.9 yards.
+- **Fullback and returners** (`Specials.svelte`): tables of the best candidates with the ratings the jobs use and who already starts. **Depth order** shows every group at once, with "Start" on each backup and arrows behind "Edit order".
+- **Game plan** (`training::game_plan_advised`, `Run::week_plan`): the page says what it adds, which focus point it costs and what that point would have added, and whether the staff would. The switch is Off, On every week or Staff decides (a new run's default; old saves keep theirs).
+  - `harness gameplan`, two sets of seeds, 576 team-seasons each way: on every week 50.9% wins, staff decides 50.6%, never 48.5% (each gap ± 0.8). Never game-planning ends 0.1 OVR better and wins less, and neither of the others beats the other, so the staff's rule stays.
+- **Scouting** draws each tendency against the league's average; those a standard deviation or more away are gold and put in words, with the install that answers them.
+- **Player card**: Key, Groups and All (1, 2, 3), remembered from player to player.
+- **Style**: gold is for main actions and cream for what's picked. An OVR's color always means the rating (ranks are written out). Grade letters on cream have their own colors (`gradeInk`, at least 4.5:1) and muted text is lighter (5.4:1 on felt, was 4.0). Body type is Barlow Semi Condensed, bundled, in seven sizes with a 12px minimum. One `Dialog` for every window and one `Confirm` for whatever can't be undone, "Auto-draft the rest" included. "Key" in the top bar explains the OVR colors and every rating.
+- **Left out**: draft difficulty (its own round), a wider restyle, undoing a draft pick, and 4th downs and 2-point tries in the special teams score (they're in Situational).
 
-- The round 16 push (`283ae23`) fails `cargo fmt --all --check`, the first check, so clippy, tests, bands, the web build and the deploy never ran for it. That machine had no Rust, so none of round 16's Rust has been compiled or tested there either.
-- Run `cargo fmt --all`. The likely culprit is the 100+ column `assert!` in `a_touchdown_from_twenty_beats_a_pick_at_midfield` (`sim/src/saved.rs`).
-- Then run the rest of CI locally before pushing: both clippy runs (workspace, and `fm-sim-wasm` for wasm32), `cargo test --workspace`, `harness determinism`, `harness bands 8`, then in `web/` `npm run build`, `npm run check` and the native/WASM hash comparison.
-- Measure `EDGE_HELP` 1.2 (round 16, never measured): backs' share of targets and receiving yards, sacks and pressures, against 2.0. Record it under round 16.
-- Merge `main` into `ui-redesign` once CI is green.
+### Phase 8 playtest fixes, round 18
 
-#### Step 1. The weekly loop
-
-Today: Run practice → game → Results → Continue. After a watched game, Results repeats the box score the final screen just showed.
-
-| | Now | After |
-|---|---|---|
-| Sim a week | 3 clicks (Run practice, Sim it, Continue) | 1 |
-| Watch a week | 4 (Run practice, Watch, Continue, Continue) | 2 (Watch, Continue) |
-
-- **Any game button runs practice first** (`startWeek`, which does nothing if the week has started). "Run practice" stays as a small optional button for looking at the report before playing.
-- **It stops only when a starter is hurt in practice**, showing who, who replaces him, and "Play on" or "Roster". Someone on a 49-man roster is hurt in about 5% of weeks at Normal intensity and 18% at Hard, and starters less often than that. Multi-week sims never stop for it.
-- **The Results page goes.** Finishing a week lands on the Week page for the next one.
-- **The Week page**, top to bottom:
-  - *Left:* a "Last week" strip, the next matchup with the game buttons, this week's practice and game plan in one line with "Change", then the other games.
-  - *Right:* standings with playoff seeds (your division, or the playoff race), then your leaders, then the next few opponents.
-  - The "Last week" strip: result and score, record, seed if the season ended today and its change, the top play with a play button, one line on practice growth and injuries, and links to the box score, all plays and every score.
-- **Rust:** `Run::last_week` for the strip. It needs the seeds before and after the week (`playoff_seeds` on records through a given week) and the practice report, which is dropped with `Pending` today. Also expose the projected seeds during the regular season (`State.seeds` is empty until the playoffs).
-- **Bug:** the header says "Saved" even when a save failed (`App.svelte`, `changed()`). Show "Save failed · Retry" until one succeeds.
-
-#### Step 2. Navigation and the team picker
-
-Ten tabs become five. Each remembers its last page, except Stats, which always opens on Teams.
-
-| Tab | Pages |
-|---|---|
-| **Week** | The loop above |
-| **Roster** | Formation, depth order, fullback and returners (the Depth chart tab goes) |
-| **Training** | Practice, game plan and scouting, playbook |
-| **League** | Standings, Schedule, Top plays, Awards, Draft results |
-| **Stats** | Teams, Players, Analytics |
-
-- Stats → Teams, the most used page, is one click, with your team pinned at the top of the table.
-- **Team picker** (`TeamPicker.svelte`), replacing every team `<select>`: Roster, Schedule, Stats, Analytics and Draft results. A native dropdown can only list plain names, so there's nothing to connect "Huntsville Aces" with the HSV tag.
-  - *Closed:* logo, color tag, full name: `◆ HSV Huntsville Aces ▾`, with ‹ › beside it to step through teams without opening it.
-  - *Open:* a grid by division (and conference), each team with its logo, tag, full name and record, yours marked. All 32 teams fit without scrolling.
-  - Typing filters by city, nickname or abbreviation. Arrows, Enter and Escape work, and it's a proper listbox for screen readers.
-  - "All teams" is the first choice where a page has one.
-- **Tags everywhere else:** hovering or focusing a `TeamTag` shows a small card at once (logo, full name, record) in place of the slow browser tooltip. Where there's room, lists show the name beside the tag. `ink()` picks whichever text color contrasts more, and dark tags get a thin light edge.
-
-#### Step 3. Standings, schedule, plays
-
-- **Standings:** Division, Conference (only in 32-team leagues, which have them) and Overall. Conference and Overall mark the seeds, with a line at the playoff cut. The bracket goes on top once the playoffs start.
-- **Schedule:** one team's season on the left (yours by default, any team by the picker): week, opponent, home or away, result, their record. On the right, one week's games for the whole league, following the week picked on the left. The wall of every week goes, and so do the records repeated on every line.
-- **Top plays:** a page of its own for the plays of the week and the season, with the players of the week. They're at the bottom of Week and Awards today.
-
-#### Step 4. Unit rankings and stats
-
-- **Overall unit scores**, at the top of Analytics and in Stats → Teams: pass offense, rush offense, pass defense, rush defense and special teams, each with a rank and a score, plus offense, defense and overall. They cover the whole regular season whatever the filters say. Clicking one opens its details.
-- **How a score is made:** each stat becomes its distance from the league average in standard deviations, weighted and summed, shown on a scale where 50 is average and 10 is one deviation. Averaging ranks would treat a hair's lead like a rout. Early in the season scores are pulled toward 50, by games / (games + 3).
-- Starting weights, to be tuned (defense uses the same numbers allowed, signs flipped):
-
-| Unit | Weights (%) |
-|---|---|
-| Passing | Net yards per dropback 35, success 25, interceptions 15, sacks 10, 20+ yard plays 10, touchdowns 5 |
-| Rushing | Success 35, yards per carry 30, stuffed 15, 10+ yard runs 10, fumbles lost 10 |
-| Special teams | Field goals 30, punt net 20, PATs 10, kick returns 10, returns allowed 10, kicking-play fumbles 10, punt returns 5, blocks 5 |
-
-- **Special teams table:** field goal %, PAT %, punt average and net, kick and punt return averages, the same allowed, and:
-  - *Blocked %:* your field goals, PATs and punts blocked, and theirs you blocked.
-  - *Fumble %:* your returners' fumbles and muffs per return, and the ones your coverage forced, with how many were lost.
-  - Blocks are rare (0.4–0.8% of kicks), so show counts beside the rates and keep the weight small.
-- **Situational table**, not part of any score: 4th downs, 2-point tries, 3rd downs and red zone, for and against. They're the offense's and defense's plays, and there are only a few 2-point tries a season.
-- **Rust:**
-  - `TeamStats` gains `fg_blocked`, `xp_blocked`, `punts_blocked`, `return_tries`, `return_fumbles` and `return_fumbles_lost`, all `#[serde(default)]`. `teamTotals` sums them and gives both sides already. `return_tries` is needed because `kick_returns` and `punt_returns` leave out returns lost to a fumble, and muffs need counting because `fumbles` only counts `Fumble` events, not `Muff`.
-  - `league::units` works out the scores, so the harness and the UI share them. A new `harness units` reports how each stat and unit score goes with point differential over many seasons, to set the weights.
-- The yards-gained histogram goes; the unit scores take its place.
-- **Fewer choices in Stats:** Players keeps its categories, with Kicking and Returns joined as Special teams, and Leaders becomes its opening "All" view. Zeros are dimmed, and a rate with no attempts is blank, not 0.0.
-
-#### Step 5. The game screen
-
-- **Speed:** one `− 1× +` control over 0.5, 1, 1.5, 2 and 8×. The − and + keys do the same, and the speed is remembered between games (it resets to 1× today).
-- **Fewer buttons:** pause, speed, camera (one button that cycles, 1–3 still work), replay, **Stats**, **Sim** (quarter or game, in a menu), settings (labels, coach, sound) and Leave. Tooltips name the shortcuts.
-- **Stats panel:** Box, Plays and Reel become tabs in one panel that opens on the box score's Summary. It narrows from 34rem to about 24rem: each stat's label sits between the two teams' values (`21 | First downs | 28`), and both teams' leaders share one set of columns. Opening it pauses the game, and Escape closes it.
-- **Leave** says what it does: "Sim to the final" or "Keep watching". "Sim game" asks first.
-
-#### Step 6. Roster, training and the player card
-
-- **Fullback and returners** (on Roster): short tables of the best candidates with the ratings that matter, not a dropdown of names and OVRs.
-  - *Fullback:* LBK, RBK, STR, SPD. *Returners:* SPD, ACC, JKM, CTH, FLD and the return score auto goes by (`depth::return_score`), sent from Rust so the formula lives in one place.
-  - Each row shows whether he's a starter, since returning tires him and risks an injury.
-- **Two kickoff returners:** KR1 and KR2 are set separately, and KR1 also returns punts.
-  - `DepthChart::returner2`, `Squad::returner2`, `depth::returners`, `setReturner(team, slot, id)`. `Squad::take` fills the two `Ret` roles in order, and an unset `returner2` keeps today's rule, so exhibition games are unchanged; `Game::new` and `wear` treat the second like the first (clearing, tiring, injuries).
-  - Today the second man is whoever is last on the WR chart. Auto becomes the next best return score, which changes league games slightly: rerun the bands and note the new numbers.
-  - Old saves load with it unset, so `SAVE_VERSION` stays (a new version refuses every old save).
-- **Depth order:** auto by OVR as now, with manual reordering behind "Edit order" on each position group and a "Make starter" button.
-- **Game plan:** the page has to answer what it is, what it costs and whether to use it.
-  - *What to say:* "This game only: +4.4 to BSH, TAK, PRC, HLD and PUR for every player who uses them. Costs one of your three focus points, so your players grow less this week, for good."
-  - *The numbers:* +2 to +6 on four or five ratings for one game, against about +0.7 on one rating for one position group for the rest of the season. It never raises ratings by season's end. Name the focus point it drops, and what that would have added.
-  - *A recommendation with its reason:* "Recommended: they run far more than most" or "Not recommended: early season, and they're close to average". It uses the CPU's own rule (from midseason on, or earlier when the best install's factor reaches 1.3), taken out of `cpu_plan` as `training::game_plan_advised` and sent with `Scouting`.
-  - *The switch* becomes Off, On every week, or Staff decides (follows the recommendation). It stays on from week to week today without saying so. New runs start on Staff decides, like the focus points; old saves keep their setting.
-  - *Measure it:* `harness gameplan` plays seasons with never, always and staff decides, and reports win % and OVR at season's end. Put the result in the tooltip, and revisit the rule if one choice always wins.
-- **Scouting:** each tendency is drawn against the league average, and only the unusual ones are colored and put in words ("Blitzes 23%, league 35%: rarely"), with the install that answers them. Color means unusual, not good or bad. Players to watch open their cards.
-- **Training layout:** a "Back to the week" button, rating names in full, OVR badges, and data in the body font. Chalk lettering stays for headings.
-- **Player card:** three views on one switch, each adding to the one before.
-
-| View | Shows | Key |
-|---|---|---|
-| **Key** | Radar and the position's key ratings | 1 |
-| **Groups** (new) | Plus every group's letter grade and percentile, all at once | 2 |
-| **All** | Plus every rating, under its group | 3 |
-
-  - Any view is one click or key away, and no group ever has to be opened on its own.
-  - The view is remembered and stays put while ← → steps through players, so comparing a draft class at one level takes no extra clicks.
-  - The data is there already (`sections`). Groups his OVR uses come first.
-
-#### Step 7. Style and safety fixes
-
-- Selected tabs and main buttons are both gold today. Gold stays for main actions; a selected tab turns cream, like a card.
-- An OVR's color always means the rating. Roster's header and the pregame color by league rank, so a 71 can be gold there and blue on a card; show the rank as text.
-- Grade letters on cream get their own darker colors (now as low as 2.3:1), and muted text on felt gets lighter.
-- Bundle the body font (Barlow Semi Condensed): Arial Narrow isn't on every machine. Set a text scale with a 12px minimum in place of about 40 sizes.
-- Confirm "Auto-draft the rest", with the number of picks left.
-- Dialogs share one component that takes focus, keeps it and gives it back. Sortable headers become buttons.
-- A "Key" popover explains the OVR colors (`tierLegend()` exists, unused) and the rating abbreviations.
-
-#### Not doing
-
-- A wider restyle: the look is a strength.
-- An undo timer on draft picks: confirming the auto-draft covers the costly mistake.
-- 4th downs and 2-point tries in the special teams score (they're shown as Situational).
-
-#### Done when
-
-- CI passes on every step, saves from before round 17 load, and the exhibition hash is unchanged (native = WASM).
-- A week can be simmed in one click and watched in two, and Stats → Teams is one click from anywhere.
-- Every page is checked at 1440×900 and at phone width (D21), with 12 and 32 teams, as a spectator, on a bye, and in the playoffs.
+- **Sacks for a gain**: a passer brought down in the pocket who falls past the line is a scramble now, not a sack (`Play::down`).
+- **Lost returns** (`EventKind::dropped`): a kickoff or punt the returner fumbles or muffs away is a fumble lost, so a turnover, for his team and for him. A muffed toss counts as his fumble too. Letting an onside kick get away still isn't one. The exhibition hash is unchanged.
+- **Level records** (`Run::standings`): a division's teams are in the order that decides the division, its leader first; division tables go by seed, then that order.
+- **The game screen**: Stats no longer pauses the game. "Back to live" shows only on a replay or a play from the reel; key moments used to count as clips, so it never left. The moves and blocks written over the field are off until turned on (settings, "Event text").
+- **Team stats** no longer pins your team on top, only marks it, with each row numbered. Every `TeamPicker` is 19rem wide, so ‹ › stay put. Analytics has the team's record.
+- **Draft results** mark who made the All-League teams once the season's over; by team, the best draft grade is first. Each team's draft has a letter grade (`draft::grades`): what its picks added to the team's OVR, as drafted, curved on the league. Over 6 runs each at 12 and 32 teams it's unrelated to the team's strength before the draft and tracks wins (correlation 0.33 and 0.55; A drafts won 58% and 64%, C drafts 45% and 42%).
+- **Title**: a team is its name and OVR; saved runs and the hall of fame show the league's size (read from the save for older ones).
+- **Less on each page**: explanations moved to tooltips, and detail that isn't needed weekly is folded away or a click further. Analytics opens on 7 passing and 7 rushing numbers ("Every number" for the other 20, the extra columns, the throw chart and the splits); Training scouting on the unusual tendencies ("Full report"); the week's other games and each team's best player are folded; leaders are three deep, top plays five. Gone: Next up on the Week page (it's in Schedule), and the rarer rows and columns of the box score, standings and team stats. Kept in sight: each position group's league rank on the roster, and a player's OVR by position on his card's Key view. The draft's clock says how many rounds there are ("Round 3 of 9"). Kick returners are scored on ball security in place of catching (which returns never used), and the fullback table shows pass blocking. The Week page lists the practice focus (what was practiced, once it's run: `PracticeReport::focus`). The title page has no tagline or debug viewer link (`?viewer=1` still opens it), and team stats' special teams view has no score column (the Summary view has it). The Week page has no "Sim + highlights" button; a game's highlight reel is still in its Stats panel, and the sim keeps the mode (`Watch::Highlights`). Analytics splits coverage into man and zone only (the filter, the table and a play's splits), not each coverage. It has no pass or run filter: passing and rushing are always both shown. The pass rush filter covers runs too: a run's snap now records how many the defense's call sent (`Play::sent`), kept apart from the players' pass-rush snaps. Runs in games from before that have no count, so the filter leaves them out. The players of the week (`PlayersOfWeek.svelte`) are on the Awards page, not Top plays. The playoff bracket is on the Schedule page, not Standings, with every team's record. The season-over page shows it too (`compact`: three letters a team when there are more than two rounds), with the last week's strip under it. Stat lines (`statLine`) go by position: his own job first, and passing, rushing or receiving worth under 15% of his best left out; the week page's leaders show only what they lead in.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

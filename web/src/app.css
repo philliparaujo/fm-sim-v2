@@ -2,19 +2,22 @@
    cards on felt); film room for play calling and the depth chart (chalk on
    slate); a TV broadcast package in game (bold condensed type, team-color
    blocks). Screens use these classes; their own styles do layout.
-   Display type is Barlow Condensed (bundled, OFL): condensed like a
-   broadcast package without Impact's weight. OVRs and jersey numbers are
+   Display type is Barlow Condensed and body type Barlow Semi Condensed
+   (bundled, OFL): condensed like a broadcast package without Impact's
+   weight. Type comes in seven sizes (--t-xs, 12px, is the smallest). OVRs and jersey numbers are
    told apart by style: an OVR is a tier-colored badge (`.ovr-badge`,
    colored by `tierColor`), a number is small and plain with a "#". */
 
 :root {
   color-scheme: dark;
-  font-family: "Arial Narrow", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+  --body: "Barlow Semi Condensed", "Arial Narrow", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--body);
   color: #e9efe9;
   background: #0b0f0c;
   --gold: #e8c547;
+  --cream: #f4efe1;
   --ink: #e9efe9;
-  --muted: #9aa79d;
+  --muted: #b4c1b7;
   --line: #34443a;
   --panel: #18211b;
   --felt: #1d4a32;
@@ -22,6 +25,13 @@
   --wood: #5a3a22;
   --slate: #1f2a27;
   --chalk: #f1f4ee;
+  --t-xs: 0.75rem;
+  --t-sm: 0.85rem;
+  --t-md: 0.95rem;
+  --t-lg: 1.1rem;
+  --t-xl: 1.25rem;
+  --t-2xl: 1.6rem;
+  --t-3xl: 2.1rem;
   --bc: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
   --chalk-font: "Segoe Print", "Bradley Hand", "Chalkboard SE", "Comic Sans MS", cursive;
 }
@@ -39,7 +49,7 @@ body {
 
 button {
   font: inherit;
-  font-size: 0.85rem;
+  font-size: var(--t-sm);
   padding: 0.35rem 0.7rem;
   color: var(--ink);
   background: var(--panel);
@@ -51,11 +61,17 @@ button {
 button:hover:not(:disabled) {
   border-color: var(--gold);
 }
-button.active,
+/* Gold is for the main action; what's picked is cream, like a card. */
 button.primary {
   background: var(--gold);
   color: #111;
   border-color: var(--gold);
+  font-weight: 700;
+}
+button.active {
+  background: var(--cream);
+  color: #111;
+  border-color: var(--cream);
   font-weight: 700;
 }
 button:disabled {
@@ -138,6 +154,31 @@ a {
   letter-spacing: 0.03em;
 }
 
+/* Text that acts: a player's name, "Details". */
+button.link {
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+  text-align: left;
+  text-decoration: underline dotted;
+  background: none;
+  border: none;
+}
+
+/* A column header that sorts its table. */
+button.sort {
+  padding: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+  white-space: nowrap;
+  background: none;
+  border: none;
+}
+button.sort:hover {
+  color: var(--ink);
+}
+
 /* An OVR: a badge in its tier's color (--tier). */
 .ovr-badge {
   display: inline-grid;
@@ -163,7 +204,7 @@ table.stats {
   border-collapse: collapse;
   width: 100%;
   font-variant-numeric: tabular-nums;
-  font-size: 0.85rem;
+  font-size: var(--t-sm);
 }
 table.stats th,
 table.stats td {
@@ -189,7 +230,7 @@ table.stats th {
   border: 1px solid var(--gold);
   border-radius: 3px;
   color: var(--gold);
-  font-size: 0.68rem;
+  font-size: var(--t-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.3;
@@ -207,4 +248,7 @@ table.stats th {
   text-align: center;
   line-height: 1.35;
   white-space: nowrap;
+}
+.team-tag.dark {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
 }

@@ -24,6 +24,10 @@
 //! has its backups, so teams build a lineup before a bench. `Run` keeps
 //! every team able to fill a base roster (`Run::draft_block`).
 //!
+//! Each team's draft gets a letter ([`grades`]): how much its picks raised
+//! the team's OVR (so a good player where the team was weak, at a position
+//! that wins games, counts most), curved against the league's other drafts.
+//!
 //! A team's needs ([`needs`], the draft screen's "top needs"): each
 //! position's starting talent and depth, in one score. Talent: every
 //! starting slot below `STARTER_BAR` (an average starter's OVR) counts the
@@ -302,9 +306,67 @@ pub fn choose(roster: &[&Player], strategy: Strategy, pool: &[&Player]) -> Optio
     best.map(|(_, id)| id)
 }
 
+/// One team's draft, graded ([`grades`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Grade {
+    pub team: usize,
+    pub grade: &'static str,
+    /// What the picks added to the team's OVR.
+    pub gain: f32,
+}
+
+/// (standard deviations above the league's average draft at least, letter)
+const GRADES: [(f32, &str); 11] = [
+    (1.6, "A+"),
+    (1.1, "A"),
+    (0.75, "A-"),
+    (0.4, "B+"),
+    (0.0, "B"),
+    (-0.4, "B-"),
+    (-0.75, "C+"),
+    (-1.1, "C"),
+    (-1.6, "C-"),
+    (-2.2, "D"),
+    (f32::NEG_INFINITY, "F"),
+];
+/// The least a standard deviation counts as, in team OVR, so drafts that
+/// are all alike all get about a B.
+const GRADE_SD: f32 = 0.4;
+
+/// Grades for each team's draft from what it added (`gains`, by team),
+/// best first.
+pub fn grades(gains: &[f32]) -> Vec<Grade> {
+    let n = gains.len().max(1) as f32;
+    let mean = gains.iter().sum::<f32>() / n;
+    let var = gains.iter().map(|g| (g - mean).powi(2)).sum::<f32>() / n;
+    let sd = var.sqrt().max(GRADE_SD);
+    let mut out: Vec<Grade> = gains
+        .iter()
+        .enumerate()
+        .map(|(team, &gain)| {
+            let z = (gain - mean) / sd;
+            let grade = GRADES.iter().find(|&&(at, _)| z >= at).map_or("F", |g| g.1);
+            Grade { team, grade, gain }
+        })
+        .collect();
+    out.sort_by(|a, b| b.gain.total_cmp(&a.gain).then(a.team.cmp(&b.team)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grades_are_curved_and_best_first() {
+        let g = grades(&[4.0, 9.0, 6.0, 5.0, 6.0]);
+        assert_eq!((g[0].team, g[4].team), (1, 0));
+        assert!(g[0].grade.starts_with('A'), "{g:?}");
+        assert!(g[4].grade.starts_with('C'), "{g:?}");
+        // Drafts all alike are all a B, not A+ to F over nothing.
+        let same = grades(&[5.0, 5.01, 4.99]);
+        assert!(same.iter().all(|g| g.grade.starts_with('B')), "{same:?}");
+    }
 
     #[test]
     fn snake_order_reverses_each_round() {

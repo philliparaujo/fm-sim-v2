@@ -39,8 +39,11 @@
 //!   starters (`NEED` per OVR point, within `NEED_RANGE`). Points go one at a time to the best, a repeat counting
 //!   `DIMINISH` less, so the plan moves around as ratings grow. A game plan
 //!   once the regular season is past `CPU_GAME_PLAN` of the way, or when
-//!   the best install's factor reaches `CPU_GAME_PLAN_FACTOR`. A human plan
-//!   off auto stays until it's changed.
+//!   the best install's factor reaches `CPU_GAME_PLAN_FACTOR`
+//!   ([`game_plan_advised`]). The human team can leave that to the staff too
+//!   (`TrainingPlan::staff_game_plan`, a new run's default), or game-plan
+//!   every week or never. A focus off auto stays until it's changed, and a
+//!   game plan drops its third point for the week.
 //! - The human team's week is written up ([`PracticeReport`]): who grew
 //!   and by how much, moves learned, practice injuries.
 //! - Focus choices ([`focus_options`]): a position's OVR attributes, most
@@ -165,8 +168,12 @@ pub struct TrainingPlan {
     /// week's opponent.
     #[serde(default)]
     pub game_plan: bool,
-    /// The staff picks the focus each week ([`cpu_plan`]); intensity and
-    /// the game plan stay the team's.
+    /// The staff decides each week whether to game-plan
+    /// ([`game_plan_advised`]); `game_plan` is what it chose last.
+    #[serde(default)]
+    pub staff_game_plan: bool,
+    /// The staff picks the focus each week ([`staff_focus`]); intensity
+    /// stays the team's.
     #[serde(default)]
     pub auto: bool,
 }
@@ -241,11 +248,21 @@ pub struct ScoutingReport {
     pub installs: Vec<(Install, f32, f32)>,
     /// The one a game plan would install.
     pub best: Install,
+    /// Whether the staff would game-plan this week
+    /// ([`game_plan_advised`]), and whether that's only for how late in the
+    /// season it is ([`late`]), not for how well it pays.
+    pub advised: bool,
+    pub late: bool,
     /// Their best players: (id, OVR).
     pub threats: Vec<(u32, u8)>,
 }
 
-pub fn scouting_report(team: usize, tendencies: &Tendencies, roster: &[&Player]) -> ScoutingReport {
+pub fn scouting_report(
+    team: usize,
+    tendencies: &Tendencies,
+    roster: &[&Player],
+    progress: f32,
+) -> ScoutingReport {
     let mut threats: Vec<(u32, u8)> = roster.iter().map(|p| (p.id, p.ovr())).collect();
     threats.sort_by_key(|&(id, o)| (std::cmp::Reverse(o), id));
     threats.truncate(5);
@@ -263,6 +280,8 @@ pub fn scouting_report(team: usize, tendencies: &Tendencies, roster: &[&Player])
             })
             .collect(),
         best: best_install(tendencies),
+        advised: game_plan_advised(tendencies, progress),
+        late: !game_plan_advised(tendencies, 0.0) && late(progress),
         threats,
     }
 }
@@ -296,6 +315,20 @@ pub fn train(players: &mut [&mut Player], plan: &TrainingPlan) -> Vec<(u32, Move
     unlocked
 }
 
+/// What the last of `focus`'s points would add this week: the average
+/// gain, over the healthy players it trains, to the rating it's on (0–1
+/// scale), at normal intensity.
+pub fn last_point(roster: &[&Player], focus: &[Focus]) -> Option<(Focus, f32)> {
+    let (&last, before) = focus.split_last()?;
+    let stacked = DIMINISH.powi(before.iter().filter(|&&f| f == last).count() as i32);
+    let group: Vec<f32> = roster
+        .iter()
+        .filter(|p| p.position == last.position && p.out == 0)
+        .map(|p| gain(p, last.attr) * stacked)
+        .collect();
+    (!group.is_empty()).then(|| (last, group.iter().sum::<f32>() / group.len() as f32))
+}
+
 /// One player's week of practice.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Growth {
@@ -309,6 +342,10 @@ pub struct Growth {
 /// What a week of practice did for a team.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PracticeReport {
+    /// The focus points that were practiced (a game plan leaves one fewer).
+    /// `None` in saves from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Vec<Focus>>,
     pub growth: Vec<Growth>,
     pub moves: Vec<(u32, Move)>,
     /// Hurt in practice: out of this week's game.
@@ -377,17 +414,27 @@ pub fn practice_injuries(players: &[&Player], intensity: Intensity, rng: &mut Pc
         .collect()
 }
 
+/// Whether the season has little enough left to grow in that a game plan
+/// pays (`progress`: the share of the regular season played, 1 in the
+/// playoffs).
+pub fn late(progress: f32) -> bool {
+    progress >= CPU_GAME_PLAN
+}
+
+/// Whether the staff would game-plan against `opponent`: late in the
+/// season, or when its best install pays well against them.
+pub fn game_plan_advised(opponent: &Tendencies, progress: f32) -> bool {
+    late(progress) || install_factor(best_install(opponent), opponent) >= CPU_GAME_PLAN_FACTOR
+}
+
 /// The staff's plan: each focus point where it adds the most to the
-/// starters' OVR (see the module header), and a game plan late in the
-/// season (`progress`: the share of the regular season played, 1 in the
-/// playoffs) or against an opponent it pays well against.
-pub fn cpu_plan(roster: &[&Player], opponent: &Tendencies, progress: f32) -> TrainingPlan {
-    let game_plan = progress >= CPU_GAME_PLAN
-        || install_factor(best_install(opponent), opponent) >= CPU_GAME_PLAN_FACTOR;
+/// starters' OVR (see the module header), with a game plan or without.
+pub fn cpu_plan(roster: &[&Player], game_plan: bool) -> TrainingPlan {
     let plan = TrainingPlan {
         focus: Vec::new(),
         intensity: Intensity::Normal,
         game_plan,
+        staff_game_plan: true,
         auto: true,
     };
     TrainingPlan {
@@ -478,6 +525,7 @@ mod tests {
                 ],
                 intensity,
                 game_plan: false,
+                staff_game_plan: false,
                 auto: false,
             };
             train(&mut [&mut p], &plan);
@@ -582,6 +630,7 @@ mod tests {
                 focus: vec![f; FOCUS_POINTS],
                 intensity: Intensity::Normal,
                 game_plan,
+                staff_game_plan: false,
                 auto: false,
             };
             train(&mut [&mut p], &plan);
@@ -625,10 +674,10 @@ mod tests {
             }
         }
         let mut seen = std::collections::BTreeSet::new();
-        for week in 0..14 {
+        for _ in 0..14 {
             let plan = {
                 let refs: Vec<&Player> = roster.iter().collect();
-                cpu_plan(&refs, &Tendencies::default(), week as f32 / 14.0 * 0.4)
+                cpu_plan(&refs, false)
             };
             for f in &plan.focus {
                 seen.insert((f.position, f.attr));

@@ -4,7 +4,7 @@
   // (key ratings by grade). `small` is a backup's one-line chip under the
   // starter. An injured player gets a red frame and an OUT badge, so the
   // holes in a lineup show at a glance.
-  import { gradeColor, ink, topTraits, type PlayerView } from "../lib/league";
+  import { gradeInk, ink, topTraits, type PlayerView } from "../lib/league";
   import Ovr from "./Ovr.svelte";
 
   type Props = {
@@ -43,7 +43,7 @@
       <Ovr ovr={player.ovr} pct={player.pct} size="1.05rem" />
     </span>
     <span class="traits">
-      {#each topTraits(player) as r (r.attr)}<span title={r.name}><b style:color={gradeColor(r.grade)}>{r.grade}</b>{r.attr}</span>{/each}
+      {#each topTraits(player) as r (r.attr)}<span title={r.name}><b style:color={gradeInk(r.grade)}>{r.grade}</b>{r.attr}</span>{/each}
     </span>
     {#if player.out > 0}<span class="hurt">OUT · {player.out} wk</span>{:else if player.rookie}<span class="rookie">R</span>{/if}
   {/if}
@@ -88,11 +88,11 @@
     background: var(--c1);
     color: var(--ink1);
     font-family: var(--bc);
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .band .num {
-    font-family: system-ui, sans-serif;
-    font-size: 0.68rem;
+    font-family: var(--body);
+    font-size: var(--t-xs);
     opacity: 0.85;
   }
   .body {
@@ -105,23 +105,26 @@
     flex: 1;
     min-width: 0;
     font-weight: 700;
-    font-size: 0.82rem;
+    font-size: var(--t-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .traits span {
+    white-space: nowrap;
   }
   .traits {
     display: flex;
     gap: 0.35rem;
     padding: 0 0.35rem 0.2rem;
-    font-size: 0.62rem;
+    font-size: var(--t-xs);
     font-weight: 600;
     color: #555;
   }
   .traits b {
     margin-right: 0.08rem;
     font-family: var(--bc);
-    font-size: 0.72rem;
+    font-size: var(--t-xs);
     filter: brightness(0.8);
   }
   .hurt,
@@ -129,7 +132,7 @@
     position: absolute;
     right: 0.25rem;
     top: 1.35rem;
-    font-size: 0.55rem;
+    font-size: var(--t-xs);
     font-weight: 700;
   }
   .hurt {
@@ -145,7 +148,7 @@
     border-radius: 2px;
     background: #e03a2c;
     color: #fff;
-    font-size: 0.55rem;
+    font-size: var(--t-xs);
     font-weight: 700;
   }
   .rookie {
@@ -161,12 +164,12 @@
     box-shadow: none;
   }
   .small .num {
-    font-size: 0.65rem;
+    font-size: var(--t-xs);
     color: #555;
     min-width: 1.6rem;
   }
   .small .name {
     font-weight: 600;
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
   }
 </style>

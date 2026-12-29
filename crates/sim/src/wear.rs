@@ -339,14 +339,16 @@ impl TeamWear {
                 players.push((Position::ALL[k], profile));
             }
         }
-        let returner = squad.returner.and_then(|r| {
+        let able = |r: Profile| {
             let i = squad.players.iter().position(|(_, p)| p.id == r.id);
             match i {
                 Some(i) if self.hurt[i] => None,
                 Some(i) if fatigue => Some(tired(r, self.energy[i])),
                 _ => Some(r),
             }
-        });
+        };
+        let returner = squad.returner.and_then(able);
+        let returner2 = squad.returner2.and_then(able);
         // A named fullback who is hurt or resting gives the slot back to
         // the next tight end.
         let fullback = squad.fullback.filter(|&id| {
@@ -359,6 +361,7 @@ impl TeamWear {
         Squad {
             players,
             returner,
+            returner2,
             fullback,
         }
     }

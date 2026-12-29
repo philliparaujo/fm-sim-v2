@@ -13,8 +13,9 @@
 //! - The FB slot (O4) goes to the tight end after the formation's own
 //!   (`sim::personnel`), unless the chart names a fullback (an RB or a TE).
 //!   Two-back sets play the second RB.
-//! - The returner is named, or picked automatically: the most dangerous
-//!   ball carrier (`return_score`) who isn't a top starter.
+//! - Two men go back for kickoffs, and the first also returns punts. Each
+//!   is named, or picked automatically: the most dangerous ball carrier
+//!   left (`return_score`) who isn't a top starter.
 //! - Injured players (`Player::out`) are left out.
 
 use std::collections::BTreeMap;
@@ -32,7 +33,10 @@ pub struct DepthChart {
     pub manual: BTreeMap<Position, Vec<u32>>,
     /// An RB or TE for the fullback slot.
     pub fullback: Option<u32>,
+    /// The first kickoff returner, who also returns punts.
     pub returner: Option<u32>,
+    #[serde(default)]
+    pub returner2: Option<u32>,
 }
 
 /// Starters a position puts on the field (the top of the depth chart).
@@ -127,42 +131,54 @@ fn arrange(players: &[&Player], pattern: &[Style]) -> Vec<u32> {
         .collect()
 }
 
-/// How dangerous a returner is.
-fn return_score(p: &Player) -> f32 {
-    2.0 * p.rating(Attr::Spd)
-        + p.rating(Attr::Jkm)
-        + p.rating(Attr::Acc)
-        + 0.5 * p.rating(Attr::Cth)
-        + 0.5 * p.rating(Attr::Fld)
+/// What a returner's danger is made of, and each rating's share.
+pub const RETURN_WEIGHTS: [(Attr, f32); 5] = [
+    (Attr::Spd, 0.4),
+    (Attr::Acc, 0.2),
+    (Attr::Jkm, 0.2),
+    (Attr::Bsc, 0.1),
+    (Attr::Fld, 0.1),
+];
+
+/// How dangerous a returner is (0–1).
+pub fn return_score(p: &Player) -> f32 {
+    RETURN_WEIGHTS.iter().map(|&(a, w)| w * p.rating(a)).sum()
 }
 
-/// The returner: named, or the best non-starter ball carrier.
-pub fn returner(chart: &DepthChart, roster: &[&Player]) -> Option<u32> {
+/// The two kickoff returners (the first also returns punts): each named,
+/// or the best ball carrier left who isn't a top starter.
+pub fn returners(chart: &DepthChart, roster: &[&Player]) -> [Option<u32>; 2] {
     let healthy = |id: u32| roster.iter().any(|p| p.id == id && p.out == 0);
-    if let Some(id) = chart.returner.filter(|&id| healthy(id)) {
-        return Some(id);
-    }
-    let mut stars = Vec::new();
+    let first = chart.returner.filter(|&id| healthy(id));
+    let second = chart
+        .returner2
+        .filter(|&id| healthy(id) && Some(id) != first);
+    let mut taken: Vec<u32> = [first, second].into_iter().flatten().collect();
     for (position, top) in [(Position::Rb, 1), (Position::Wr, 2), (Position::Cb, 2)] {
-        stars.extend(
+        taken.extend(
             order(chart, roster, position)
                 .into_iter()
                 .filter(|&id| healthy(id))
                 .take(top),
         );
     }
-    let candidates = roster.iter().filter(|p| {
-        p.out == 0
-            && matches!(p.position, Position::Rb | Position::Wr | Position::Cb)
-            && !stars.contains(&p.id)
-    });
-    candidates
-        .max_by(|a, b| {
-            return_score(a)
-                .total_cmp(&return_score(b))
-                .then(b.id.cmp(&a.id))
+    let mut candidates: Vec<&Player> = roster
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.out == 0
+                && matches!(p.position, Position::Rb | Position::Wr | Position::Cb)
+                && !taken.contains(&p.id)
         })
-        .map(|p| p.id)
+        .collect();
+    candidates.sort_by(|a, b| {
+        return_score(b)
+            .total_cmp(&return_score(a))
+            .then(a.id.cmp(&b.id))
+    });
+    let mut next = candidates.into_iter().map(|p| p.id);
+    let first = first.or_else(|| next.next());
+    [first, second.or_else(|| next.next())]
 }
 
 /// The squad for a game: healthy players in depth order, each with the
@@ -184,12 +200,12 @@ pub fn squad(chart: &DepthChart, roster: &[&Player], bonus: &Ratings) -> Squad {
             players.push((position, p.profile(bonus)));
         }
     }
-    let returner = returner(chart, roster)
-        .and_then(find)
-        .map(|p| p.profile(bonus));
+    let [returner, returner2] =
+        returners(chart, roster).map(|id| id.and_then(find).map(|p| p.profile(bonus)));
     Squad {
         players,
         returner,
+        returner2,
         fullback: fullback.map(|f| f.id),
     }
 }
@@ -283,5 +299,33 @@ mod tests {
         let fb = s.fill(&[sim::personnel::Role::Fb])[0];
         assert_eq!(fb.id, te);
         assert!(s.returner.is_some());
+    }
+
+    #[test]
+    fn two_returners_go_back_and_a_named_one_keeps_his_spot() {
+        let players = roster();
+        let r: Vec<&Player> = players.iter().collect();
+        let mut chart = DepthChart::default();
+        let [Some(a), Some(b)] = returners(&chart, &r) else {
+            panic!("two returners");
+        };
+        let score = |id: u32| return_score(r.iter().find(|p| p.id == id).unwrap());
+        assert!(a != b && score(a) >= score(b));
+        // Named second, the best returner leaves the first spot to the next.
+        chart.returner2 = Some(a);
+        assert_eq!(returners(&chart, &r), [Some(b), Some(a)]);
+        // Named twice, he plays the first spot only.
+        chart.returner = Some(a);
+        assert_eq!(returners(&chart, &r), [Some(a), Some(b)]);
+        // Both go back for a kickoff, in order; the first for a punt.
+        let s = squad(&chart, &r, &[0.0; crate::ratings::ATTRS]);
+        use sim::personnel::Role::Ret;
+        let ids: Vec<u32> = s
+            .reserves(&[Ret(Position::Rb), Ret(Position::Wr)])
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, [a, b]);
+        assert_eq!(s.reserves(&[Ret(Position::Wr)])[0].id, a);
     }
 }

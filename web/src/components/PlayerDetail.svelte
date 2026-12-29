@@ -1,3 +1,18 @@
+<script lang="ts" module>
+  // How much a card shows: remembered, and the same from player to player.
+  type View = "key" | "groups" | "all";
+  const VIEWS: [View, string, string][] = [
+    ["key", "Key", "The ratings his OVR uses, his season and his OVR by position (1)"],
+    ["groups", "Groups", "And every group's grade, his strengths and practice (2)"],
+    ["all", "All", "And every rating (3)"],
+  ];
+  const SAVED = "fm-sim-card";
+  const start = (): View => {
+    const v = localStorage.getItem(SAVED);
+    return v === "groups" || v === "all" ? v : "key";
+  };
+</script>
+
 <script lang="ts">
   // A player's card. Up top his jersey (team colors, his number), name,
   // build (and, moved off it, the position he came in at) and OVR. Then what matters for the job: a radar of the ratings
@@ -10,14 +25,18 @@
   // now, each rating's gain, also drawn on the bars and in the chips, and
   // moves learned), his ball-carrier moves, his OVR at the other
   // positions (with `onposition`, on your own team, a click moves him
-  // there), and every rating by group, folded away. With a `list`, arrows
-  // (and the arrow keys) step through it without closing.
+  // there). A switch (or 1, 2, 3) sets how much shows: the key ratings, every
+  // group's grade and percentile too, or every rating under its group, the
+  // groups his OVR uses first. It's remembered, so it stays put from player
+  // to player. With a `list`, arrows (and the arrow keys) step through it
+  // without closing.
   import Jersey from "./Jersey.svelte";
   import type { Pattern } from "../lib/kit";
   import type { Snippet } from "svelte";
-  import { gradeColor, heightLabel, ink, parse, pctClass, ratings, type League, type PlayerView, type Rating } from "../lib/league";
+  import { gradeColor, gradeInk, heightLabel, ink, ITS_STATS, parse, pctClass, ratings, type League, type PlayerView, type Rating, type StatKind } from "../lib/league";
   import { onMount } from "svelte";
   import { sound } from "../lib/audio";
+  import Dialog from "./Dialog.svelte";
   import Ovr from "./Ovr.svelte";
 
   type Props = {
@@ -56,6 +75,7 @@
   const nameOf = $derived(new Map(p.ratings.map((r) => [r.attr, r.name])));
   const plus = (g: number | undefined) => (g !== undefined && g >= 0.1 ? `+${g.toFixed(1)}` : "");
   const sections = $derived(new Map((p.sections ?? []).map((s) => [s.group, s])));
+  /** Every card group with its ratings; the ones his OVR uses first. */
   const groups = $derived.by(() => {
     const m = new Map<string, Rating[]>();
     for (const r of p.ratings) {
@@ -65,7 +85,8 @@
     }
     // Key ratings first in each group.
     for (const rows of m.values()) rows.sort((a, b) => Number(p.key.includes(b.attr)) - Number(p.key.includes(a.attr)));
-    return [...m.entries()];
+    const uses = (g: string) => Number(sections.get(g)?.key ?? false);
+    return [...m.entries()].sort((a, b) => uses(b[0]) - uses(a[0]));
   });
   /** The ratings his OVR uses, in the order the position lists them. */
   const keys = $derived(p.key.map((k) => p.ratings.find((r) => r.attr === k)).filter((r): r is Rating => r !== undefined && !r.style));
@@ -146,9 +167,20 @@
     const next = list[at + by];
     if (next !== undefined) onnav(next);
   };
+  let view = $state(start());
+  function setView(v: View) {
+    view = v;
+    try {
+      localStorage.setItem(SAVED, v);
+    } catch {
+      // Not remembered; it still applies now.
+    }
+  }
   function onkey(e: KeyboardEvent) {
-    if (e.key === "Escape") onclose();
-    else if (e.key === "ArrowLeft") step(-1);
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = ["1", "2", "3"].indexOf(e.key);
+    if (k >= 0) return setView(VIEWS[k][0]);
+    if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
   }
 
@@ -182,7 +214,23 @@
     ["kick_return_yards", "KR yds"],
     ["punt_return_yards", "PR yds"],
   ];
-  const line = $derived(p.season ? LINES.filter(([k]) => (p.season?.[k] ?? 0) > 0) : []);
+  /** Which of them are passing, rushing and receiving, to put his position's own first. */
+  const KIND: [StatKind, RegExp][] = [
+    ["pass", /^(pass_(attempts|yards|tds)|completions|interceptions_thrown)$/],
+    ["rush", /^rush/],
+    ["receive", /^recei?/],
+  ];
+  const line = $derived.by(() => {
+    const first = ITS_STATS[p.group] ?? [];
+    const place = (key: string) => {
+      if (key === "games") return -1;
+      const kind = KIND.find(([, of]) => of.test(key))?.[0];
+      const k = kind ? first.indexOf(kind) : -1;
+      // His position's, then the rest as listed, then ball stats that aren't his job.
+      return k >= 0 ? k : kind ? 20 : 10;
+    };
+    return p.season ? LINES.filter(([k]) => (p.season?.[k] ?? 0) > 0).sort((a, b) => place(a[0]) - place(b[0])) : [];
+  });
   const ord = (n: number) => {
     const r = Math.round(n);
     const s = r % 100 >= 11 && r % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[r % 10] ?? "th";
@@ -192,8 +240,7 @@
 
 <svelte:window onkeydown={onkey} />
 
-<div class="scrim" role="presentation" onclick={onclose}>
-  <div class="detail" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+<Dialog card label={p.name} {onclose}>
     <header style:background={colors[0]} style:color={ink(colors[0])}>
       {#if list.length > 1 && at >= 0}
         <button class="nav" disabled={at === 0} onclick={() => step(-1)} aria-label="Previous player" title="Previous (←)">‹</button>
@@ -210,7 +257,6 @@
       </div>
       <div class="ovr bc">
         <Ovr ovr={p.ovr} pct={p.pct} size="2rem" />
-        <small>better than {p.pct}% of {p.group}s</small>
       </div>
       {#if list.length > 1 && at >= 0}
         <span class="count">{at + 1} / {list.length}</span>
@@ -219,7 +265,14 @@
       <button class="close" onclick={onclose} aria-label="Close">✕</button>
     </header>
     <div class="body">
-      {#if actions}<div class="actions">{@render actions(p)}</div>{/if}
+      <div class="actions">
+        {#if actions}{@render actions(p)}{/if}
+        <div class="views" role="group" aria-label="How much to show">
+          {#each VIEWS as [v, label, what] (v)}
+            <button class:on={view === v} aria-pressed={view === v} title={what} onclick={() => setView(v)}>{label}</button>
+          {/each}
+        </div>
+      </div>
       <div class="top">
         {#if spokes.length >= 3}
           <svg class="radar" viewBox="0 0 200 200" role="img" aria-label="Key ratings against his position's average (the middle ring)">
@@ -236,7 +289,7 @@
           </svg>
         {/if}
         <div class="keys">
-          <h3>Key ratings <small>rating · grade · pct at {p.group}</small></h3>
+          <h3>Key ratings</h3>
           {#each keys as r (r.attr)}
             {@const pc = pct.get(r.attr)}
             {@const g = gain.get(r.attr) ?? 0}
@@ -248,11 +301,11 @@
               >
               <span class="value num">{r.rating}</span>
               <span class="up num">{plus(g)}</span>
-              <b class="grade" style:color={gradeColor(r.grade)}>{r.grade}</b>
-              <span class="pct num {pctClass(pc)}">{pc === undefined ? "" : Math.round(pc)}</span>
+              <b class="grade" style:color={gradeInk(r.grade)}>{r.grade}</b>
+              <span class="pct num {pctClass(pc)}" title="Percentile at his position">{pc === undefined ? "" : Math.round(pc)}</span>
             </div>
           {/each}
-          {#if strengths.length || weaknesses.length}
+          {#if view !== "key" && (strengths.length || weaknesses.length)}
             <div class="sw">
               {#if strengths.length}<div><b class="plus">Strengths</b> {strengths.map((r) => r.name).join(", ")}</div>{/if}
               {#if weaknesses.length}<div><b class="minus">Weaknesses</b> {weaknesses.map((r) => r.name).join(", ")}</div>{/if}
@@ -261,6 +314,42 @@
         </div>
       </div>
 
+      {#if view !== "key"}
+        <div class="groups" class:brief={view === "groups"}>
+          {#each groups as [group, rows] (group)}
+            {@const sec = sections.get(group)}
+            <section class:uses={sec?.key}>
+              <h3>
+                <span>{group}</span>
+                {#if sec}
+                  <span class="sec {pctClass(sec.pct)}" title={sec.key ? "Graded on the ratings his OVR uses here" : "Graded on all of this group's ratings"}>
+                    <b>{sec.grade}</b> <small>{ord(sec.pct)} pct</small>
+                  </span>
+                {/if}
+              </h3>
+              {#if view === "all"}
+                {#each rows as r (r.attr)}
+                  {@const pc = pct.get(r.attr)}
+                  <div class="rating" class:key={p.key.includes(r.attr)} title={about.get(r.attr) ?? ""}>
+                    <span class="abbr">{r.attr}</span>
+                    <span class="label">{r.name}{r.style ? " (style)" : ""}</span>
+                    <span class="chip {r.style ? '' : pctClass(pc)}">
+                      <span class="value num">{r.rating}</span>
+                      <b class="grade">{r.grade}</b>
+                    </span>
+                    <span class="up num">{plus(gain.get(r.attr))}</span>
+                    <span class="pct num">{pc === undefined ? "" : `${Math.round(pc)}%`}</span>
+                  </div>
+                {/each}
+              {/if}
+            </section>
+          {/each}
+        </div>
+        <div class="legend">
+          <i class="elite">top 10%</i> <i class="good">top 25%</i> <i class="weak">bottom 25%</i> <i class="poor">bottom 10%</i> at his position
+        </div>
+      {/if}
+
       {#if line.length}
         <div class="season">
           <b class="bc">Season</b>
@@ -268,7 +357,7 @@
         </div>
       {/if}
 
-      {#if p.gains && (grown.length || p.gains.moves.length)}
+      {#if view !== "key" && p.gains && (grown.length || p.gains.moves.length)}
         <div class="season gains">
           <b class="bc">Practice</b>
           <span title="His OVR when the season began, and now">OVR <b>{p.gains.ovr}</b> → <b>{p.ovr}</b>{#if p.ovr !== p.gains.ovr}<span class="up"> {p.ovr > p.gains.ovr ? "+" : ""}{p.ovr - p.gains.ovr}</span>{/if}</span>
@@ -277,10 +366,10 @@
         </div>
       {/if}
 
-      {#if p.moveList?.length}
+      {#if p.moveList?.length && (view !== "key" || p.moveList.some((m) => m.has))}
         <div class="moves">
           <b class="bc">Moves</b>
-          {#each p.moveList as m (m.name)}
+          {#each p.moveList.filter((m) => view !== "key" || m.has) as m (m.name)}
             <span
               class="move"
               class:has={m.has}
@@ -310,44 +399,8 @@
           {#if moveError}<span class="hurt">{moveError}</span>{/if}
         </div>
       {/if}
-
-      <details class="all">
-        <summary>All ratings</summary>
-        <div class="legend">
-          Percentile at his position: <i class="elite">top 10%</i> <i class="good">top 25%</i> <i class="weak">bottom 25%</i> <i class="poor">bottom 10%</i>
-        </div>
-        <div class="groups">
-          {#each groups as [group, rows] (group)}
-            {@const sec = sections.get(group)}
-            <section>
-              <h3>
-                <span>{group}</span>
-                {#if sec}
-                  <span class="sec {pctClass(sec.pct)}" title={sec.key ? "Graded on the ratings his OVR uses here" : "Graded on all of this group's ratings"}>
-                    <b>{sec.grade}</b> <small>{ord(sec.pct)} pct</small>
-                  </span>
-                {/if}
-              </h3>
-              {#each rows as r (r.attr)}
-                {@const pc = pct.get(r.attr)}
-                <div class="rating" class:key={p.key.includes(r.attr)} title={about.get(r.attr) ?? ""}>
-                  <span class="abbr">{r.attr}</span>
-                  <span class="label">{r.name}{r.style ? " (style)" : ""}</span>
-                  <span class="chip {r.style ? '' : pctClass(pc)}">
-                    <span class="value num">{r.rating}</span>
-                    <b class="grade">{r.grade}</b>
-                  </span>
-                  <span class="up num">{plus(gain.get(r.attr))}</span>
-                  <span class="pct num">{pc === undefined ? "" : `${Math.round(pc)}%`}</span>
-                </div>
-              {/each}
-            </section>
-          {/each}
-        </div>
-      </details>
     </div>
-  </div>
-</div>
+</Dialog>
 
 <style>
   :global(.jersey) {
@@ -395,21 +448,15 @@
   }
   .spoke-label {
     font-family: var(--bc);
-    font-size: 10px;
+    font-size: 11px;
     fill: #555;
-  }
-  .keys h3 small {
-    font-family: system-ui, sans-serif;
-    font-size: 0.65rem;
-    text-transform: none;
-    color: #888;
   }
   .bar-row {
     display: grid;
     grid-template-columns: minmax(7rem, 10rem) 1fr 1.8rem 2rem 1.6rem 1.8rem;
     gap: 0.4rem;
     align-items: center;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     padding: 0.05rem 0;
   }
   .bar {
@@ -434,7 +481,7 @@
   }
   .up {
     color: #1d8048;
-    font-size: 0.72rem;
+    font-size: var(--t-xs);
     font-weight: 700;
   }
   .gains .key {
@@ -445,16 +492,15 @@
   }
   .bar-row .grade {
     font-family: var(--bc);
-    filter: brightness(0.75);
   }
   .bar-row .pct {
     text-align: center;
     border-radius: 3px;
-    font-size: 0.72rem;
+    font-size: var(--t-xs);
   }
   .sw {
     margin-top: 0.45rem;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .plus {
     color: #1d8048;
@@ -473,7 +519,7 @@
     padding: 0.35rem 0.6rem;
     background: #ebe4d0;
     border-radius: 6px;
-    font-size: 0.82rem;
+    font-size: var(--t-sm);
   }
   .season > .bc,
   .moves > .bc,
@@ -482,7 +528,7 @@
     min-width: 4.5rem;
   }
   .move {
-    color: #777;
+    color: #666;
     cursor: help;
   }
   .move.has {
@@ -494,7 +540,7 @@
     align-items: center;
     gap: 0.25rem;
     padding: 0.1rem 0.35rem;
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     font-family: var(--bc);
     color: #333;
     background: #fbf8ef;
@@ -509,35 +555,6 @@
     color: #fff;
     opacity: 1;
   }
-  .all {
-    margin-top: 0.6rem;
-  }
-  .all summary {
-    cursor: pointer;
-    font-family: var(--bc);
-    text-transform: uppercase;
-    color: #555;
-  }
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    display: grid;
-    place-items: center;
-    background: rgba(0, 0, 0, 0.6);
-    padding: 1rem;
-  }
-  .detail {
-    width: min(58rem, 100%);
-    max-height: calc(100dvh - 2rem);
-    display: flex;
-    flex-direction: column;
-    background: #f4efe1;
-    color: #1c1c1c;
-    border-radius: 10px;
-    overflow: hidden;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-  }
   header {
     display: flex;
     align-items: center;
@@ -545,18 +562,18 @@
     padding: 0.7rem 1rem;
   }
   .number {
-    font-size: 1.1rem;
+    font-size: var(--t-lg);
     opacity: 0.85;
   }
   .who {
     min-width: 0;
   }
   .name {
-    font-size: 1.5rem;
+    font-size: var(--t-2xl);
     font-weight: 800;
   }
   .meta {
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     opacity: 0.9;
   }
   .natural {
@@ -571,10 +588,10 @@
   }
   .ovr small {
     margin-top: 0.15rem;
-    font-size: 0.65rem;
+    font-size: var(--t-xs);
   }
   .count {
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     opacity: 0.85;
     white-space: nowrap;
   }
@@ -582,7 +599,7 @@
     background: rgba(0, 0, 0, 0.3);
     color: #fff;
     border: none;
-    font-size: 1.6rem;
+    font-size: var(--t-2xl);
     line-height: 1;
     padding: 0.15rem 0.6rem 0.3rem;
   }
@@ -606,7 +623,30 @@
     color: #555;
   }
   .actions {
-    margin-bottom: 0.6rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.4rem;
+  }
+  .views {
+    display: flex;
+    margin-left: auto;
+  }
+  .views button {
+    padding: 0.2rem 0.8rem;
+    color: #333;
+    background: #fbf8ef;
+    border-color: #b9ae8f;
+    border-radius: 0;
+  }
+  .views button + button {
+    border-left: none;
+  }
+  .views .on {
+    color: #fff;
+    background: #333;
+    border-color: #333;
   }
   .hurt {
     display: inline-block;
@@ -615,7 +655,7 @@
     border-radius: 3px;
     background: #e03a2c;
     color: #fff;
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     font-weight: 700;
   }
   .legend i {
@@ -625,13 +665,29 @@
   }
   .legend {
     margin: 0.4rem 0;
-    font-size: 0.78rem;
+    font-size: var(--t-xs);
   }
   .groups {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
     gap: 0.7rem;
     align-items: start;
+    margin-top: 0.7rem;
+  }
+  .groups.brief {
+    grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+    gap: 0.4rem 0.6rem;
+  }
+  .brief h3 {
+    margin: 0;
+    padding: 0;
+    border: none;
+  }
+  .brief section {
+    padding: 0.25rem 0.5rem;
+  }
+  section.uses {
+    border-color: #a89a72;
   }
   section {
     background: #fbf8ef;
@@ -646,7 +702,7 @@
     margin: 0 0 0.3rem;
     font-family: var(--bc);
     text-transform: uppercase;
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     color: #555;
     border-bottom: 2px solid #e2dbc6;
     padding-bottom: 0.2rem;
@@ -661,18 +717,18 @@
     color: #333;
   }
   .sec b {
-    font-size: 1rem;
+    font-size: var(--t-md);
   }
   .sec small {
-    font-size: 0.7rem;
-    font-family: system-ui, sans-serif;
+    font-size: var(--t-xs);
+    font-family: var(--body);
   }
   .rating {
     display: grid;
     grid-template-columns: 2.6rem 1fr 4.2rem 2rem 2.4rem;
     gap: 0.35rem;
     align-items: center;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     padding: 0.06rem 0;
   }
   .rating.key .label {

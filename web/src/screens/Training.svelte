@@ -1,16 +1,22 @@
 <script lang="ts">
-  // The week's practice, in the film room: three focus points (a rating
-  // for a position group, from the ratings its OVR uses; repeats stack),
-  // the intensity, and the game plan: a focus point traded for the install
-  // that pays most against the next opponent (the scouting report prices
-  // each one). The focus is the staff's by default ("Staff picks", which
-  // replans each week where it adds most to the starters); picking your
-  // own turns that off, and your plan then stays until it's changed. Intensity only shows
-  // with injuries or fatigue on: it trades growth for those, so without
-  // them the week is always Normal (`Run::start_week`). The board keeps
-  // its words short; the longer explanations are on hover.
+  // The week's practice, in the film room (headings in chalk, the rest in
+  // plain type): three focus points (a rating for a position group, from
+  // the ratings its OVR uses; repeats stack), the intensity, the game plan
+  // and the scouting report. The focus is the staff's by default ("Staff
+  // picks", which replans each week where it adds most to the starters);
+  // picking your own turns that off, and your plan then stays until it's
+  // changed. Intensity only shows with injuries or fatigue on: it trades
+  // growth for those, so without them the week is always Normal
+  // (`Run::start_week`).
+  // The game plan says what it adds (this game), what it costs (the third
+  // focus point's growth, for good) and whether the staff would (why, in
+  // its tooltip: `training::game_plan_advised`), and can be left to them.
+  // Scouting shows the unusual tendencies (`UNUSUAL`) against the league's
+  // average; the rest, and every install, fold out.
   // The playbook: the team's play-calling sliders (the same ones CPU teams
   // are drawn with), used whenever the game calls plays for it.
+  import Ovr from "../components/Ovr.svelte";
+  import PlayerDetail from "../components/PlayerDetail.svelte";
   import {
     after,
     focusOptions,
@@ -19,6 +25,7 @@
     installs,
     parse,
     ratings,
+    type Install,
     type Intensity,
     type Scouting,
     type Session,
@@ -27,16 +34,18 @@
     type TrainingView,
   } from "../lib/league";
 
-  type Props = { session: Session; rev: number; changed: () => Promise<void> };
-  let { session, rev, changed }: Props = $props();
+  type Props = { session: Session; rev: number; changed: () => Promise<void>; onback: () => void };
+  let { session, rev, changed, onback }: Props = $props();
 
   const team = $derived(session.human);
   const view = $derived(after(rev, () => parse<TrainingView>(session.league.training(team))));
   const plan = $derived(view.plan);
-  const points = $derived(view.points);
+  /** Focus points a week (a game plan uses the last). */
+  const POINTS = 3;
   const scouting = $derived(view.scouting);
   const all = ratings();
   const byAttr = new Map(all.map((r) => [r.attr, r]));
+  const byAbbr = new Map(all.map((r) => [r.abbr, r.name]));
   const positionOf = Object.fromEntries(Object.entries(POSITION_KEYS).map(([label, key]) => [key, label]));
   let error = $state("");
   const options = focusOptions();
@@ -60,28 +69,75 @@
   }
 
   const addFocus = () =>
-    save({ ...plan, auto: false, focus: [...plan.focus, { position: POSITION_KEYS[newPos], attr: newAttr }].slice(0, points) });
+    save({ ...plan, auto: false, focus: [...plan.focus, { position: POSITION_KEYS[newPos], attr: newAttr }].slice(0, POINTS) });
   const removeFocus = (k: number) => save({ ...plan, auto: false, focus: plan.focus.filter((_, i) => i !== k) });
   const setAuto = (auto: boolean) => save({ ...plan, auto });
   const setIntensity = (intensity: Intensity) => save({ ...plan, intensity });
-  // A game plan takes a focus point: the last one goes.
-  const setGamePlan = (game_plan: boolean) =>
-    save({ ...plan, game_plan, focus: game_plan ? plan.focus.slice(0, points - 1) : plan.focus });
+
+  // ---- Game plan ----
+  type Choice = "off" | "on" | "staff";
+  const CHOICES: [Choice, string][] = [
+    ["off", "Off"],
+    ["on", "On every week"],
+    ["staff", "Staff decides"],
+  ];
+  const choice = $derived<Choice>(plan.staff_game_plan ? "staff" : plan.game_plan ? "on" : "off");
+  const setChoice = (c: Choice) => save({ ...plan, game_plan: c === "on", staff_game_plan: c === "staff" });
+  const install = $derived(scouting ? installs().find((i) => i.install === scouting.best) : undefined);
+  const dropped = $derived(view.dropped);
+  /** What makes each install pay. */
+  const BECAUSE: Record<Install, string> = {
+    RunOffense: "they play two deep safeties far more than most",
+    PassOffense: "they blitz far more than most",
+    RunDefense: "they run far more than most",
+    PassDefense: "they throw far more than most",
+    PassRush: "they throw far more than most",
+  };
+  /** Why the staff would or wouldn't. */
+  const why = $derived(
+    !scouting || !install
+      ? ""
+      : !scouting.advised
+        ? "It's early, so growth pays for longer, and no install pays unusually well against them."
+        : scouting.late
+          ? "With this much of the season gone, growth has little time left to pay."
+          : `Because ${BECAUSE[install.install]}.`,
+  );
+  const list = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : (xs[0] ?? ""));
 
   const INTENSITY: [Intensity, string][] = [
     ["Light", "Less growth; fresher legs at kickoff; fewer practice injuries."],
     ["Normal", "The usual week."],
     ["Hard", "More growth; tired legs at kickoff; more practice injuries."],
   ];
-  const TENDENCIES: [Exclude<keyof Scouting["tendencies"], "qb_run">, string][] = [
-    ["pass", "Pass"],
-    ["deep", "Deep shots"],
-    ["outside", "Outside runs"],
-    ["heavy", "Heavy personnel"],
-    ["blitz", "Blitz"],
-    ["man", "Man coverage"],
-    ["two_high", "Two-high safeties"],
+  /** [tendency, name, in words when it's high and when it's low, the installs that answer each]. */
+  const TENDENCIES: [Exclude<keyof Scouting["tendencies"], "qb_run">, string, [string, string], [Install[], Install[]]][] = [
+    ["pass", "Pass", ["they throw a lot", "they run a lot"], [["PassRush", "PassDefense"], ["RunDefense"]]],
+    ["deep", "Deep shots", ["they go deep often", "they rarely go deep"], [["PassDefense"], []]],
+    ["outside", "Outside runs", ["they run wide", "they run inside"], [[], []]],
+    ["heavy", "Heavy personnel", ["extra backs and tight ends", "spread out"], [[], []]],
+    ["blitz", "Blitz", ["they blitz often", "they rarely blitz"], [["PassOffense"], []]],
+    ["man", "Man coverage", ["mostly man", "mostly zone"], [[], []]],
+    ["two_high", "Two deep safeties", ["often two deep, so running pays", "usually one deep"], [["RunOffense"], []]],
   ];
+  /** Standard deviations from the league's average that make a tendency unusual. */
+  const UNUSUAL = 1;
+  const report = $derived(
+    scouting
+      ? TENDENCIES.map(([k, label, words, answers]) => {
+          const x = scouting.tendencies[k];
+          const league = session.teams.map((t) => t.tendencies[k]);
+          const avg = league.reduce((s, v) => s + v, 0) / league.length;
+          const sd = Math.sqrt(league.reduce((s, v) => s + (v - avg) ** 2, 0) / league.length);
+          const side = sd > 0 && Math.abs(x - avg) >= UNUSUAL * sd ? (x > avg ? 0 : 1) : null;
+          const answer = side === null ? [] : installs().filter((i) => answers[side].includes(i.install));
+          return { k, label, x, avg, words: side === null ? "" : words[side], answer };
+        })
+      : [],
+  );
+  const pc = (x: number) => `${Math.round(x * 100)}%`;
+  let detail = $state<number | null>(null);
+
   /** Playbook sliders: [key, name, low end, high end, what it does]. */
   type Slider = [keyof Tendencies | "aggression", string, string, string, string];
   const OFFENSE_SLIDERS: Slider[] = [
@@ -119,6 +175,9 @@
     }
   }
 
+  /** What `harness gameplan` found. */
+  const MEASURED = 
+    "Over 576 simulated team-seasons each way, game-planning every week (50.9% wins) and letting the staff decide (50.6%) did about as well. Never doing it won 48.5%, though those starters finished 0.1 OVR better.";
   const st = $derived(after(rev, () => session.state));
   const intensityMatters = $derived(st.injuries || st.fatigue);
   const started = $derived(after(rev, () => parse<{ label: string } | null>(session.league.pendingWeek())));
@@ -126,38 +185,48 @@
   const pts = (x: number) => `+${(x * 100).toFixed(1)}`;
 </script>
 
+{#snippet tendency(r: (typeof report)[number])}
+  <div class="tend" class:odd={r.words} title={r.answer.length ? `Answer: ${r.answer.map((i) => `${i.label} (${pts(bonus(i.install))})`).join(" or ")}` : undefined}>
+    <span>{r.label}</span>
+    <span class="bar" title="The tick is the league's average, {pc(r.avg)}"><i style:width={pc(r.x)}></i><u style:left={pc(r.avg)}></u></span>
+    <span class="num">{pc(r.x)}</span>
+    {#if r.words}<small>{r.words[0].toUpperCase() + r.words.slice(1)}</small>{/if}
+  </div>
+{/snippet}
+
 <div class="training">
   <div class="board">
-    <h1 class="chalk">This week's practice</h1>
+    <div class="top">
+      <button onclick={onback}>← Back to the week</button>
+      <h1 class="chalk">This week's practice</h1>
+    </div>
     {#if error}<p class="error">{error}</p>{/if}
     {#if started}
-      <p class="chalk note">{started.label}'s practice is done: changes apply from next week.</p>
-    {:else if plan.auto}
-      <p class="chalk note">The staff picks the focus each week: wherever it adds most to your starters.</p>
-    {:else}
-      <p class="chalk note">Runs every week until you change it.</p>
+      <p class="note">{started.label}'s practice is done: changes apply from next week.</p>
     {/if}
     <div class="grid">
       <section>
         <h2 class="chalk" title="Each point grows one rating for every player in a position group: the ratings that make up its OVR, most important first. Points stack, with diminishing returns.">
-          Focus ({plan.focus.length}/{points})
+          Focus
         </h2>
         <label
-          class="chalk staff"
+          class="staff"
           title="The staff replans the focus every week: each point on the rating that adds most to your starters' OVR, weighted by how much each spot matters and how far the group trails the rest of the team. A rating drilled all season grows slower, so the plan moves around."
         >
           <input type="checkbox" checked={plan.auto ?? false} onchange={(e) => setAuto(e.currentTarget.checked)} />
-          Staff picks
+          Staff picks each week
         </label>
         <ul>
           {#each plan.focus as f, k (k)}
-            <li class="chalk">
-              {positionOf[f.position] ?? f.position} · {byAttr.get(f.attr)?.name ?? f.attr}
-              <button onclick={() => removeFocus(k)} aria-label="Remove">✕</button>
+            {@const lost = plan.game_plan && k >= view.points}
+            <li>
+              <span class:lost><b>{positionOf[f.position] ?? f.position}</b> {byAttr.get(f.attr)?.name ?? f.attr}</span>
+              {#if lost}<small>lost to the game plan</small>{/if}
+              <button onclick={() => removeFocus(k)} aria-label="Remove {byAttr.get(f.attr)?.name ?? f.attr}">✕</button>
             </li>
           {/each}
         </ul>
-        {#if plan.focus.length < points}
+        {#if plan.focus.length < POINTS}
           <div class="add">
             <select value={newPos} onchange={(e) => pickPosition(e.currentTarget.value)} aria-label="Position">
               {#each TRAINABLE as p (p)}<option value={p}>{p}</option>{/each}
@@ -171,75 +240,84 @@
 
         {#if intensityMatters}
           <h2 class="chalk">Intensity</h2>
-          <div class="seg">
+          <div class="seg" role="group" aria-label="Intensity">
             {#each INTENSITY as [i, about] (i)}
-              <label class="chalk" title={about} class:on={plan.intensity === i}>
-                <input type="radio" name="intensity" checked={plan.intensity === i} onchange={() => setIntensity(i)} />
-                {i}
-              </label>
+              <button class:active={plan.intensity === i} title={about} onclick={() => setIntensity(i)}>{i}</button>
             {/each}
           </div>
-          <p class="chalk note">{INTENSITY.find(([i]) => i === plan.intensity)?.[1]}</p>
+        {/if}
+
+        <h2 class="chalk" title={MEASURED}>Game plan</h2>
+        <div class="seg" role="group" aria-label="Game plan">
+          {#each CHOICES as [c, label] (c)}
+            <button class:active={choice === c} title={MEASURED} onclick={() => setChoice(c)}>{label}</button>
+          {/each}
+        </div>
+        {#if scouting && install}
+          <p class="verdict" class:yes={scouting.advised} title={why}><b>{scouting.advised ? "Recommended" : "Not recommended"}</b> this week</p>
+          <dl>
+            <dt>Adds</dt>
+            <dd title="{list(install.attrs.map((a) => byAbbr.get(a) ?? a))}, for every player who uses them">
+              <b>{install.label}</b> {pts(bonus(install.install))}, this game
+            </dd>
+            <dt>Costs</dt>
+            <dd>
+              {#if dropped}
+                {positionOf[dropped[0]] ?? dropped[0]} {byAttr.get(dropped[1])?.name ?? dropped[1]} +{dropped[2].toFixed(1)}, for good
+              {:else}
+                Nothing: a focus point is free
+              {/if}
+            </dd>
+          </dl>
+        {:else}
+          <p class="note">No game this week.</p>
         {/if}
       </section>
 
       <section>
-        <h2
-          class="chalk"
-          title="Trade a focus point for the install that pays most against this opponent: its bonus goes on those ratings for every player, for this game only. Growth lasts the season; a game plan lasts a Sunday."
-        >
-          Game plan
-        </h2>
-        <label class="radio chalk">
-          <input type="radio" name="gameplan" checked={!plan.game_plan} onchange={() => setGamePlan(false)} />
-          <b>None</b> — {points} focus points
-        </label>
-        <label class="radio chalk">
-          <input type="radio" name="gameplan" checked={plan.game_plan} onchange={() => setGamePlan(true)} />
-          <b>Game plan</b> — {points - 1} focus points + {#if scouting}{installs().find((i) => i.install === scouting.best)?.label}{:else}the best install{/if}
-        </label>
-        {#if scouting}
-          <table class="installs chalk">
-            <tbody>
-              {#each installs() as i (i.install)}
-                <tr class:best={i.install === scouting.best}>
-                  <td>{i.label}{i.install === scouting.best ? " ★" : ""}</td>
-                  <td class="num">{pts(bonus(i.install))}</td>
-                  <td><small>{i.attrs.join(", ")}</small></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-          <p class="chalk note">Rating bonus vs {session.teams[scouting.team]?.abbr}. ★ is installed.</p>
-        {/if}
-
         {#if scouting}
           {@const opp = session.teams[scouting.team]}
           <h2 class="chalk">Scouting: {opp.name}</h2>
-          {#each TENDENCIES as [k, label] (k)}
-            <div class="tend chalk">
-              <span>{label}</span>
-              <span class="bar"><i style:width="{Math.round(scouting.tendencies[k] * 100)}%"></i></span>
-              <span class="num">{Math.round(scouting.tendencies[k] * 100)}%</span>
-            </div>
+          {#each report.filter((r) => r.words) as r (r.k)}
+            {@render tendency(r)}
+          {:else}
+            <p class="note">Nothing unusual about how they play.</p>
           {/each}
           <h3 class="chalk">Players to watch</h3>
           {#each scouting.threats as [id, ovr] (id)}
-            <div class="chalk threat">{session.names[String(id)]?.[2] ?? ""} {session.name(id)} <span>{ovr}</span></div>
+            <button class="threat" onclick={() => (detail = id)}>
+              <span><b>{session.names[String(id)]?.[2] ?? ""}</b> {session.name(id)}</span>
+              <Ovr {ovr} pct={session.ovr(id)?.pct} size="0.85rem" />
+            </button>
           {/each}
+          <details>
+            <summary>Full report</summary>
+            {#each report.filter((r) => !r.words) as r (r.k)}{@render tendency(r)}{/each}
+            <h3 class="chalk">Installs against them</h3>
+            <table class="installs">
+              <tbody>
+                {#each [...installs()].sort((a, b) => bonus(b.install) - bonus(a.install)) as i (i.install)}
+                  <tr class:best={i.install === scouting.best}>
+                    <td title={i.attrs.map((a) => byAbbr.get(a) ?? a).join(", ")}>{i.label}</td>
+                    <td class="num">{pts(bonus(i.install))}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </details>
         {:else}
-          <p class="chalk note">No opponent this week.</p>
+          <h2 class="chalk">Scouting</h2>
+          <p class="note">No opponent this week.</p>
         {/if}
       </section>
 
       <section>
         <h2 class="chalk" title="How your team calls plays whenever the game calls them for you (and the play coach mode suggests).">Playbook</h2>
-        <p class="chalk note">Gold tick: league average.</p>
         {#each [["Offense", OFFENSE_SLIDERS], ["Defense and game", DEFENSE_SLIDERS]] as [title, list] (title)}
           <h3 class="chalk">{title}</h3>
           {#each list as Slider[] as [k, name, lo, hi, about] (k)}
             {@const x = value(k)}
-            <label class="slider chalk" title="{name}: {about}">
+            <label class="slider" title="{name}: {about}">
               <span class="name">{name}</span>
               <small class="lo">{lo}</small>
               <span class="track">
@@ -252,20 +330,11 @@
                   onchange={(e) => setSlider(k, Number(e.currentTarget.value) / 100)}
                   aria-label={name}
                 />
-                <i class="avg" style:left="{average(k) * 100}%"></i>
+                <i class="avg" style:left="{average(k) * 100}%" title="League average"></i>
               </span>
               <small class="hi">{hi}</small>
               <span class="num">{Math.round(x * 100)}%</span>
             </label>
-            {#if k === "qb_run"}
-              <p class="chalk note auto">
-                {#if mine.tendencies.qb_run === null}
-                  Following your QB ({Math.round(mine.qb_runner * 100)}%).
-                {:else}
-                  Your QB: {Math.round(mine.qb_runner * 100)}%. <button class="link" onclick={() => setSlider("qb_run", null)}>Follow him</button>
-                {/if}
-              </p>
-            {/if}
           {/each}
         {/each}
       </section>
@@ -273,19 +342,48 @@
   </div>
 </div>
 
+{#if detail !== null && scouting}
+  {@const opp = session.teams[scouting.team]}
+  <PlayerDetail
+    league={session.league}
+    id={detail}
+    colors={opp.colors}
+    pattern={opp.pattern}
+    teamName={opp.name}
+    list={scouting.threats.map(([id]) => id)}
+    onnav={(id) => (detail = id)}
+    onclose={() => (detail = null)}
+  />
+{/if}
+
 <style>
   .training {
     padding: 1rem;
     min-height: 100%;
     background: #2b2018;
   }
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 1rem;
+    margin-bottom: 0.4rem;
+  }
+  .lost {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
+  li small {
+    margin-left: auto;
+    color: var(--gold);
+  }
   h1 {
-    margin: 0 0 0.6rem;
-    font-size: 1.7rem;
+    margin: 0;
+    font-size: var(--t-2xl);
   }
   h2 {
     margin: 0.8rem 0 0.3rem;
-    font-size: 1.25rem;
+    font-size: var(--t-xl);
   }
   h3 {
     margin: 0.5rem 0 0.15rem;
@@ -301,11 +399,11 @@
     gap: 0 0.4rem;
     align-items: center;
     margin: 0.15rem 0;
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
   }
   .slider .name {
     grid-column: 1 / -1;
-    font-size: 0.82rem;
+    font-size: var(--t-sm);
     opacity: 0.9;
   }
   .slider .lo {
@@ -331,20 +429,8 @@
   }
   .seg {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.3rem;
-  }
-  .seg label {
-    padding: 0.15rem 0.6rem;
-    border: 1px solid rgba(241, 244, 238, 0.4);
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  .seg label.on {
-    border-color: var(--gold);
-    color: var(--gold);
-  }
-  .seg input {
-    display: none;
   }
   h2[title] {
     cursor: help;
@@ -358,6 +444,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 0.6rem;
     padding: 0.2rem 0;
     border-bottom: 1px dashed rgba(241, 244, 238, 0.25);
   }
@@ -374,69 +461,106 @@
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     margin-bottom: 0.3rem;
   }
   .note {
-    font-size: 0.82rem;
+    font-size: var(--t-sm);
     opacity: 0.8;
     margin: 0.2rem 0 0.4rem;
   }
-  .note.auto {
-    margin-top: -0.2rem;
+  details {
+    margin-top: 0.6rem;
+    font-size: var(--t-sm);
   }
-  .note .link {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-decoration: underline;
+  summary {
     cursor: pointer;
   }
-  .radio {
-    display: block;
-    padding: 0.2rem 0;
-    font-size: 0.9rem;
+  .verdict {
+    margin: 0.5rem 0;
+    padding: 0.4rem 0.6rem;
+    font-size: var(--t-sm);
+    border-left: 3px solid rgba(241, 244, 238, 0.4);
+    background: rgba(0, 0, 0, 0.2);
+  }
+  .verdict.yes {
+    border-color: var(--gold);
+  }
+  .verdict.yes b {
+    color: var(--gold);
+  }
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.3rem 0.7rem;
+    margin: 0;
+    font-size: var(--t-sm);
+  }
+  dt {
+    opacity: 0.8;
+  }
+  dd {
+    margin: 0;
   }
   .installs {
     width: 100%;
     border-collapse: collapse;
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
   }
   .installs td {
     padding: 0.1rem 0.4rem 0.1rem 0;
-  }
-  .installs small {
-    opacity: 0.7;
   }
   .installs tr.best {
     color: var(--gold);
   }
   .tend {
     display: grid;
-    grid-template-columns: 9rem 1fr 3rem;
-    gap: 0.5rem;
+    grid-template-columns: 8.5rem 1fr 2.8rem;
+    gap: 0.1rem 0.6rem;
     align-items: center;
-    font-size: 0.85rem;
+    padding: 0.2rem 0;
+    font-size: var(--t-sm);
+  }
+  .tend small {
+    grid-column: 1 / -1;
+    color: var(--gold);
   }
   .bar {
-    height: 0.4rem;
-    border: 1px solid rgba(241, 244, 238, 0.5);
+    position: relative;
+    height: 0.5rem;
+    background: rgba(241, 244, 238, 0.15);
   }
   .bar i {
     display: block;
     height: 100%;
-    background: rgba(241, 244, 238, 0.8);
+    background: rgba(241, 244, 238, 0.6);
+  }
+  .odd .bar i {
+    background: var(--gold);
+  }
+  .bar u {
+    position: absolute;
+    top: -0.2rem;
+    width: 2px;
+    height: 0.9rem;
+    background: #fff;
   }
   .num {
     text-align: right;
   }
-  .threat {
+  .board .threat {
     display: flex;
     justify-content: space-between;
-    max-width: 18rem;
-    font-size: 0.9rem;
+    align-items: center;
+    width: 100%;
+    padding: 0.2rem 0.3rem;
+    text-align: left;
+    border: none;
+    border-bottom: 1px solid rgba(241, 244, 238, 0.15);
+    border-radius: 0;
+  }
+  .board .threat:hover {
+    background: rgba(241, 244, 238, 0.1);
   }
   .error {
     color: #ff8a7a;

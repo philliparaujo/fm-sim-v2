@@ -119,6 +119,6 @@
   }
   .cap {
     margin: 0.3rem 0 0;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
 </style>

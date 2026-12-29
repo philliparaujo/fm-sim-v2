@@ -1,7 +1,7 @@
 <script lang="ts">
   // One game, the same everywhere (the week's schedule, the schedule page,
   // results around the league): away at home, each in the colors it wore,
-  // with its record and, once played, its score. The winner's side is
+  // with its name where there's room, its record and, once played, its score. The winner's side is
   // bright and marked ▸, the loser's dimmed. Division games and yours are
   // tagged. Clickable when `onclick` is set (a box score); `children` adds
   // buttons at the end (watch).
@@ -15,8 +15,8 @@
     away: number;
     /** [home, away], once played. */
     score?: [number, number] | null;
-    /** [home, away] records to show; the current ones by default. */
-    records?: [string, string];
+    /** [home, away] records to show; the current ones by default, null for none. */
+    records?: [string, string] | null;
     ot?: boolean;
     /** Before the teams ("Wk 3"). */
     label?: string;
@@ -29,13 +29,13 @@
   let { session, home, away, score = null, records = undefined, ot = false, label = "", division = true, active = false, onclick = undefined, children = undefined }: Props = $props();
 
   const worn = $derived(session.colors(home, away));
-  const recs = $derived(records ?? [record(session.teams[home]?.record), record(session.teams[away]?.record)]);
+  const recs = $derived(records === null ? null : records ?? [record(session.teams[home]?.record), record(session.teams[away]?.record)]);
   const winner = $derived(score ? (score[0] > score[1] ? home : score[0] < score[1] ? away : -1) : null);
   const mine = $derived(home === session.human || away === session.human);
   /** [team, worn color, record, points], away first. */
   const sides = $derived([
-    [away, worn[1], recs[1], score?.[1]],
-    [home, worn[0], recs[0], score?.[0]],
+    [away, worn[1], recs?.[1], score?.[1]],
+    [home, worn[0], recs?.[0], score?.[0]],
   ] as const);
 </script>
 
@@ -43,8 +43,8 @@
   {#if label}<span class="label muted">{label}</span>{/if}
   {#each sides as [team, color, rec, pts], k (k)}
     <span class="side" class:won={winner === team} class:lost={winner !== null && winner !== -1 && winner !== team} class:me={team === session.human}>
-      <TeamTag team={session.teams[team]} {color} />
-      <small class="rec">{rec}</small>
+      <TeamTag team={session.teams[team]} {color} name />
+      {#if rec !== undefined}<small class="rec">{rec}</small>{/if}
       {#if score}<b class="pts">{pts}</b>{/if}
     </span>
     {#if k === 0}<span class="at muted">at</span>{/if}
@@ -55,13 +55,34 @@
   {#if children}<span class="actions">{@render children()}</span>{/if}
 {/snippet}
 
-{#if onclick}
-  <button class="game-line" class:on={active} class:mine {onclick} title="Box score">{@render body()}</button>
-{:else}
-  <div class="game-line" class:mine>{@render body()}</div>
-{/if}
+<div class="fit">
+  {#if onclick}
+    <button class="game-line" class:on={active} class:mine {onclick} title="Box score">{@render body()}</button>
+  {:else}
+    <div class="game-line" class:mine>{@render body()}</div>
+  {/if}
+</div>
 
 <style>
+  /* The names show where there's room for both, in columns. */
+  .fit {
+    container-type: inline-size;
+  }
+  .side :global(.team-name) {
+    display: none;
+  }
+  @container (min-width: 36rem) {
+    .side {
+      width: 17rem;
+    }
+    .side :global(.team-name) {
+      display: inline;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
   .game-line {
     display: flex;
     align-items: center;
@@ -85,7 +106,7 @@
   }
   .label {
     min-width: 2.6rem;
-    font-size: 0.78rem;
+    font-size: var(--t-xs);
   }
   .side {
     display: inline-flex;
@@ -106,7 +127,7 @@
   .rec {
     min-width: 2.2rem;
     color: var(--muted);
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
   }
   .pts {
     min-width: 2rem;
@@ -114,14 +135,14 @@
     color: var(--muted);
   }
   .at {
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .small {
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
   }
   .you {
     margin-left: auto;
-    font-size: 0.7rem;
+    font-size: var(--t-xs);
     color: var(--gold);
   }
   .actions {

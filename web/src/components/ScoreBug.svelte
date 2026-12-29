@@ -65,7 +65,7 @@
     align-items: stretch;
     background: #111;
     box-shadow: 0 4px 14px #000a;
-    font-size: 1.15rem;
+    font-size: var(--t-lg);
     white-space: nowrap;
   }
   .side {
@@ -82,18 +82,18 @@
     line-height: 1.05;
   }
   .abbr {
-    font-size: 1.25rem;
+    font-size: var(--t-xl);
     font-weight: 800;
   }
   .rec {
-    font-size: 0.68rem;
+    font-size: var(--t-xs);
     font-weight: 600;
     opacity: 0.85;
     white-space: nowrap;
   }
   .pts {
     margin-left: auto;
-    font-size: 1.6rem;
+    font-size: var(--t-2xl);
     font-weight: 800;
     min-width: 1.6rem;
     text-align: right;
@@ -109,7 +109,7 @@
     padding: 0 0.5rem;
     background: var(--gold);
     color: #111;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     font-weight: 800;
     letter-spacing: 0.08em;
     line-height: 1.25rem;
@@ -119,7 +119,7 @@
     position: absolute;
     left: 0.15rem;
     top: 0.05rem;
-    font-size: 0.6rem;
+    font-size: var(--t-xs);
     color: var(--gold);
   }
   .tos {
@@ -154,7 +154,7 @@
   }
   @media (max-width: 640px) {
     .bug {
-      font-size: 0.9rem;
+      font-size: var(--t-md);
       bottom: 0.4rem;
     }
     .side {
@@ -162,10 +162,10 @@
       padding: 0.2rem 0.45rem;
     }
     .abbr {
-      font-size: 1rem;
+      font-size: var(--t-md);
     }
     .pts {
-      font-size: 1.25rem;
+      font-size: var(--t-xl);
     }
     .down {
       display: none;

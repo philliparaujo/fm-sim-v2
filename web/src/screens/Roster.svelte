@@ -1,19 +1,19 @@
 <script lang="ts">
   // Rosters on the table. One strip up top (the team, its record, and its
-  // OVRs: overall, offense, defense and each position group, colored by
-  // league rank, with the group's head count against what it wants, as
-  // the draft shows it, and what this season's practice has added to each:
-  // now against the same players at their season-start ratings), then the formation: starters as cards where they line
+  // OVRs: overall, offense and defense with their league ranks and what
+  // this season's practice has added, now against the same players at their
+  // season-start ratings; each position group's with its league rank, and
+  // its practice gain and head count in the tooltip), then the formation: starters as cards where they line
   // up, backups as small chips under them. The defense shows its base
   // eleven, with the nickel back set apart as the sub who comes on against
-  // three receivers; the kicker, punter and returner fill the offense's
+  // three receivers; the kicker, punter and returners fill the offense's
   // open corner. Any card opens the player; on your team that is also
   // where you move him to another position.
-  import HeadCount from "../components/HeadCount.svelte";
   import MiniCard from "../components/MiniCard.svelte";
   import Ovr from "../components/Ovr.svelte";
+  import TeamPicker from "../components/TeamPicker.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
-  import { after, ordinal, parse, rankColor, record, type DepthView, type Need, type PlayerView, type Session, type Team } from "../lib/league";
+  import { after, ordinal, parse, record, type DepthView, type Need, type PlayerView, type Session, type Team } from "../lib/league";
 
   let { session, rev, changed }: { session: Session; rev: number; changed: () => Promise<void> } = $props();
 
@@ -29,12 +29,10 @@
   const byId = $derived(new Map(players.map((p) => [p.id, p])));
   const hurt = $derived(players.filter((p) => p.out > 0).length);
 
-  /** A team OVR's rank in the league (1 the best), and a percentile for its tier color. */
-  function rank(get: (x: Team) => number): { rank: number; pct: number } {
+  /** A team OVR's rank in the league (1 the best). */
+  function rank(get: (x: Team) => number): number {
     const mineV = get(t);
-    const better = session.teams.filter((x) => get(x) > mineV).length;
-    const n = session.teams.length;
-    return { rank: better + 1, pct: n > 1 ? Math.round((100 * (n - 1 - better)) / (n - 1)) : 50 };
+    return session.teams.filter((x) => get(x) > mineV).length + 1;
   }
   const groupOvr = (pos: string) => (x: Team) => x.ovr.groups.find(([p]) => p === pos)?.[1] ?? 0;
   const BIG: [string, (x: Team) => number, (x: Team) => number][] = [
@@ -81,8 +79,8 @@
     ["S", 1, "SS", 6, 3],
   ];
   const SPECIAL: Slot[] = [
-    ["K", 0, "K", 7, 3],
-    ["P", 0, "P", 8, 3],
+    ["K", 0, "K", 6, 3],
+    ["P", 0, "P", 7, 3],
   ];
 
   /** A slot's starter and the backups shown under him: the group's backups dealt out in depth order over its starters. */
@@ -92,7 +90,7 @@
     const backups = order.slice(n).filter((_, i) => i % n === k);
     return { starter: order[k] ?? null, backups };
   }
-  const returner = $derived(depth.returner !== null ? (byId.get(depth.returner) ?? null) : null);
+  const returners = $derived(depth.returners.map((id) => (id !== null ? (byId.get(id) ?? null) : null)));
 
 </script>
 
@@ -112,20 +110,17 @@
 
 <div class="roster table">
   <div class="head felt-panel">
-    <select bind:value={team} aria-label="Team">
-      {#each session.teams as x (x.id)}<option value={x.id}>{x.name}{x.id === session.human ? " (you)" : ""}</option>{/each}
-    </select>
+    <TeamPicker {session} bind:value={team} />
     <span class="bc rec">{record(t.record)}</span>
-    <span class="muted small">{players.length} players</span>
     {#if hurt}<span class="hurt-count">{hurt} injured</span>{/if}
     {#each BIG as [label, get, gained] (label)}
       {@const r = rank(get)}
       {@const g = gained(t)}
-      <div class="big" title="{label}: {ord(r.rank)} of {session.teams.length}{shows(g) ? `; ${signed(g)} this season from practice` : ''}">
+      <div class="big" title="{label}: {ord(r)} of {session.teams.length}{shows(g) ? `; ${signed(g)} this season from practice` : ''}">
         <span class="bc">{label}</span>
-        <Ovr ovr={get(t)} tier={rankColor(r.pct)} size="1.25rem" />
+        <Ovr ovr={get(t)} size="1.25rem" />
         {#if shows(g)}<small class="gain" class:down={g < 0}>{signed(g)}</small>{/if}
-        <small class="muted">{ord(r.rank)}</small>
+        <small class="muted">{ord(r)}</small>
       </div>
     {/each}
     <div class="groups">
@@ -133,12 +128,10 @@
         {@const r = rank(groupOvr(pos))}
         {@const n = needs.get(pos)}
         {@const g = groupGain(pos)}
-        <div class="group" title="{pos} starters: {ord(r.rank)} in the league{shows(g) ? `; ${signed(g)} this season from practice` : ''}">
+        <div class="group" title="{pos} starters: {ord(r)} in the league{shows(g) ? `; ${signed(g)} this season from practice` : ''}{n ? `. ${n.have} on the roster, ${n.want} recommended` : ''}">
           <span class="bc">{pos}</span>
-          <Ovr {ovr} tier={rankColor(r.pct)} size="0.85rem" />
-          <small class="muted">{ord(r.rank)}</small>
-          <small class="gain" class:down={g < 0} class:none={!shows(g)}>{shows(g) ? signed(g) : "·"}</small>
-          {#if n}<small><HeadCount need={n} label={false} /></small>{/if}
+          <Ovr {ovr} size="0.85rem" />
+          <small class="muted">{ord(r)}</small>
         </div>
       {/each}
     </div>
@@ -149,15 +142,17 @@
   {:else}
     <div class="scroll">
       <section class="side">
-        <h2 class="bc">Offense <Ovr ovr={t.ovr.offense} size="0.9rem" /> <span class="st-label">Special teams ↘</span></h2>
+        <h2 class="bc">Offense <Ovr ovr={t.ovr.offense} size="0.9rem" /></h2>
         <div class="formation">
           {#each OFFENSE as s (s[2] + s[1] + s[0])}{@render slot(s)}{/each}
           {#each SPECIAL as s (s[2])}{@render slot(s, "special")}{/each}
-          {#if returner}
-            <div class="slot special" style:grid-column={9} style:grid-row={3}>
-              <MiniCard player={returner} colors={t.colors} slot="KR/PR" onclick={() => (detail = returner?.id ?? null)} />
-            </div>
-          {/if}
+          {#each returners as r, k (k)}
+            {#if r}
+              <div class="slot special" style:grid-column={8 + k} style:grid-row={3}>
+                <MiniCard player={r} colors={t.colors} slot={k === 0 ? "KR1/PR" : "KR2"} onclick={() => (detail = r.id)} />
+              </div>
+            {/if}
+          {/each}
         </div>
       </section>
       <section class="side">
@@ -195,19 +190,19 @@
   .head {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem 1rem;
+    gap: 0.4rem 0.8rem;
     align-items: center;
     padding: 0.45rem 0.8rem;
   }
   .rec {
-    font-size: 1.2rem;
+    font-size: var(--t-xl);
   }
   .hurt-count {
     padding: 0 0.35rem;
     border-radius: 3px;
     background: #e03a2c;
     color: #fff;
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     font-weight: 700;
   }
   .big {
@@ -216,16 +211,18 @@
     gap: 0.35rem;
   }
   .big .bc {
-    font-size: 0.95rem;
+    font-size: var(--t-md);
     color: var(--gold);
   }
   .big small {
-    font-size: 0.68rem;
+    font-size: var(--t-xs);
   }
+  /* Closes up before it drops to a second line. */
   .groups {
+    flex: 1 1 22rem;
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem 0.8rem;
+    justify-content: space-between;
+    max-width: 34rem;
     margin-left: auto;
   }
   .group {
@@ -233,7 +230,7 @@
     flex-direction: column;
     align-items: center;
     gap: 0.05rem;
-    min-width: 2.2rem;
+    min-width: 2rem;
   }
   .gain {
     color: #7ee29b;
@@ -242,14 +239,9 @@
   .gain.down {
     color: #f08a7e;
   }
-  .gain.none {
-    opacity: 0.35;
-  }
-  .group .bc {
-    font-size: 0.75rem;
-  }
+  .group .bc,
   .group small {
-    font-size: 0.62rem;
+    font-size: var(--t-xs);
   }
   .scroll {
     overflow-x: auto;
@@ -262,21 +254,15 @@
     align-items: center;
     gap: 0.4rem;
     margin: 0 0 0.25rem;
-    font-size: 1rem;
+    font-size: var(--t-md);
     color: var(--gold);
-  }
-  .st-label {
-    margin-left: auto;
-    margin-right: 0.5rem;
-    font-size: 0.75rem;
-    color: var(--muted);
   }
   .formation {
     display: grid;
-    grid-template-columns: repeat(9, minmax(6.6rem, 1fr));
+    grid-template-columns: repeat(9, minmax(7.3rem, 1fr));
     grid-template-rows: repeat(3, auto);
     gap: 0.3rem 0.45rem;
-    min-width: 62rem;
+    min-width: 71rem;
     padding: 0.45rem 0.6rem;
     border-radius: 6px;
     background:
@@ -307,7 +293,7 @@
     top: -0.55rem;
     left: 0.4rem;
     padding: 0 0.2rem;
-    font-size: 0.6rem;
+    font-size: var(--t-xs);
     color: var(--muted);
     background: #0f3b23;
   }
@@ -323,6 +309,13 @@
   @media (max-width: 760px) {
     .groups {
       margin-left: 0;
+    }
+  }
+  @media (max-width: 640px) {
+    .groups {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      gap: 0.35rem 0.8rem;
     }
   }
 </style>

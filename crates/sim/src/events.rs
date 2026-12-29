@@ -199,6 +199,18 @@ pub enum EventKind {
     Spike,
 }
 
+impl EventKind {
+    /// Who fumbled or muffed it, on a play that is `kick`. An onside kick
+    /// that gets away isn't a fumble.
+    pub fn dropped(&self, kick: Option<KickKind>) -> Option<u8> {
+        match *self {
+            Self::Fumble { carrier: p, .. } => Some(p),
+            Self::Muff { player: p } if kick != Some(KickKind::Onside) => Some(p),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayKind {
     Pass,

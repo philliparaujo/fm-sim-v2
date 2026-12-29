@@ -128,7 +128,7 @@ export function paintField(field: FieldDims, brand: FieldBrand | null = null): H
 
   // Yard numbers, readable from each sideline.
   ctx.fillStyle = LINE;
-  ctx.font = `600 ${px(2)}px "Arial Narrow", "Roboto Condensed", Arial, sans-serif`;
+  ctx.font = `700 ${px(2)}px "Barlow Condensed", "Arial Narrow", sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (let yl = 10; yl <= 90; yl += 10) {

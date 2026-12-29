@@ -300,6 +300,10 @@ pub fn credit(
     let mut returner = None;
     let mut kicker = None;
     for e in &play.events {
+        if let Some(p) = e.kind.dropped(kick) {
+            at(lines, on, p).fumbles += 1;
+            fumbler = Some(p);
+        }
         match e.kind {
             EventKind::Handoff { to, .. } | EventKind::Pitch { to, .. } => {
                 runner.get_or_insert(to);
@@ -337,12 +341,8 @@ pub fn credit(
                 l.tackles += 1;
                 l.tackles_for_loss += 1;
             }
-            EventKind::Fumble { carrier, by } => {
-                at(lines, on, carrier).fumbles += 1;
-                if team(by) != team(carrier) {
-                    at(lines, on, by).forced_fumbles += 1;
-                }
-                fumbler = Some(carrier);
+            EventKind::Fumble { carrier, by } if team(by) != team(carrier) => {
+                at(lines, on, by).forced_fumbles += 1;
             }
             EventKind::Recovery { player, .. } => {
                 if fumbler.is_some_and(|f| team(f) != team(player)) {
@@ -533,7 +533,8 @@ fn credit_kick(
                 l.punt_returns += 1;
                 l.punt_return_yards += k.return_yards;
             }
-            KickKind::Kickoff | KickKind::Onside => {
+            // Falling on an onside kick isn't a return.
+            KickKind::Kickoff => {
                 l.kick_returns += 1;
                 l.kick_return_yards += k.return_yards;
             }

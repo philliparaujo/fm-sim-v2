@@ -58,6 +58,16 @@
 //!   backs' carries and yards before contact, runs inside, outside and by
 //!   jet, each coverage, quarterbacks' running by kind, season leaders and
 //!   what the best plays are.
+//! - `units [n] [seed]`: how each stat and unit score (`league::units`)
+//!   goes with point differential over `n` 32-team seasons: over the whole
+//!   season, and the first half's against the second half's points. Then
+//!   what each unit is worth in points a game (least squares), to set the
+//!   weights by.
+//! - `gameplan [n] [seed]`: whether a game plan pays. `n` 12-team seasons,
+//!   each played three times from the same draft with a third of the league
+//!   never game-planning, a third every week and a third by the staff's
+//!   rule, turning so every team tries all three. Reports each choice's
+//!   regular-season win % and its starters' OVR at season's end.
 //! - `hash [seed] [ticks]`: prints the world's state hash after `ticks` ticks.
 //!   CI compares it with the WASM build's hash to prove cross-platform determinism.
 //!
@@ -107,6 +117,8 @@ fn main() -> ExitCode {
         Some("coach") => coach(arg_u64(1, 400), arg_u64(2, 1)),
         Some("concepts") => concepts(arg_u64(1, 8), arg_u64(2, 1)),
         Some("targets") => targets(arg_u64(1, 5), arg_u64(2, 1)),
+        Some("units") => unit_weights(arg_u64(1, 6), arg_u64(2, 1)),
+        Some("gameplan") => gameplan(arg_u64(1, 32), arg_u64(2, 1)),
         Some("nfl") => nfl(arg_u64(1, 4), arg_u64(2, 1)),
         Some("hash") => {
             let mut w = World::new(arg_u64(1, 42));
@@ -2984,6 +2996,209 @@ fn finished_runs(n: u64, seed: u64, config: &LeagueConfig) -> Vec<Run> {
             .flat_map(|h| h.join().unwrap())
             .collect()
     })
+}
+
+/// Whether a game plan pays (see the module header).
+fn gameplan(n: u64, seed: u64) -> ExitCode {
+    const CHOICES: [(&str, Option<bool>); 3] = [
+        ("never", Some(false)),
+        ("every week", Some(true)),
+        ("staff decides", None),
+    ];
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    // Each draft's teams: [choice] -> (win %, starters' OVR at the end).
+    type Tries = Vec<[(f32, f32); 3]>;
+    let teams: Tries = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                s.spawn(move || {
+                    let mut out: Tries = Vec::new();
+                    for i in (0..n).filter(|i| i % threads == t) {
+                        let mut drafted = Run::new(seed.wrapping_add(i), None);
+                        drafted.auto_draft();
+                        let first = out.len();
+                        out.resize(first + drafted.teams.len(), Default::default());
+                        for turn in 0..3 {
+                            let mut run = drafted.clone();
+                            let choice = |t: usize| (t + turn) % 3;
+                            run.game_plans =
+                                (0..run.teams.len()).map(|t| CHOICES[choice(t)].1).collect();
+                            while run.stage == Stage::Regular {
+                                run.sim_week().expect("a week plays");
+                            }
+                            let ovr = strengths(&run);
+                            for r in run.standings() {
+                                out[first + r.team][choice(r.team)] = (r.pct(), ovr[r.team]);
+                            }
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    println!(
+        "{} team-seasons each way, from the same drafts",
+        teams.len()
+    );
+    let mean = |xs: &[f32]| xs.iter().sum::<f32>() / xs.len() as f32;
+    // Against the staff's rule, team by team, with a standard error.
+    let versus = |xs: &[f32]| {
+        let m = mean(xs);
+        let var = xs.iter().map(|x| (x - m).powi(2)).sum::<f32>() / (xs.len() - 1) as f32;
+        (m, (var / xs.len() as f32).sqrt())
+    };
+    for (k, (name, _)) in CHOICES.iter().enumerate() {
+        let win: Vec<f32> = teams.iter().map(|t| 100.0 * t[k].0).collect();
+        let ovr: Vec<f32> = teams.iter().map(|t| t[k].1).collect();
+        let gap: Vec<f32> = teams.iter().map(|t| 100.0 * (t[k].0 - t[2].0)).collect();
+        let (d, se) = versus(&gap);
+        println!(
+            "{name:<14} win {:.1}%   starters' OVR at season's end {:.2}   vs. staff {d:+.1} ± {se:.1} pts of win%",
+            mean(&win),
+            mean(&ovr)
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// What a team's stats and units are worth (see the module header).
+fn unit_weights(n: u64, seed: u64) -> ExitCode {
+    use league::units::{self, Unit};
+    let config = LeagueConfig::sized(32, league::draft::ROUNDS).expect("a real size");
+    let runs = finished_runs(n, seed, &config);
+    /// Each team's points a game better than its opponents.
+    fn margins(games: &[GameResult], teams: usize) -> Vec<f32> {
+        let mut sum = vec![(0.0, 0.0); teams];
+        for g in games {
+            let d = f32::from(g.score[0]) - f32::from(g.score[1]);
+            for (t, d) in [(g.home, d), (g.away, -d)] {
+                sum[t].0 += d;
+                sum[t].1 += 1.0f32;
+            }
+        }
+        sum.iter().map(|(d, n)| d / n.max(1.0)).collect()
+    }
+    let mut whole: Vec<(Vec<units::UnitScores>, Vec<f32>)> = Vec::new();
+    let mut halves = Vec::new();
+    for r in &runs {
+        let games: Vec<GameResult> = r
+            .results
+            .iter()
+            .filter(|g| g.round.is_none())
+            .cloned()
+            .collect();
+        let mid = games.iter().map(|g| g.week + 1).max().unwrap_or(0) / 2;
+        let (first, second): (Vec<_>, Vec<_>) = games.iter().cloned().partition(|g| g.week < mid);
+        let t = r.teams.len();
+        whole.push((units::scores(&games, t), margins(&games, t)));
+        halves.push((units::scores(&first, t), margins(&second, t)));
+    }
+    let corr = |xy: &[(f32, f32)]| {
+        let n = xy.len() as f32;
+        let (mx, my) = (
+            xy.iter().map(|p| p.0).sum::<f32>() / n,
+            xy.iter().map(|p| p.1).sum::<f32>() / n,
+        );
+        let s = |f: &dyn Fn(&(f32, f32)) -> f32| xy.iter().map(f).sum::<f32>();
+        s(&|p| (p.0 - mx) * (p.1 - my))
+            / (s(&|p| (p.0 - mx).powi(2)) * s(&|p| (p.1 - my).powi(2)))
+                .sqrt()
+                .max(1e-9)
+    };
+    type Seasons = [(Vec<units::UnitScores>, Vec<f32>)];
+    let pairs = |of: &Seasons, get: &dyn Fn(&[units::UnitScores], usize) -> f32| {
+        let xy: Vec<(f32, f32)> = of
+            .iter()
+            .flat_map(|(u, m)| (0..m.len()).map(|t| (get(u, t), m[t])))
+            .collect();
+        corr(&xy)
+    };
+    println!(
+        "{n} seasons of 32 teams. Correlation with point differential a game: the whole season's, and the second half's from the first half's numbers"
+    );
+    for (k, unit) in Unit::ALL.into_iter().enumerate() {
+        let score = |u: &[units::UnitScores], t: usize| u[k].scores[t];
+        println!(
+            "{:<28} {:>5.2} {:>5.2}",
+            unit.label().to_uppercase(),
+            pairs(&whole, &score),
+            pairs(&halves, &score)
+        );
+        for (i, p) in unit.parts().iter().enumerate() {
+            let z = |u: &[units::UnitScores], t: usize| u[k].parts[t][i].z;
+            println!(
+                "  {:<26} {:>5.2} {:>5.2}   weight {:.0}",
+                p.label,
+                pairs(&whole, &z),
+                pairs(&halves, &z),
+                p.weight.abs()
+            );
+        }
+    }
+    // Least squares: points a game for one deviation of each unit.
+    let units: Vec<usize> = (3..8).collect();
+    let (mut rows, mut ys) = (Vec::new(), Vec::new());
+    for (u, m) in &whole {
+        for t in 0..m.len() {
+            let x: Vec<f32> = units
+                .iter()
+                .map(|&k| (u[k].scores[t] - 50.0) / 10.0)
+                .collect();
+            rows.push(x);
+            ys.push(m[t]);
+        }
+    }
+    println!("\npoints a game for one deviation of each unit, the others equal:");
+    for (&k, b) in units
+        .iter()
+        .zip(least_squares(&rows, &ys).unwrap_or_default().iter().skip(1))
+    {
+        println!("  {:<26} {b:>5.2}", Unit::ALL[k].label());
+    }
+    let (mut rows, mut ys) = (Vec::new(), Vec::new());
+    for (u, m) in &whole {
+        for t in 0..m.len() {
+            rows.push([1, 2, 7].map(|k| (u[k].scores[t] - 50.0) / 10.0).to_vec());
+            ys.push(m[t]);
+        }
+    }
+    let b = least_squares(&rows, &ys).unwrap_or_default();
+    println!(
+        "  offense {:.2}, defense {:.2}, special teams {:.2}",
+        b[1], b[2], b[3]
+    );
+    // And for one of each stat, within its side of the ball.
+    for k in [3, 4, 5, 6, 7] {
+        let unit = Unit::ALL[k];
+        let (mut rows, mut ys) = (Vec::new(), Vec::new());
+        for (u, m) in &whole {
+            for t in 0..m.len() {
+                let mut x: Vec<f32> = u[k].parts[t].iter().map(|p| p.z).collect();
+                x.extend(
+                    units
+                        .iter()
+                        .filter(|&&j| j != k)
+                        .map(|&j| (u[j].scores[t] - 50.0) / 10.0),
+                );
+                rows.push(x);
+                ys.push(m[t]);
+            }
+        }
+        let b = least_squares(&rows, &ys).unwrap_or_default();
+        let line: Vec<String> = unit
+            .parts()
+            .iter()
+            .zip(b.iter().skip(1))
+            .map(|(p, b)| format!("{} {b:.2}", p.label))
+            .collect();
+        println!("  {}: {}", unit.label(), line.join(", "));
+    }
+    ExitCode::SUCCESS
 }
 
 /// How a 32-team league's seasons compare with the NFL where the averages

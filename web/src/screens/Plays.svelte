@@ -309,7 +309,7 @@
   }
   h2 {
     margin: 0.7rem 0 0.35rem;
-    font-size: 1rem;
+    font-size: var(--t-md);
     color: var(--gold);
   }
   .head {
@@ -319,7 +319,7 @@
     gap: 0.5rem;
   }
   .countdown {
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     padding: 0.15rem 0.45rem;
   }
   .main {
@@ -345,7 +345,7 @@
     padding: 0.15rem 0.6rem;
     background: var(--gold);
     color: #111;
-    font-size: 0.95rem;
+    font-size: var(--t-md);
     box-shadow: 0 2px 6px #0008;
   }
   .lower {
@@ -360,7 +360,7 @@
     padding: 0.35rem 0.7rem;
     background: rgba(10, 14, 11, 0.9);
     border-left: 4px solid var(--gold);
-    font-size: 1rem;
+    font-size: var(--t-md);
   }
   .controls {
     display: flex;
@@ -378,7 +378,7 @@
     display: flex;
     align-items: center;
     gap: 0.3rem;
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
   }
   .error {
     position: absolute;

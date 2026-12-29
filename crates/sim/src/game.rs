@@ -62,7 +62,7 @@ use serde::{Deserialize, Serialize};
 use crate::analytics::Snap;
 use crate::calling::{self, CallMode, CallSituation, Memory, Tendencies};
 use crate::ep::{self, FourthDown, FourthDownValues};
-use crate::events::{EventKind, KickResult, Outcome, PlayKind, PlayResult};
+use crate::events::{Event, KickResult, Outcome, PlayKind, PlayResult};
 use crate::kicking::{KickKind, KickOutcome, fg_chance};
 use crate::personnel::{DefPackage, Role, Squad};
 use crate::play::{Play, PlaySetup};
@@ -402,7 +402,8 @@ pub struct TeamStats {
     pub rushes: u32,
     pub rush_yards: f32,
     pub rush_tds: u32,
-    /// Every fumble by the team's players (scrimmage and kicks), kept or lost.
+    /// Every fumble or muff by the team's players (scrimmage and kicks), kept
+    /// or lost.
     #[serde(default)]
     pub fumbles: u32,
     pub fumbles_lost: u32,
@@ -446,6 +447,22 @@ pub struct TeamStats {
     pub red_zone_tds: u32,
     #[serde(default)]
     pub red_zone_scores: u32,
+    /// Its own kicks that were blocked.
+    #[serde(default)]
+    pub fg_blocked: u32,
+    #[serde(default)]
+    pub xp_blocked: u32,
+    #[serde(default)]
+    pub punts_blocked: u32,
+    /// Kickoffs and punts its returners ran back or muffed, those lost to
+    /// a fumble too (`kick_returns` and `punt_returns` leave them out),
+    /// and the fumbles and muffs on them. Onside kicks aren't counted.
+    #[serde(default)]
+    pub return_tries: u32,
+    #[serde(default)]
+    pub return_fumbles: u32,
+    #[serde(default)]
+    pub return_fumbles_lost: u32,
 }
 
 impl TeamStats {
@@ -558,6 +575,7 @@ impl Game {
                     p.id = i as u32 + 1;
                 }
                 squad.returner = None;
+                squad.returner2 = None;
             }
         }
         let players = [0, 1].map(|t| {
@@ -1331,11 +1349,22 @@ impl Game {
         let Some(planned) = self.planned.take() else {
             return;
         };
+        let mut dropped = [0; 2];
         for e in &play.events {
-            if let EventKind::Fumble { carrier, .. } = e.kind {
-                self.stats[on[usize::from(carrier)].0].fumbles += 1;
+            if let Some(p) = e.kind.dropped(kick) {
+                dropped[on[usize::from(p)].0] += 1;
             }
         }
+        for (s, n) in self.stats.iter_mut().zip(dropped) {
+            s.fumbles += n;
+        }
+        // The kicking team got a returner's fumble or muff: he lost it (a
+        // scrimmage play's is in `tally_scrimmage`).
+        let receiving = 1 - self.offense;
+        if kick.is_some() && r.outcome == Outcome::FumbleLost && dropped[receiving] > 0 {
+            self.stats[receiving].fumbles_lost += 1;
+        }
+        self.tally_kick(play, &r, &on);
         let counts = !matches!(planned, Planned::TwoPoint { .. });
         player_stats::credit(&mut self.players, play, &r, kick, &on, counts);
         self.wear_snap(play, &r, kick, &on);
@@ -1592,6 +1621,37 @@ impl Game {
         }
     }
 
+    /// A kick play's blocks, and its return with any fumbles or muffs. The
+    /// kicking team is the one that had the ball.
+    fn tally_kick(&mut self, play: &Play, r: &PlayResult, on: &OnField) {
+        let Some(k) = r.kick else {
+            return;
+        };
+        let kicking = self.offense;
+        let blocked = u32::from(k.outcome == KickOutcome::Blocked);
+        let s = &mut self.stats[kicking];
+        match k.kind {
+            KickKind::FieldGoal => s.fg_blocked += blocked,
+            KickKind::ExtraPoint => s.xp_blocked += blocked,
+            KickKind::Punt => s.punts_blocked += blocked,
+            _ => {}
+        }
+        if blocked > 0 || !matches!(k.kind, KickKind::Punt | KickKind::Kickoff) {
+            return;
+        }
+        let receiving = 1 - kicking;
+        let dropped = |e: &Event| {
+            e.kind
+                .dropped(Some(k.kind))
+                .is_some_and(|p| on[usize::from(p)].0 == receiving)
+        };
+        let drops = play.events.iter().filter(|e| dropped(e)).count() as u32;
+        let s = &mut self.stats[receiving];
+        s.return_tries += u32::from(k.outcome == KickOutcome::Returned || drops > 0);
+        s.return_fumbles += drops;
+        s.return_fumbles_lost += u32::from(drops > 0 && r.outcome == Outcome::FumbleLost);
+    }
+
     fn tally_scrimmage(&mut self, r: &PlayResult, downs: &Downs) {
         let s = &mut self.stats[self.offense];
         match r.kind {
@@ -1732,7 +1792,11 @@ impl Game {
                     s.onside_recovered += u32::from(k.outcome == KickOutcome::Recovered);
                 }
                 s.touchbacks += u32::from(k.outcome == KickOutcome::Touchback);
-                if k.outcome == KickOutcome::Returned && r.outcome != Outcome::FumbleLost {
+                // Falling on an onside kick isn't a return.
+                if kind == KickKind::Kickoff
+                    && k.outcome == KickOutcome::Returned
+                    && r.outcome != Outcome::FumbleLost
+                {
                     self.stats[receiving].kick_returns += 1;
                     self.stats[receiving].kick_return_yards += k.return_yards;
                 }
@@ -1906,6 +1970,32 @@ mod tests {
             assert!(b.score.iter().all(|&s| s < 70), "{:?}", b.score);
             assert!(g.period >= 4);
         }
+    }
+
+    #[test]
+    fn sacks_lose_yards_and_lost_returns_are_turnovers() {
+        let mut returns = 0;
+        for seed in 0..40 {
+            let mut g = game(seed);
+            let b = g.play_out();
+            let mut lost = 0;
+            for r in &g.log {
+                assert!(r.outcome != Outcome::Sack || r.yards <= 0.0, "{r:?}");
+                let kicked = r.kind == PlayKind::Kick;
+                if r.outcome == Outcome::FumbleLost && !kicked && r.situation != TWO_POINT_LABEL {
+                    lost += 1;
+                }
+            }
+            let [h, a] = &b.stats;
+            let dropped = h.return_fumbles_lost + a.return_fumbles_lost;
+            returns += dropped;
+            // An onside kick caught, then fumbled away, is one more.
+            let all = h.fumbles_lost + a.fumbles_lost;
+            let onside = h.onside_recovered + a.onside_recovered;
+            assert!((lost + dropped..=lost + dropped + onside).contains(&all));
+            assert!(all <= h.fumbles + a.fumbles);
+        }
+        assert!(returns > 0, "no return was lost");
     }
 
     #[test]

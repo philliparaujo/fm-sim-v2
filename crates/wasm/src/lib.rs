@@ -17,6 +17,7 @@ use league::ratings::{self, Attr};
 use league::season::Stage;
 use league::stats::{self, Category};
 use league::training::TrainingPlan;
+use league::units;
 use serde_json::{Value, json};
 use sim::World;
 use sim::analytics::{self, Chalk, Snap};
@@ -528,6 +529,7 @@ impl League {
             "pick": r.draft.picks.len() + 1,
             "champion": r.champion,
             "seeds": r.seeds,
+            "projected": r.projected_seeds(),
             "news": r.news.iter().rev().take(30).collect::<Vec<_>>(),
         }))
     }
@@ -671,7 +673,8 @@ impl League {
     }
 
     /// JSON: the draft pool's ids, best first, the picks so far, the
-    /// rounds, why the human team can't take a position now (`blocked`:
+    /// rounds, once it's over each team's grade (`grades`, best first:
+    /// team, letter, what the picks added to its OVR), why the human team can't take a position now (`blocked`:
     /// {position: reason}), and the human team's needs (every position, neediest first: score,
     /// talent and depth parts, players and the number wanted, the roster
     /// cap, starters' OVRs, the starting slots, the bar a starter is
@@ -698,6 +701,7 @@ impl League {
             "order": self.run.draft.order,
             "rounds": self.run.config.total_rounds(),
             "suggestion": self.run.suggest(),
+            "grades": self.run.draft_grades(),
             "needs": needs,
         }))
     }
@@ -730,8 +734,9 @@ impl League {
         to_json(&self.run.auto_draft())
     }
 
-    /// JSON: each position's order and starter count, the fullback and
-    /// the returner.
+    /// JSON: each position's order and starter count, the fullback, the two
+    /// returners (who returns, and who's named) and every player's return
+    /// score by id (what automatic goes by, 0–100).
     #[wasm_bindgen(js_name = depthChart)]
     pub fn depth_chart(&self, team: usize) -> String {
         let Some(t) = self.run.teams.get(team) else {
@@ -751,13 +756,18 @@ impl League {
             .iter()
             .map(|&p| (p.label().to_string(), json!(depth::starting(p))))
             .collect();
+        let scores: serde_json::Map<String, Value> = roster
+            .iter()
+            .map(|p| (p.id.to_string(), json!(100.0 * depth::return_score(p))))
+            .collect();
         to_json(&json!({
             "order": order,
             "starters": starters,
             "manual": t.depth.manual.keys().map(|p| p.label()).collect::<Vec<_>>(),
             "fullback": t.depth.fullback,
-            "returner": depth::returner(&t.depth, &roster),
-            "namedReturner": t.depth.returner,
+            "returners": depth::returners(&t.depth, &roster),
+            "namedReturners": [t.depth.returner, t.depth.returner2],
+            "returnScores": scores,
         }))
     }
 
@@ -814,14 +824,15 @@ impl League {
         )
     }
 
-    /// Names the returner (−1 for automatic).
+    /// Names kickoff returner `slot` (0, who also returns punts, or 1);
+    /// −1 for automatic.
     #[wasm_bindgen(js_name = setReturner)]
-    pub fn set_returner(&mut self, team: usize, player: i64) -> String {
+    pub fn set_returner(&mut self, team: usize, slot: usize, player: i64) -> String {
         let id = u32::try_from(player).ok();
         to_json(
             &self
                 .run
-                .set_returner(team, id)
+                .set_returner(team, slot, id)
                 .err()
                 .map(|e| json!({ "error": e })),
         )
@@ -842,7 +853,9 @@ impl League {
     }
 
     /// Sets the week's training from JSON like
-    /// `{"focus":[{"position":"Wr","attr":"Rte"}],"intensity":"Hard","game_plan":true}`.
+    /// `{"focus":[{"position":"Wr","attr":"Rte"}],"intensity":"Hard","game_plan":true}`
+    /// (optionally `auto` and `staff_game_plan`: leave the focus, or whether
+    /// to game-plan, to the staff).
     #[wasm_bindgen(js_name = setTraining)]
     pub fn set_training(&mut self, team: usize, plan: &str) -> String {
         let result = serde_json::from_str::<TrainingPlan>(plan)
@@ -851,16 +864,24 @@ impl League {
         to_json(&result.err().map(|e| json!({ "error": e })))
     }
 
-    /// JSON: the team's plan, its focus points (fewer with a game plan),
-    /// the install this week's practice prepared, and the scouting report
-    /// on its next opponent.
+    /// JSON: the team's plan for this week with the staff's choices made
+    /// (`Run::week_plan`), its focus points (fewer with a game plan), what
+    /// the point a game plan drops would add ([position, attr, points on
+    /// that rating], if all three are used), the install this week's
+    /// practice prepared, and the scouting report on its next opponent.
     pub fn training(&self, team: usize) -> String {
         let Some(t) = self.run.teams.get(team) else {
             return error("no such team");
         };
+        let plan = self.run.week_plan(team);
+        let dropped = (plan.focus.len() == league::training::FOCUS_POINTS)
+            .then(|| league::training::last_point(&self.run.roster(team), &plan.focus))
+            .flatten()
+            .map(|(f, gain)| json!([f.position, f.attr, 100.0 * gain]));
         to_json(&json!({
-            "plan": t.training,
-            "points": t.training.points(),
+            "points": plan.points(),
+            "plan": plan,
+            "dropped": dropped,
             "prepared": t.prepared,
             "scouting": self.run.scouting(team),
         }))
@@ -904,10 +925,17 @@ impl League {
         to_json(&self.run.upcoming())
     }
 
-    /// JSON: the started week (label, games, round), or `null`.
+    /// JSON: the started week (label, games, round, the practice report,
+    /// and `startersHurt`: [starter hurt in practice, who replaces him]),
+    /// or `null`.
     #[wasm_bindgen(js_name = pendingWeek)]
     pub fn pending_week(&self) -> String {
-        to_json(&self.run.pending)
+        let Some(pending) = &self.run.pending else {
+            return "null".into();
+        };
+        let mut v = json!(pending);
+        v["startersHurt"] = json!(self.run.starters_hurt());
+        to_json(&v)
     }
 
     /// The human team's game this week, to watch: `mode` is "full",
@@ -1075,6 +1103,45 @@ impl League {
         to_json(&v)
     }
 
+    /// JSON: every unit's scores over the regular season (`league::units`):
+    /// [{unit, label, allowed, stats: [{label, about, weight, show}],
+    /// scores, ranks, averages, parts}], `scores` and `ranks` by team, and
+    /// `parts` each team's number, rank and deviations in each of `stats`.
+    #[wasm_bindgen(js_name = unitScores)]
+    pub fn unit_scores(&self) -> String {
+        let out: Vec<Value> = units::scores(&self.run.results, self.run.teams.len())
+            .iter()
+            .map(|u| {
+                let stats: Vec<Value> = u
+                    .unit
+                    .parts()
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "label": p.label,
+                            "about": p.about,
+                            "weight": p.weight,
+                            "show": p.show,
+                        })
+                    })
+                    .collect();
+                let mut v = json!(u);
+                v["label"] = json!(u.unit.label());
+                v["allowed"] = json!(u.unit.allowed());
+                v["stats"] = json!(stats);
+                v
+            })
+            .collect();
+        to_json(&out)
+    }
+
+    /// JSON: the human team's last week (`Run::last_week`: its game, its
+    /// playoff seed before and after, its practice), or `null`.
+    #[wasm_bindgen(js_name = lastWeek)]
+    pub fn last_week(&self) -> String {
+        to_json(&self.run.last_week())
+    }
+
     /// JSON: the last week's players of the week (league-wide and each
     /// team's), or `null` before the first game.
     #[wasm_bindgen(js_name = playersOfWeek)]
@@ -1156,13 +1223,13 @@ impl League {
         }
     }
 
-    /// JSON: every game's score: (week, round, home, away, score).
+    /// JSON: every game's score: (week, round, home, away, score, periods).
     pub fn scores(&self) -> String {
         let s: Vec<Value> = self
             .run
             .results
             .iter()
-            .map(|g| json!([g.week, g.round, g.home, g.away, g.score]))
+            .map(|g| json!([g.week, g.round, g.home, g.away, g.score, g.periods]))
             .collect();
         to_json(&s)
     }

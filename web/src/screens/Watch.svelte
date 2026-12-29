@@ -21,7 +21,7 @@
     sacks: boolean;
   };
   export type WatchSpec = {
-    mode: "full" | "key" | "highlights";
+    mode: "full" | "key";
     coach: "off" | "every" | "situations";
     situations: Situations;
     rules: KeyRules;
@@ -77,13 +77,17 @@
   // The game, as TV (Q1): a broadcast package over the field (a pregame
   // open with each team's stars and best unit, the score bug, down and
   // distance, lower thirds for each play until the next snap, brief
-  // banners for the big ones), three cameras (§7), speeds, instant replays from any camera,
-  // sim to the end of the quarter or the game, the highlight reel and the
-  // box score. Coach mode puts a chalkboard up when the game asks you.
+  // banners for the big ones), three cameras (§7), speeds (remembered), instant replays from any camera,
+  // sim to the end of the quarter or the game, and a stats panel (box score,
+  // plays, highlight reel) beside the game, which plays on. Coach mode
+  // puts a chalkboard up when the game asks you.
+  // Keys: space, - and +, 1-3 or C (camera), R (replay), S (stats), Escape.
   // Phones: tap the field to pause, swipe across it to change camera.
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
   import BoxScore from "../components/BoxScore.svelte";
+  import Confirm from "../components/Confirm.svelte";
+  import Menu from "../components/Menu.svelte";
   import PlayItem from "../components/PlayItem.svelte";
   import Pregame from "../components/Pregame.svelte";
   import { fade } from "svelte/transition";
@@ -126,8 +130,12 @@
   let stage = $state<HTMLDivElement>();
   let error = $state("");
   let camera = $state<CameraMode>((localStorage.getItem("fm-sim-camera") as CameraMode | null) ?? "broadcast");
-  let speed = $state(1);
+  const SPEEDS = [0.5, 1, 1.5, 2, 8];
+  const savedSpeed = Number(localStorage.getItem("fm-sim-speed"));
+  let speed = $state(SPEEDS.includes(savedSpeed) ? savedSpeed : 1);
   let paused = $state(false);
+  /** Asking before simming to the final. */
+  let asking = $state(false);
   /** Jersey numbers on the tokens instead of roles (roles by default). */
   let numbers = $state(localStorage.getItem("fm-sim-labels") === "numbers");
   let info = $state<PlayInfo | null>(null);
@@ -260,6 +268,7 @@
       sound.mood({ homeOffense: info.possession === 0, down: downOf(info.situation), period: info.period, margin: info.score[0] - info.score[1] });
       feed = [];
       if (panel === "plays") log = parse<PlayRecord[]>(b.log());
+      if (panel === "reel") reel = parse<Clip[]>(b.reel());
       if (panel === "box" && !clip) box = parse<Box>(b.boxScore());
     }
     // The snap clears the last play's graphics.
@@ -373,9 +382,29 @@
     ["game", "Game"],
     ["all22", "All-22"],
   ];
+  function setSpeed(next: number) {
+    speed = next;
+    try {
+      localStorage.setItem("fm-sim-speed", String(next));
+    } catch {
+      // Not remembered; it still applies now.
+    }
+  }
+  /** A step up or down the speeds. */
+  const changeSpeed = (by: number) => setSpeed(SPEEDS[Math.min(SPEEDS.length - 1, Math.max(0, SPEEDS.indexOf(speed) + by))]);
+  function togglePause() {
+    paused = !paused;
+  }
   function nextCamera(by: number) {
     const i = CAMS.findIndex(([c]) => c === camera);
     setCamera(CAMS[(i + by + CAMS.length) % CAMS.length][0]);
+  }
+
+  function setNumbers(on: boolean) {
+    numbers = on;
+    localStorage.setItem("fm-sim-labels", on ? "numbers" : "roles");
+    seenPlay = -1;
+    sync();
   }
 
   function answer(a: Answer) {
@@ -417,12 +446,17 @@
     if (b) reel = parse<Clip[]>(b.reel());
   }
 
-  function openPanel(p: typeof panel) {
+  /** Opens the stats on a tab (the box score's summary). */
+  function openPanel(p: "box" | "plays" | "reel") {
     if (!b) return;
-    panel = panel === p ? "" : p;
+    panel = p;
     if (panel === "box") box = parse<Box>(b.boxScore());
     if (panel === "reel") reel = parse<Clip[]>(b.reel());
     if (panel === "plays") log = parse<PlayRecord[]>(b.log());
+  }
+
+  function closePanel() {
+    panel = "";
   }
 
   const weekGames = () => parse<PendingWeek>(session.league.pendingWeek())?.games ?? [];
@@ -448,7 +482,7 @@
   function leave() {
     if (!b) return onquit();
     if (b.isFinal()) return finishGame();
-    if (confirm("Sim the rest of the game?")) simToEnd();
+    asking = true;
   }
 
   // Touch: tap to pause, swipe across to change camera.
@@ -463,10 +497,11 @@
     const quick = performance.now() - touch.t < 500;
     touch = null;
     if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) nextCamera(dx < 0 ? 1 : -1);
-    else if (quick && Math.hypot(dx, dy) < 12 && e.pointerType !== "mouse") paused = !paused;
+    else if (quick && Math.hypot(dx, dy) < 12 && e.pointerType !== "mouse") togglePause();
   }
 
   function key(e: KeyboardEvent) {
+    if (asking || e.ctrlKey || e.metaKey || e.altKey) return;
     if ((e.target as HTMLElement).closest("input, select, textarea")) return;
     if (intro) {
       // Escape skips the open; space, enter or → moves on a card.
@@ -477,9 +512,15 @@
       return;
     }
     if (e.key === " ") {
-      paused = !paused;
+      togglePause();
       e.preventDefault();
-    } else if (e.key === "r" || e.key === "R") replay();
+    } else if (e.key === "Escape") closePanel();
+    else if (e.key === "-" || e.key === "_") changeSpeed(-1);
+    else if (e.key === "+" || e.key === "=") changeSpeed(1);
+    else if (final) return;
+    else if (e.key === "s" || e.key === "S") panel ? closePanel() : openPanel("box");
+    else if (e.key === "r" || e.key === "R") replay();
+    else if (e.key === "c" || e.key === "C") nextCamera(1);
     else if (e.key === "1") setCamera("broadcast");
     else if (e.key === "2") setCamera("game");
     else if (e.key === "3") setCamera("all22");
@@ -496,7 +537,7 @@
       last = now;
       if (b && scene && meta) {
         const dt = 1 / meta.tickHz;
-        const holding = decision !== null || final || intro;
+        const holding = decision !== null || final || intro || asking;
         if (!paused && !holding) accumulator += elapsed * speed;
         let steps = 0;
         while (accumulator >= dt && steps < 600) {
@@ -547,8 +588,18 @@
     };
   });
 
-  const modeLabel = { full: "Live", key: "Key moments", highlights: "Highlights" } as const;
-  const SPEEDS = [0.5, 1, 2, 4, 8];
+  /** A look back (a replay, a play from the reel) rather than the game going
+   * on: in key moments, the moments themselves are the game. */
+  const lookingBack = $derived(clip !== "" && (clip === "Replay" || reelClip || spec.mode === "full"));
+
+  /** Every move and block as text over the field. */
+  let calls = $state(localStorage.getItem("fm-sim-feed") === "on");
+  function setCalls(on: boolean) {
+    calls = on;
+    localStorage.setItem("fm-sim-feed", on ? "on" : "off");
+  }
+
+  const modeLabel = { full: "Live", key: "Key moments" } as const;
 </script>
 
 <div class="watch">
@@ -564,7 +615,7 @@
 
     {#if info && t[0]}
       <!-- Top left: what's on screen. -->
-      <div class="tag bc" class:replay={clip}>
+      <div class="tag bc" class:replay={lookingBack}>
         {#if clip}
           {clip === "Replay" || clip === "Key moment" ? clip : spec.mode === "key" && !reelClip ? `Key moment · ${clip}` : `Highlight · ${clip}`}
         {:else if isFinal}Final{:else}{modeLabel[spec.mode]}{/if}
@@ -608,7 +659,7 @@
         human={session.human}
       />
 
-      {#if feed.length && camera !== "all22"}
+      {#if calls && feed.length && camera !== "all22"}
         <ol class="feed">{#each feed as line, k (k)}<li>{line}</li>{/each}</ol>
       {/if}
     {/if}
@@ -684,11 +735,16 @@
 
     {#if panel}
       <div class="drawer">
-        <button class="close" onclick={() => (panel = "")} aria-label="Close">✕</button>
+        <div class="tabs">
+          {#each [["box", "Box"], ["plays", "Plays"], ["reel", "Reel"]] as const as [key, label] (key)}
+            <button class:active={panel === key} onclick={() => openPanel(key)}>{label}</button>
+          {/each}
+          <button class="close" onclick={closePanel} title="Close (Escape)" aria-label="Close">✕</button>
+        </div>
+        {#if isFinal && !clip}<button class="primary back" onclick={finishGame}>Back to the final</button>{/if}
         {#if panel === "box" && box}
           <BoxScore {session} teams={teams} score={box.score} stats={box.stats} players={box.players} />
         {:else if panel === "reel"}
-          <h3 class="bc">Highlights</h3>
           {#each reel as c, k (k)}
             <PlayItem
               team={t[c.record.team]}
@@ -701,9 +757,7 @@
           {:else}
             <p class="muted">No highlights yet.</p>
           {/each}
-          {#if isFinal}<button class="primary" onclick={finishGame}>Back to the final</button>{/if}
         {:else if panel === "plays"}
-          <h3 class="bc">Play by play</h3>
           {#each [...log].reverse() as r (r.index)}
             <div class="pbp">
               <span class="muted">Q{r.period} {r.clock}</span>
@@ -725,57 +779,67 @@
   </div>
 
   <div class="controls">
-    <div class="group">
-      <button class:active={paused} onclick={() => (paused = !paused)} aria-label={paused ? "Play" : "Pause"}>{paused ? "▶" : "❚❚"}</button>
-      {#each SPEEDS as s (s)}
-        <button class:active={!paused && speed === s} onclick={() => ((speed = s), (paused = false))}>{s}×</button>
-      {/each}
+    <button title="{paused ? 'Play' : 'Pause'} (space)" class:active={paused} onclick={togglePause} aria-label={paused ? "Play" : "Pause"}>{paused ? "▶" : "❚❚"}</button>
+    <div class="group" role="group" aria-label="Speed">
+      <button title="Slower (−)" aria-label="Slower" disabled={speed === SPEEDS[0]} onclick={() => changeSpeed(-1)}>−</button>
+      <button class="speed num" title="Back to 1×" onclick={() => setSpeed(1)}>{speed}×</button>
+      <button title="Faster (+)" aria-label="Faster" disabled={speed === SPEEDS[SPEEDS.length - 1]} onclick={() => changeSpeed(1)}>+</button>
     </div>
-    <div class="group">
-      {#each CAMS as [c, label] (c)}
-        <button class:active={camera === c} onclick={() => setCamera(c)}>{label}</button>
-      {/each}
-    </div>
-    <div class="group">
-      {#if clip && clip !== "Replay" && spec.mode === "highlights"}
-        <button onclick={skipClip}>Skip to the final</button>
-      {:else if clip}
-        <button onclick={skipClip}>Back to live</button>
-      {:else}
-        <button onclick={replay} disabled={final}>Replay</button>
+    <button class="camera" title="Change camera (C, or 1 broadcast, 2 game, 3 all-22)" onclick={() => nextCamera(1)}>🎥 {CAMS.find(([c]) => c === camera)?.[1]}</button>
+    {#if lookingBack}
+      <button onclick={skipClip}>Back to live</button>
+    {:else}
+      <button title="Replay the last play (R)" onclick={replay} disabled={final}>Replay</button>
+    {/if}
+    <button title="Box score, plays and highlights (S)" class:active={panel !== ""} disabled={final} onclick={() => (panel ? closePanel() : openPanel("box"))}>Stats</button>
+    <div class="right">
+      {#if !isFinal}
+        <Menu label="Sim" title="Skip ahead">
+          {#snippet children(close)}
+            <button onclick={() => (close(), simPeriod())}>To the end of the quarter</button>
+            <button onclick={() => (close(), (asking = true))}>To the final…</button>
+          {/snippet}
+        </Menu>
       {/if}
-      <button onclick={simPeriod} disabled={isFinal || spec.mode === "highlights"}>Sim quarter</button>
-      <button onclick={simToEnd} disabled={isFinal || spec.mode === "highlights"}>Sim game</button>
+      <Menu label="⚙" aria="Settings" title="Labels, event text, coach mode and sound">
+        {#snippet children()}
+          <div class="setting" title="Colored by OVR: gold top 5%, purple top 10%, blue top 25%, red bottom 25%">
+            Player labels
+            <div class="group">
+              {#each [[false, "Roles"], [true, "Numbers"]] as const as [on, label] (label)}
+                <button class:active={numbers === on} onclick={() => setNumbers(on)}>{label}</button>
+              {/each}
+            </div>
+          </div>
+          <div class="setting" title="Every move, block and tackle, written over the field as it happens">
+            Event text
+            <div class="group">
+              {#each [[true, "On"], [false, "Off"]] as const as [on, label] (label)}
+                <button class:active={calls === on} onclick={() => setCalls(on)}>{label}</button>
+              {/each}
+            </div>
+          </div>
+          {#if coaching()}
+            <div class="setting">
+              Coach mode
+              <div class="group">
+                {#each [[true, "On"], [false, "Off"]] as const as [on, label] (label)}
+                  <button class:active={coachOn === on} onclick={() => ((coachOn = on), applyCoach())}>{label}</button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+          <div class="setting">Sound <AudioControls /></div>
+        {/snippet}
+      </Menu>
+      <button onclick={leave}>{isFinal ? "Final" : "Leave"}</button>
     </div>
-    <div class="group">
-      <button class:active={panel === "box"} onclick={() => openPanel("box")}>Box</button>
-      <button class:active={panel === "plays"} onclick={() => openPanel("plays")}>Plays</button>
-      <button class:active={panel === "reel"} onclick={() => openPanel("reel")}>Reel</button>
-    </div>
-    <div class="group">
-      <button
-        class:active={numbers}
-        title="Label colors by OVR: gold top 5%, purple top 10%, blue top 25%, red bottom 25%"
-        onclick={() => {
-          numbers = !numbers;
-          localStorage.setItem("fm-sim-labels", numbers ? "numbers" : "roles");
-          seenPlay = -1;
-          sync();
-        }}>{numbers ? "Numbers" : "Roles"}</button
-      >
-      {#if spec.mode !== "highlights" && coaching()}
-        <button
-          class:active={coachOn}
-          onclick={() => {
-            coachOn = !coachOn;
-            applyCoach();
-          }}>Coach {coachOn ? "on" : "off"}</button
-        >
-      {/if}
-    </div>
-    <AudioControls />
-    <button class="leave" onclick={leave}>{isFinal ? "Final" : "Leave"}</button>
   </div>
+  {#if asking}
+    <Confirm title="Sim to the final?" yes="Sim to the final" no="Keep watching" onyes={simToEnd} onclose={() => (asking = false)}>
+      The rest of the game is played without you. The box score and the highlights are waiting at the end.
+    </Confirm>
+  {/if}
 </div>
 
 <style>
@@ -804,7 +868,7 @@
     padding: 0.15rem 0.6rem;
     background: #c4122f;
     color: #fff;
-    font-size: 0.95rem;
+    font-size: var(--t-md);
     box-shadow: 0 2px 6px #0008;
   }
   .tag.replay {
@@ -818,7 +882,7 @@
     max-width: 60%;
     padding: 0.2rem 0.6rem;
     background: rgba(10, 14, 11, 0.85);
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     text-align: right;
   }
   .call span {
@@ -851,7 +915,7 @@
   }
   .lower .text {
     padding: 0.3rem 0.8rem;
-    font-size: 1.05rem;
+    font-size: var(--t-lg);
     text-transform: none;
     letter-spacing: 0;
   }
@@ -873,7 +937,7 @@
     line-height: 1;
   }
   .big span {
-    font-size: 1rem;
+    font-size: var(--t-md);
   }
   @keyframes slide {
     from {
@@ -893,7 +957,7 @@
     margin: 0;
     padding: 0.3rem 0.5rem;
     list-style: none;
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     color: #cfd8d1;
     background: rgba(10, 14, 11, 0.6);
     max-width: min(24rem, 60%);
@@ -905,12 +969,12 @@
     bottom: 4.2rem;
     width: min(30rem, calc(100% - 1.6rem));
     padding: 0.7rem 0.9rem;
-    font-size: 0.9rem;
+    font-size: var(--t-md);
     line-height: 1.4;
     z-index: 5;
   }
   .coach .head {
-    font-size: 1.1rem;
+    font-size: var(--t-lg);
     margin-bottom: 0.3rem;
   }
   .opts {
@@ -945,7 +1009,7 @@
     display: flex;
     align-items: stretch;
     gap: 0;
-    font-size: 1.8rem;
+    font-size: var(--t-2xl);
     margin-bottom: 0.7rem;
   }
   .score .team {
@@ -955,7 +1019,7 @@
     padding: 0.2rem 0.9rem;
   }
   .score .team small {
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     opacity: 0.85;
   }
   .score .label {
@@ -975,26 +1039,42 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(34rem, 100%);
+    width: min(24rem, 100%);
     z-index: 8;
     overflow: auto;
     padding: 0.8rem;
     background: rgba(12, 16, 13, 0.96);
     border-left: 3px solid var(--gold);
   }
-  .drawer .close {
-    float: right;
+  .tabs {
+    position: sticky;
+    top: -0.8rem;
+    z-index: 1;
+    display: flex;
+    gap: 0.25rem;
+    margin: -0.8rem -0.8rem 0.6rem;
+    padding: 0.6rem 0.8rem;
+    background: #0f1511;
   }
-  .drawer h3 {
-    margin: 0 0 0.5rem;
-    color: var(--gold);
+  .tabs .close {
+    margin-left: auto;
+  }
+  .back {
+    margin-bottom: 0.6rem;
+  }
+  .setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.8rem;
+    font-size: var(--t-sm);
   }
   .pbp {
     display: grid;
-    grid-template-columns: 4.6rem auto 1fr 3rem;
+    grid-template-columns: 4.2rem auto 1fr auto;
     gap: 0.4rem;
     align-items: baseline;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     padding: 0.2rem 0;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   }
@@ -1030,12 +1110,22 @@
   .group button + button {
     border-left: none;
   }
-  .leave {
+  .speed {
+    min-width: 3.2rem;
+    text-align: center;
+  }
+  .camera {
+    min-width: 7.2rem;
+    text-align: left;
+  }
+  .right {
+    display: flex;
+    gap: 0.4rem;
     margin-left: auto;
   }
   @media (max-width: 640px) {
     .lower {
-      bottom: 3.2rem;
+      bottom: 4.4rem;
     }
     .call,
     .feed {

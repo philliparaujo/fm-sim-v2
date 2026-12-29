@@ -8,15 +8,20 @@
   // your roster's count at each position against what it wants (red
   // short, white enough, green plenty), your picks and the latest ones. A
   // prospect's full card steps through the list shown with arrows. After
-  // the draft: every pick in order, or grouped by team. A spectator has no
+  // the draft: every pick in order, or grouped by team
+  // (best draft first, each with its letter grade), and once the season
+  // is over, who made the All-League teams.
+  // A spectator has no
   // pick: the CPU's picks are watched one at a time or simmed to the end,
   // with only the latest picks beside the pool.
   import HeadCount from "../components/HeadCount.svelte";
   import Ovr from "../components/Ovr.svelte";
   import PlayerCard from "../components/PlayerCard.svelte";
+  import Confirm from "../components/Confirm.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
+  import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { after, POSITIONS, parse, type DraftView, type Need, type Pick, type PlayerView, type Session } from "../lib/league";
+  import { after, gradeColor, ordinal, POSITIONS, parse, type Awards, type DraftView, type Need, type Pick, type PlayerView, type Session } from "../lib/league";
 
   type Props = { session: Session; rev: number; changed: () => Promise<void>; ondone: () => void };
   let { session, rev, changed, ondone }: Props = $props();
@@ -56,9 +61,9 @@
   });
   const teams = $derived(Math.max(1, draft.order.length / Math.max(1, draft.rounds)));
   const inRound = $derived(((st.pick - 1) % teams) + 1);
-  const recent = $derived([...draft.picks].reverse().slice(0, 14));
+  const recent = $derived([...draft.picks].reverse().slice(0, 6));
   const myPicks = $derived(draft.picks.filter((p) => p.team === session.human && p.player));
-  const upNext = $derived(draft.order.slice(draft.picks.length, draft.picks.length + 12));
+  const upNext = $derived(draft.order.slice(draft.picks.length, draft.picks.length + 10));
 
   async function act(f: () => void) {
     busy = true;
@@ -94,6 +99,10 @@
     return act(() => parse<Pick[]>(session.league.autoDraft()));
   };
 
+  /** Asking before the CPU makes the rest of your picks. */
+  let asking = $state(false);
+  const picksLeft = $derived(draft.order.slice(draft.picks.length).filter((t) => t === session.human).length);
+
   // ---- Watch to my pick: one CPU pick every `pace` seconds ----
   const PACES = [1, 2, 3];
   const savedPace = Number(localStorage.getItem("fm-sim-draft-pace"));
@@ -120,10 +129,23 @@
   let historyBy = $state<"pick" | "team">("pick");
   let historyTeam = $state(-1);
   const made = $derived(draft.picks.filter((p) => p.player && (historyTeam < 0 || p.team === historyTeam)));
+  /** Each team's grade and its place, best first. */
+  const grades = $derived(new Map(draft.grades.map((g, k) => [g.team, { ...g, place: k + 1 }])));
+  /** The one shown up top: the team picked, or yours. */
+  const topGrade = $derived(grades.get(historyTeam >= 0 ? historyTeam : session.human));
+  const place = (id: number) => grades.get(id)?.place ?? 0;
   const byTeam = $derived(
-    session.teams
+    [...session.teams]
+      .sort((a, b) => place(a.id) - place(b.id))
       .filter((t) => historyTeam < 0 || t.id === historyTeam)
       .map((t) => [t, draft.picks.filter((p) => p.team === t.id && p.player)] as const),
+  );
+  /** Who made the All-League teams, once the season's over: 1 or 2, by player. */
+  const honors = $derived(
+    after(rev, () => {
+      const a = st.stage === "Done" ? parse<Awards | null>(session.league.awards()) : null;
+      return new Map([...(a?.second_team ?? []).map(([, id]) => [id, 2] as const), ...(a?.all_league ?? []).map(([, id]) => [id, 1] as const)]);
+    }),
   );
   /** A drafted player's OVR and percentile (he's on a roster now). */
   const ovrOf = (id: number) => session.ovr(id);
@@ -139,33 +161,45 @@
           <button class:active={historyBy === "pick"} onclick={() => (historyBy = "pick")}>In order</button>
           <button class:active={historyBy === "team"} onclick={() => (historyBy = "team")}>By team</button>
         </span>
-        <select bind:value={historyTeam} aria-label="Team">
-          <option value={-1}>Every team</option>
-          {#each session.teams as t (t.id)}<option value={t.id}>{t.name}{t.id === session.human ? " (you)" : ""}</option>{/each}
-        </select>
+        <TeamPicker {session} bind:value={historyTeam} all="Every team" />
+        {#if topGrade}
+          <span class="top-grade">{historyTeam < 0 || historyTeam === session.human ? "Your draft" : "Grade"} {@render grade(topGrade.team)}</span>
+        {/if}
         {#if st.week === 0}<button class="primary" onclick={ondone}>On to the season</button>{/if}
       </div>
+      {#snippet grade(id: number)}
+        {@const g = grades.get(id)}
+        {#if g}
+          <b class="grade bc" style:color={gradeColor(g.grade)} title="{ordinal(g.place)} best draft of {grades.size}: the picks added {g.gain.toFixed(1)} to the team's OVR">{g.grade}</b>
+        {/if}
+      {/snippet}
+      {#snippet honor(n: number | undefined)}
+        {#if n}<span class="hon bc" class:first={n === 1} title="All-League {n === 1 ? 'first' : 'second'} team">{n === 1 ? "1st team" : "2nd team"}</span>{/if}
+      {/snippet}
       {#snippet row(p: Pick, team = true)}
         {@const o = ovrOf(p.player)}
         <tr class:me={p.team === session.human} onclick={() => (detail = p.player)}>
-          <td class="muted">{p.round}.{((p.overall - 1) % teams) + 1}</td>
-          <td class="muted">{p.overall}</td>
-          {#if team}<td><TeamTag team={session.teams[p.team]} /></td>{/if}
+          <td class="muted" title="Pick {p.overall} overall">{p.round}.{((p.overall - 1) % teams) + 1}</td>
+          {#if team}<td class="pl"><TeamTag team={session.teams[p.team]} /></td>{/if}
           <td class="pl">{session.name(p.player)}</td>
           <td>{posOf(p.player)}</td>
           <td>{#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.8rem" />{/if}</td>
+          {#if honors.size}<td class="honor">{@render honor(honors.get(p.player))}</td>{/if}
         </tr>
       {/snippet}
       {#if historyBy === "pick"}
         <table class="stats">
-          <thead><tr><th>Rd</th><th>#</th><th>Team</th><th class="pl">Player</th><th>Pos</th><th>OVR</th></tr></thead>
+          <thead><tr><th>Pick</th><th class="pl">Team</th><th class="pl">Player</th><th>Pos</th><th>OVR</th>{#if honors.size}<th class="honor">All-League</th>{/if}</tr></thead>
           <tbody>{#each made as p (p.overall)}{@render row(p)}{/each}</tbody>
         </table>
       {:else}
         <div class="by-team">
           {#each byTeam as [t, picks] (t.id)}
             <section class:me={t.id === session.human}>
-              <h3><TeamTag team={t} name /></h3>
+              <h3>
+                {@render grade(t.id)}
+                <TeamTag team={t} name />
+              </h3>
               <table class="stats">
                 <tbody>{#each picks as p (p.overall)}{@render row(p, false)}{/each}</tbody>
               </table>
@@ -177,7 +211,7 @@
   {:else}
     <div class="clock felt-panel" class:mine={myTurn}>
       <div class="bc big">
-        Round {st.round} of {draft.rounds}, pick {inRound} <span class="muted overall">({st.pick} of {draft.order.length} overall)</span>:
+        <span title="Pick {st.pick} of {draft.order.length} overall">Round {st.round} of {draft.rounds}, pick {inRound}</span>:
         {#if myTurn}<span class="you">You're on the clock</span>{:else}{session.teams[onClock ?? 0]?.name} on the clock{/if}
       </div>
       {#if announced && announced.player}
@@ -211,7 +245,7 @@
             Take the suggestion: {take_label}
           </button>
         {/if}
-        <button disabled={busy} onclick={auto}>{session.spectator ? "Sim the rest of the draft" : "Auto-draft the rest"}</button>
+        <button disabled={busy} onclick={() => (session.spectator ? auto() : (asking = true))}>{session.spectator ? "Sim the rest of the draft" : "Auto-draft the rest"}</button>
       </div>
       <div class="order">
         <span class="muted">Next:</span>
@@ -253,25 +287,23 @@
       <aside class="felt-panel">
         {#if !session.spectator}
         <h3 class="bc">Top needs</h3>
-        {#each topNeeds as n, k (n.position)}
-          <button class="need" onclick={() => ((filter = n.position), (shown = 60))} title="Show {n.position} prospects">
-            <span class="rank">{k + 1}</span>
+        <div class="needs">
+        {#each topNeeds as n (n.position)}
+          <button class="need" onclick={() => ((filter = n.position), (shown = 60))} title="{why(n).join('. ')}">
             <b>{n.position}</b>
-            <span class="why">{#each why(n) as w (w)}<span>{w}</span>{/each}</span>
           </button>
         {:else}
-          <div class="muted">No glaring needs.</div>
+          <span class="muted">None</span>
         {/each}
+        </div>
         <h3 class="bc">Your roster</h3>
         <div class="counts">
           {#each counts as n (n.position)}<HeadCount need={n} />{/each}
         </div>
-        <h3 class="bc">Your picks</h3>
+        {#if myPicks.length}<h3 class="bc">Your picks</h3>{/if}
         {#each myPicks as p (p.overall)}
           {@const o = ovrOf(p.player)}
           <div class="pick">R{p.round}.{p.overall} {posOf(p.player)} {session.name(p.player)} {#if o}<Ovr ovr={o.ovr} pct={o.pct} size="0.75rem" />{/if}</div>
-        {:else}
-          <div class="muted">None yet</div>
         {/each}
         {/if}
         <h3 class="bc">Latest picks</h3>
@@ -305,6 +337,12 @@
   </PlayerDetail>
 {/if}
 
+{#if asking}
+  <Confirm title="Auto-draft the rest?" yes="Auto-draft {picksLeft} pick{picksLeft === 1 ? '' : 's'}" no="Keep drafting" onyes={auto} onclose={() => (asking = false)}>
+    You have <b>{picksLeft}</b> pick{picksLeft === 1 ? "" : "s"} left. The staff makes {picksLeft === 1 ? "it" : "them all"} for you, and the draft ends. This can't be undone.
+  </Confirm>
+{/if}
+
 <style>
   .draft {
     min-height: 100%;
@@ -318,14 +356,14 @@
     align-items: center;
     gap: 0.35rem;
     margin-top: 0.4rem;
-    font-size: 1.05rem;
+    font-size: var(--t-lg);
   }
   .clock.mine {
     border-color: var(--gold);
     box-shadow: 0 0 0 2px var(--gold);
   }
   .big {
-    font-size: 1.3rem;
+    font-size: var(--t-xl);
   }
   .you {
     color: var(--gold);
@@ -341,7 +379,7 @@
     flex-wrap: wrap;
     gap: 0.25rem;
     align-items: center;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .slot {
     display: inline-flex;
@@ -377,47 +415,49 @@
   aside h3 {
     margin: 0.6rem 0 0.3rem;
     color: var(--gold);
-    font-size: 0.95rem;
+    font-size: var(--t-md);
   }
   aside h3:first-child {
     margin-top: 0;
   }
-  .overall {
-    font-size: 0.9rem;
-  }
   .counts {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
   }
-  .need {
-    display: grid;
-    grid-template-columns: 1.1rem 2.2rem 1fr;
-    gap: 0.3rem;
-    width: 100%;
-    text-align: left;
-    background: none;
-    border: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    padding: 0.25rem 0;
-    font-size: 0.82rem;
-    color: inherit;
-    align-items: baseline;
-  }
-  .need:hover {
-    background: rgba(255, 255, 255, 0.06);
-  }
-  .need .rank {
-    color: var(--gold);
-    font-family: var(--bc);
-  }
-  .need .why {
+  .needs {
     display: flex;
-    flex-direction: column;
-    opacity: 0.85;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+  .hon {
+    padding: 0 0.35rem;
+    font-size: var(--t-sm);
+    white-space: nowrap;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+  }
+  .hon.first {
+    color: #111;
+    background: var(--gold);
+    border-color: var(--gold);
+  }
+  .grade {
+    min-width: 1.9rem;
+    font-size: var(--t-xl);
+    line-height: 1;
+    cursor: help;
+  }
+  .top-grade {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .history .honor {
+    text-align: left;
   }
   .pick {
-    font-size: 0.82rem;
+    font-size: var(--t-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -476,8 +516,12 @@
     box-shadow: 0 0 0 1px var(--gold);
   }
   .by-team h3 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
     margin: 0 0 0.25rem;
-    font-size: 0.95rem;
+    font-size: var(--t-md);
   }
   @media (max-width: 760px) {
     .layout {

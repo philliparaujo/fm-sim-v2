@@ -17,7 +17,8 @@
 //!   the depth chart's WR1, Z WR2, H WR3, A WR4; Y is TE1 and U TE2.
 //! - Special-teams roles (`K`, `P`, `Ls`, `Ret`, `Gunner`, `St`): kick units
 //!   are filled from the back of the depth chart ([`Squad::reserves`]), so
-//!   backups cover kicks; only the returner is picked ([`Squad::returner`]).
+//!   backups cover kicks; only the returners are picked ([`Squad::returner`],
+//!   [`Squad::returner2`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -299,6 +300,9 @@ pub struct Squad {
     /// Who returns kicks and punts (the special-teams depth chart); `None`
     /// takes the back of the depth chart at the returner's position.
     pub returner: Option<Profile>,
+    /// The other man back on kickoffs (and first when `returner` is hurt);
+    /// `None` takes the next man from the back of the chart.
+    pub returner2: Option<Profile>,
     /// The fullback the depth chart names (a player id in `players`);
     /// `None` takes the next tight end (see the module header).
     pub fullback: Option<u32>,
@@ -350,6 +354,7 @@ impl Squad {
         Self {
             players,
             returner: None,
+            returner2: None,
             fullback: None,
         }
     }
@@ -380,8 +385,8 @@ impl Squad {
                 .map(|&(_, pr)| pr)
         };
         let mut used = [0usize; Position::ALL.len()];
-        // Special teams put nobody on twice: the named returner returns
-        // (the other kickoff returner is the next man back), the kicker and
+        // Special teams put nobody on twice: the named returners return, in
+        // order (unnamed, the next man back does), the kicker and
         // the punter (who holds) are the starters, and the rest come from
         // the back of each position, skipping anyone on already.
         let mut chosen: Vec<u32> = Vec::new();
@@ -389,8 +394,12 @@ impl Squad {
         for role in roles {
             let p = if from_back {
                 let position = role.position();
-                match (role, self.returner) {
-                    (Role::Ret(_), Some(r)) if !chosen.contains(&r.id) => Some(r),
+                let named = [self.returner, self.returner2]
+                    .into_iter()
+                    .flatten()
+                    .find(|r| !chosen.contains(&r.id));
+                match (role, named) {
+                    (Role::Ret(_), Some(r)) => Some(r),
                     (Role::K | Role::P, _) => at(position).next(),
                     _ => at(position).rfind(|p| !chosen.contains(&p.id)),
                 }

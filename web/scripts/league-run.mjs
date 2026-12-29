@@ -47,6 +47,15 @@ check(
   ),
 );
 check(league.setDepth(0, "WR", JSON.stringify(wr.map((p) => p.id).reverse())));
+{
+  // Two returners: naming one twice moves him, and -1 is automatic again.
+  const auto = check(league.depthChart(0)).returners;
+  check(league.setReturner(0, 1, BigInt(auto[0])));
+  check(league.setReturner(0, 0, BigInt(auto[0])));
+  const named = check(league.depthChart(0));
+  if (named.returners[0] !== auto[0] || named.namedReturners[1] !== null) throw new Error("the returners didn't swap");
+  check(league.setReturner(0, 0, -1n));
+}
 
 /** Steps a watched game to its end, answering any decision as recommended. */
 function watchToEnd(b) {
@@ -113,6 +122,16 @@ for (let k = 0; k < book.passes.length; k++) check(drawPlay(true, k, 0));
 for (let k = 0; k < book.runs.length; k++) {
   if (!book.formations.some((_, f) => !JSON.parse(drawPlay(false, k, f)).error)) fail(`${book.runs[k].name} can't be drawn`);
 }
+// The week and stats pages' data.
+const last = check(league.lastWeek());
+if (last.round === null || state.projected.join() !== state.seeds.join()) fail("the last week or the seeds are off");
+const units = check(league.unitScores());
+for (const u of units) {
+  const mean = u.scores.reduce((a, b) => a + b, 0) / u.scores.length;
+  if (u.scores.length !== teams.length || Math.abs(mean - 50) > 0.01 || !u.ranks.includes(1)) fail(`${u.label} scores average ${mean}`);
+}
+const kicks = check(league.teamTotals()).map((t) => t.for);
+if (kicks.some((t) => !t.return_tries) || !kicks.some((t) => t.return_fumbles)) fail("returns weren't counted");
 console.log(
   `${weeks} weeks played; champion ${teams[state.champion].name}; MVP ${mvp.name} (${mvp.position}, OVR ${mvp.ovr}); ${secs.toFixed(1)} s`,
 );

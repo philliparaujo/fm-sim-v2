@@ -345,12 +345,12 @@
   }
   .name {
     font-weight: 800;
-    font-size: 1.25rem;
+    font-size: var(--t-xl);
     letter-spacing: 0.06em;
   }
   .sub {
     color: #9aa79d;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .controls {
     display: flex;
@@ -366,7 +366,7 @@
   }
   button {
     font: inherit;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     padding: 0.3rem 0.6rem;
     color: #e9efe9;
     background: #18211b;
@@ -382,7 +382,7 @@
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     color: #9aa79d;
   }
   .seed input {
@@ -395,7 +395,7 @@
   }
   .readout {
     font-variant-numeric: tabular-nums;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     color: #9aa79d;
   }
   .stage {
@@ -416,7 +416,7 @@
     padding: 0.55rem 0.7rem;
     background: rgba(10, 14, 11, 0.82);
     border-left: 3px solid #e8c547;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     line-height: 1.35;
     pointer-events: none;
   }
@@ -433,12 +433,12 @@
   }
   .bug b {
     margin-left: 0.3rem;
-    font-size: 1.05rem;
+    font-size: var(--t-lg);
   }
   .bug i {
     margin-left: 0.2rem;
     font-style: normal;
-    font-size: 0.6rem;
+    font-size: var(--t-xs);
     color: #e8c547;
   }
   .bug .clock {
@@ -453,7 +453,7 @@
     padding: 0.55rem 0.7rem;
     background: rgba(10, 14, 11, 0.92);
     border-left: 3px solid #e8c547;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     line-height: 1.5;
   }
   .decision button {
@@ -465,7 +465,7 @@
   }
   .situation {
     font-weight: 800;
-    font-size: 0.95rem;
+    font-size: var(--t-md);
     letter-spacing: 0.02em;
     margin-bottom: 0.2rem;
   }
@@ -477,7 +477,7 @@
     display: inline-block;
     width: 2.2rem;
     font-weight: 700;
-    font-size: 0.7rem;
+    font-size: var(--t-xs);
   }
   .feed {
     margin: 0.35rem 0 0;

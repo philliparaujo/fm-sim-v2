@@ -5,6 +5,8 @@
   // and the hall of fame (P5).
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
+  import Confirm from "../components/Confirm.svelte";
+  import Ovr from "../components/Ovr.svelte";
   import TeamLogo from "../components/TeamLogo.svelte";
   import { League, Session, ink, parse, type Team } from "../lib/league";
   import { deleteRun, listHall, listRuns, loadRun, newSlot, removeHall, type HallEntry, type RunSlot } from "../lib/store";
@@ -85,35 +87,28 @@
     }
   }
 
-  async function remove(id: number) {
-    if (!confirm("Delete this run? This can't be undone.")) return;
-    await deleteRun(id);
-    await refresh();
-  }
-
-  async function removeAll() {
-    if (!confirm(`Delete all ${runs.length} saved runs? This can't be undone.`)) return;
-    for (const r of runs) await deleteRun(r.id);
-    await refresh();
-  }
-
-  async function forget(id: number | undefined) {
-    if (id === undefined || !confirm("Remove this season from the hall of fame?")) return;
-    await removeHall(id);
-    await refresh();
-  }
-
-  async function forgetAll() {
-    if (!confirm(`Clear all ${hall.length} seasons from the hall of fame? This can't be undone.`)) return;
-    await removeHall();
-    await refresh();
-  }
-
-  const strategy: Record<string, string> = {
-    BestAvailable: "Best available",
-    Positional: "Fills needs",
-    Value: "Premium positions",
+  /** What's about to be deleted, waiting for a yes. */
+  let asking = $state<{ title: string; what: string; yes: string; act: () => Promise<void> } | null>(null);
+  const ask = (title: string, what: string, yes: string, act: () => Promise<void>) => {
+    asking = {
+      title,
+      what,
+      yes,
+      act: async () => {
+        await act();
+        await refresh();
+      },
+    };
   };
+  const remove = (id: number, name: string) => ask("Delete this run?", `Your season with ${name} goes for good.`, "Delete the run", () => deleteRun(id));
+  const removeAll = () =>
+    ask("Delete every saved run?", `All ${runs.length} go for good.`, `Delete all ${runs.length}`, async () => {
+      for (const r of runs) await deleteRun(r.id);
+    });
+  const forget = (id: number | undefined, name: string) => {
+    if (id !== undefined) ask("Remove this season?", `The ${name} season leaves the hall of fame for good.`, "Remove it", () => removeHall(id));
+  };
+  const forgetAll = () => ask("Clear the hall of fame?", `All ${hall.length} seasons go for good.`, `Clear all ${hall.length}`, () => removeHall());
 
   onMount(() => {
     void refresh();
@@ -125,7 +120,6 @@
   <header>
     <div class="sound"><AudioControls /></div>
     <h1 class="bc">FM <span>SIM</span></h1>
-    <p class="muted">Draft a team. Coach it through a season. Watch every snap.</p>
   </header>
 
   {#if error}<p class="error">{error}</p>{/if}
@@ -177,7 +171,6 @@
           ><input type="checkbox" bind:checked={fatigue} /> Fatigue and rotation</label
         >
       </div>
-      <p class="muted small">Pick your team, or just watch. {empty ? `Every team drafts its whole roster, ${rounds + options.emptyRounds} players.` : "Rosters are filled by the draft that follows."}</p>
       <div class="teams">
         {#each teams as t (t.id)}
           <button
@@ -188,9 +181,8 @@
             style:border-color={t.colors[1]}
             onclick={() => (pick = t.id)}
           >
-            <span class="crest"><TeamLogo team={t} /><b class="bc">{t.abbr}</b></span>
+            <span class="crest"><TeamLogo team={t} /><b class="bc">{t.abbr}</b>{#if !empty}<span class="ovr" title="Before the draft"><Ovr ovr={t.strength} size="0.95rem" /></span>{/if}</span>
             <span>{t.name}</span>
-            <small>{strategy[t.strategy] ?? t.strategy}{empty ? "" : ` · base ${Math.round(t.strength)}`}</small>
           </button>
         {/each}
       </div>
@@ -211,17 +203,16 @@
           {#if runs.length}<button class="clear" onclick={removeAll}>Clear all</button>{/if}
         </h2>
         {#each runs as r (r.id)}
-          <div class="run">
+          <div class="run" title="Seed {r.seed}, saved {new Date(r.updated).toLocaleDateString()}">
             <i style:background="linear-gradient(135deg, {r.colors[0]} 50%, {r.colors[1]} 50%)"></i>
             <div>
-              <b>{r.teamName}</b>
+              <b>{r.teamName}</b> {@render leagueSize(r.teams)}
               <div class="muted small">
-                {r.label}{r.record ? ` · ${r.record[0]}-${r.record[1]}${r.record[2] ? `-${r.record[2]}` : ""}` : ""} · seed {r.seed} ·
-                {new Date(r.updated).toLocaleDateString()}
+                {r.label}{r.record ? ` · ${r.record[0]}-${r.record[1]}${r.record[2] ? `-${r.record[2]}` : ""}` : ""}
               </div>
             </div>
             <button class="primary" onclick={() => resume(r.id)}>Continue</button>
-            <button onclick={() => remove(r.id)} aria-label="Delete run">✕</button>
+            <button onclick={() => remove(r.id, r.teamName)} aria-label="Delete run">✕</button>
           </div>
         {:else}
           <p class="muted small">No saved runs yet.</p>
@@ -234,26 +225,43 @@
           {#if hall.length}<button class="clear" onclick={forgetAll}>Clear all</button>{/if}
         </h2>
         {#each hall as h (h.id)}
-          <div class="hall">
+          <div class="hall" title="Seed {h.seed}, finished {new Date(h.date).toLocaleDateString()}">
             <i style:background="linear-gradient(135deg, {h.colors[0]} 50%, {h.colors[1]} 50%)"></i>
             <div>
-              <b>{h.teamName}</b> <span class="muted">{h.record}</span>
-              <div class="finish" class:champ={h.finish === "Champions"}>{h.finish}{h.finish === "Champions" ? " 🏆" : ` · champion: ${h.champion}`}</div>
-              {#each h.honors as honor (honor)}<div class="muted small">{honor}</div>{/each}
-              <div class="muted small">seed {h.seed} · {new Date(h.date).toLocaleDateString()}</div>
+              <b>{h.teamName}</b> <span class="muted">{h.record}</span> {@render leagueSize(h.teams)}
+              <div class="finish" class:champ={h.finish === "Champions"}>{h.finish}{h.finish === "Champions" ? " 🏆" : ``}</div>
+              {#if h.honors.length}<div class="muted small" title={h.honors.join("\n")}>{h.honors.length} award{h.honors.length > 1 ? "s" : ""}</div>{/if}
             </div>
-            <button onclick={() => forget(h.id)} aria-label="Remove from the hall of fame">✕</button>
+            <button onclick={() => forget(h.id, h.teamName)} aria-label="Remove from the hall of fame">✕</button>
           </div>
         {:else}
           <p class="muted small">Finish a season to enter the hall.</p>
         {/each}
       </section>
-      <p class="small"><a href="?viewer=1">Debug viewer</a> (an exhibition game with every overlay)</p>
     </div>
   </div>
 </div>
 
+{#snippet leagueSize(n: number | undefined)}
+  {#if n}<span class="size">{n} teams</span>{/if}
+{/snippet}
+
+{#if asking}
+  {@const a = asking}
+  <Confirm title={a.title} yes={a.yes} onyes={() => void a.act()} onclose={() => (asking = null)}>{a.what}</Confirm>
+{/if}
+
 <style>
+  .size {
+    padding: 0 0.35rem;
+    font-size: var(--t-xs);
+    white-space: nowrap;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+  }
+  .crest .ovr {
+    margin-left: auto;
+  }
   .title {
     min-height: 100%;
   }
@@ -286,7 +294,7 @@
   }
   h2 {
     margin: 0 0 0.6rem;
-    font-size: 1.2rem;
+    font-size: var(--t-xl);
     color: var(--gold);
   }
   .cols {
@@ -311,7 +319,7 @@
     width: 7rem;
   }
   .settings {
-    margin-top: 0.5rem;
+    margin: 0.5rem 0 0.8rem;
   }
   .check {
     display: flex;
@@ -340,12 +348,8 @@
     gap: 0.4rem;
   }
   .pennant b {
-    font-size: 1.4rem;
+    font-size: var(--t-2xl);
     line-height: 1;
-  }
-  .pennant small {
-    opacity: 0.85;
-    font-size: 0.7rem;
   }
   .pennant.chosen {
     outline: 3px solid var(--gold);
@@ -359,11 +363,11 @@
   .go {
     flex: 2 1 14rem;
     padding: 0.6rem;
-    font-size: 1rem;
+    font-size: var(--t-md);
   }
   .go.watch {
     flex: 1 1 10rem;
-    font-size: 0.9rem;
+    font-size: var(--t-md);
   }
   .run,
   .hall {
@@ -395,17 +399,17 @@
   .hall-head .clear {
     margin-left: auto;
     font-family: inherit;
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
   }
   .finish {
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
   }
   .finish.champ {
     color: var(--gold);
     font-weight: 700;
   }
   .small {
-    font-size: 0.78rem;
+    font-size: var(--t-xs);
   }
   .error {
     color: #ff8a7a;

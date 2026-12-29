@@ -63,7 +63,7 @@
     justify-items: end;
   }
   .pts {
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     color: #c9d2cb;
     white-space: nowrap;
   }
@@ -76,10 +76,10 @@
     min-width: 0;
   }
   .what .muted {
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
   }
   small {
-    font-size: 0.78rem;
+    font-size: var(--t-xs);
     color: #c9d2cb;
   }
 </style>

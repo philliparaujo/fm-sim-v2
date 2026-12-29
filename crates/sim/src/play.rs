@@ -621,6 +621,8 @@ pub struct Play {
     /// was double-teamed at some point.
     pub(crate) rushers: u32,
     pub(crate) top_rusher: Option<usize>,
+    /// How many the defense's call sent at the snap, on a pass or a run.
+    pub(crate) sent: u8,
     pub(crate) doubled: u32,
     /// The same for run blocks on a run play: engaged, and shed in the window.
     run_engaged: u32,
@@ -902,6 +904,7 @@ impl Play {
             past_block: 0,
             rushers: 0,
             top_rusher: None,
+            sent: 0,
             doubled: 0,
             run_engaged: 0,
             run_shed: 0,
@@ -1628,6 +1631,9 @@ impl Play {
             self.players.vel[man] = Vec2::new(0.0, side * JET_SPEED);
         }
         coverage::press(self);
+        self.sent = DEFENSE
+            .filter(|&d| matches!(self.job[d], Job::Rush { .. }))
+            .count() as u8;
         if self.is_pass() {
             self.count_rushers();
         }
@@ -2365,7 +2371,15 @@ impl Play {
         let mut spot = self.players.pos[h];
         spot.y = spot.y.clamp(0.0, FIELD_WIDTH);
         let offense_carrier = Side::of(h) == Side::Offense;
-        if offense_carrier && self.is_pass() && self.phase == Phase::Backfield && h == self.qb {
+        let dropback =
+            offense_carrier && self.is_pass() && self.phase == Phase::Backfield && h == self.qb;
+        if dropback && spot.x > self.los_x() {
+            // He fell past the line: a run, not a sack.
+            if !self.scramble {
+                self.scramble = true;
+                self.event(EventKind::Scramble { passer: h as u8 });
+            }
+        } else if dropback {
             self.event(EventKind::Sack {
                 passer: h as u8,
                 by: d as u8,

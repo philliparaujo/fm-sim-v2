@@ -18,6 +18,8 @@ export type RunSlot = {
   /** "Week 5", "Draft", "Season over". */
   label: string;
   record: [number, number, number] | null;
+  /** How many teams are in the league (missing in older saves: read from `data`). */
+  teams?: number;
   updated: number;
   /** `League.save()`. */
   data: string;
@@ -32,6 +34,8 @@ export type HallEntry = {
   date: number;
   teamName: string;
   colors: [string, string];
+  /** How many teams were in the league (missing in older entries). */
+  teams?: number;
   record: string;
   /** "Champions", "Lost in the final", "Lost in the semifinals", "Missed the playoffs". */
   finish: string;
@@ -69,10 +73,19 @@ async function store(name: "runs" | "hall", mode: IDBTransactionMode): Promise<I
   return (await db()).transaction(name, mode).objectStore(name);
 }
 
+/** The league's size, from its save. */
+function sizeOf(data: string): number | undefined {
+  try {
+    return (JSON.parse(data) as { teams?: unknown[] }).teams?.length;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function listRuns(): Promise<Omit<RunSlot, "data">[]> {
   const all = await request((await store("runs", "readonly")).getAll() as IDBRequest<RunSlot[]>);
   return all
-    .map(({ data: _data, ...meta }) => meta)
+    .map(({ data, ...meta }) => ({ ...meta, teams: meta.teams ?? sizeOf(data) }))
     .sort((a, b) => b.updated - a.updated);
 }
 
@@ -99,7 +112,13 @@ async function allHall(): Promise<HallEntry[]> {
 }
 
 export async function listHall(): Promise<HallEntry[]> {
-  return (await allHall()).filter((e) => !e.removed).sort((a, b) => b.date - a.date);
+  const [all, runs] = await Promise.all([allHall(), listRuns()]);
+  // An older entry's league is in its run, if that's still saved.
+  const size = (e: HallEntry) => e.teams ?? runs.find((r) => r.id === e.slot && r.seed === e.seed)?.teams;
+  return all
+    .filter((e) => !e.removed)
+    .map((e) => ({ ...e, teams: size(e) }))
+    .sort((a, b) => b.date - a.date);
 }
 
 /** Takes runs out of the hall: all of them, or the one with `id`. They stay

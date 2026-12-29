@@ -75,8 +75,9 @@ pub struct Snap {
     /// The passer (or QB), and the target or ball carrier.
     pub passer: u16,
     pub player: u16,
-    /// Pass plays: how many rushed at the snap (0: not recorded), and
-    /// whether the best of them was double-teamed.
+    /// How many the defense sent at the snap (0: not recorded, as on runs
+    /// in games from before they were counted), and on pass plays whether
+    /// the best of them was double-teamed.
     pub rushers: u8,
     pub doubled: bool,
 }
@@ -174,7 +175,7 @@ impl Snap {
             thrown,
             passer: id(passer),
             player: id(player),
-            rushers: play.rushers.count_ones().min(7) as u8,
+            rushers: play.sent.min(7),
             doubled: play
                 .top_rusher
                 .is_some_and(|d| play.doubled & (1 << d) != 0),
@@ -568,6 +569,7 @@ mod tests {
             );
             assert_eq!((x.rushers, x.doubled), (y.rushers, y.doubled));
             assert_eq!(x.numbers().len(), Snap::FIELDS.len());
+            assert!((2..=7).contains(&x.rushers), "every snap has its rush");
         }
         for (t, s) in b.stats.iter().enumerate() {
             let of = |f: &dyn Fn(&Snap) -> bool| {

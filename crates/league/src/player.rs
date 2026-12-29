@@ -197,6 +197,23 @@ impl Player {
         })
     }
 
+    /// His OVR before rounding as he was drafted: his ratings at the
+    /// season's start, at the position he came in at.
+    pub fn drafted_ovr_exact(&self) -> f32 {
+        let (position, style) = self.came_in_at();
+        let body = Body {
+            position,
+            style,
+            ..self.body()
+        };
+        ratings::ovr_exact(&body, &self.start_ratings().unwrap_or(self.ratings))
+    }
+
+    /// The position (and line build) he came in at.
+    pub fn came_in_at(&self) -> (Position, Option<Style>) {
+        self.natural.unwrap_or((self.position, self.style))
+    }
+
     /// His OVR if he played `position` (and line build).
     pub fn ovr_at(&self, position: Position, style: Option<Style>) -> u8 {
         let body = Body {

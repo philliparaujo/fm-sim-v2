@@ -59,8 +59,8 @@
       if (used.has(p.group)) continue;
       used.add(p.group);
       const line = lines.get(p.id);
-      // Linemen's lines are empty: they get their rank instead.
-      const shown = line && line.games > 0 ? statLine(line) : "";
+      // A starter with no stats yet gets his rank instead.
+      const shown = line && line.games > 0 ? statLine(line, p.position) : "";
       stars.push({ player: p, about: shown || `Better than ${p.pct}% of ${p.group}s` });
     }
     return {
@@ -86,7 +86,7 @@
   import { onMount } from "svelte";
   import TeamLogo from "./TeamLogo.svelte";
   import Ovr from "./Ovr.svelte";
-  import { ink, ordinal, rankColor } from "../lib/league";
+  import { ink, ordinal } from "../lib/league";
 
   type Props = {
     session: Session;
@@ -110,8 +110,6 @@
   /** Card k: 0 the matchup, 1 the away team, 2 home. */
   let card = $state(0);
   let timer = 0;
-
-  const rankTier = (rank: number) => rankColor(count > 1 ? (100 * (count - rank)) / (count - 1) : 50);
 
   function next() {
     window.clearTimeout(timer);
@@ -154,7 +152,7 @@
                 {@const s = sides[k]}
                 {@const r = s.ranks[key]}
                 <span class="val" class:left={k === 1}>
-                  <Ovr ovr={s.team.ovr[key]} tier={rankTier(r)} size="1.15rem" />
+                  <Ovr ovr={s.team.ovr[key]} size="1.15rem" />
                   <small>{ordinal(r)}</small>
                 </span>
                 {#if k === 1}<span class="label">{label}</span>{/if}
@@ -187,7 +185,7 @@
           <div class="unit">
             <span class="label">Best unit</span>
             <b>{unitName(s.unit.group)}</b>
-            <Ovr ovr={s.unit.ovr} tier={rankTier(s.unit.rank)} size="1rem" />
+            <Ovr ovr={s.unit.ovr} size="1rem" />
             <small>{ordinal(s.unit.rank)} of {count}</small>
           </div>
         {/if}
@@ -229,7 +227,7 @@
     padding: 0.2rem 0.8rem;
     background: var(--gold);
     color: #111;
-    font-size: 1rem;
+    font-size: var(--t-md);
     text-align: center;
     letter-spacing: 0.08em;
   }
@@ -251,10 +249,10 @@
     line-height: 1;
   }
   .teams .name {
-    font-size: 1.05rem;
+    font-size: var(--t-lg);
   }
   .teams .rec {
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     opacity: 0.85;
   }
   .at {
@@ -263,7 +261,7 @@
     padding: 0 0.8rem;
     background: #111;
     color: var(--muted);
-    font-size: 1.2rem;
+    font-size: var(--t-xl);
   }
   .tale {
     background: rgba(15, 18, 16, 0.94);
@@ -278,7 +276,7 @@
   .tale .label {
     text-align: center;
     color: var(--muted);
-    font-size: 0.9rem;
+    font-size: var(--t-md);
   }
   .tale .val {
     display: flex;
@@ -291,7 +289,7 @@
   .tale small,
   .unit small {
     color: var(--muted);
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .strip {
     display: flex;
@@ -301,23 +299,23 @@
     box-shadow: 0 6px 20px #000a;
   }
   .strip .abbr {
-    font-size: 2rem;
+    font-size: var(--t-3xl);
     font-weight: 800;
     line-height: 1;
   }
   .strip .name {
     display: flex;
     flex-direction: column;
-    font-size: 1.05rem;
+    font-size: var(--t-lg);
     line-height: 1.1;
   }
   .strip .name small {
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     opacity: 0.85;
   }
   .strip .title {
     margin-left: auto;
-    font-size: 0.9rem;
+    font-size: var(--t-md);
     letter-spacing: 0.08em;
     opacity: 0.9;
   }
@@ -338,14 +336,14 @@
     line-height: 1.15;
   }
   .who b {
-    font-size: 1.15rem;
+    font-size: var(--t-lg);
   }
   .pos {
     color: var(--muted);
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .what {
-    font-size: 0.9rem;
+    font-size: var(--t-md);
     text-transform: none;
     letter-spacing: 0;
   }
@@ -359,7 +357,7 @@
   }
   .unit .label {
     color: var(--gold);
-    font-size: 0.85rem;
+    font-size: var(--t-sm);
     letter-spacing: 0.06em;
   }
   .foot {
@@ -402,7 +400,7 @@
     }
     .what {
       grid-column: 2;
-      font-size: 0.8rem;
+      font-size: var(--t-sm);
     }
     .strip .title {
       display: none;

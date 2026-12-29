@@ -1,31 +1,49 @@
 <script lang="ts">
-  // The analytics tab: what the snaps of the season say (`lib/analytics`).
-  // One row of filters (team, its offense or defense, pass or run, down,
-  // coverage, pass rush) scopes everything under it: the advanced numbers
+  // The analytics page. On top, the team's record and its unit scores over
+  // the whole
+  // regular season (`lib/units`), whatever the filters. Then what the snaps
+  // of the season say (`lib/analytics`). One row of filters (the team, its offense or defense, down,
+  // man or zone, pass rush) scopes everything under it: the advanced numbers
   // with the league's average and the team's rank, the plays called and what
-  // they gained (or the same by type of play, coverage, passer, runner or
+  // they gained (or the same by type of play, man or zone, passer, runner or
   // receiver), the play picked
   // from that table drawn up with how it has done, and charts of where the
-  // throws and runs went.
+  // throws and runs went. It opens on the few numbers that say the most;
+  // "Every number" adds the rest.
   import PlayDiagram from "../components/PlayDiagram.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
+  import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { commonest, conceptInfo, conceptKey, groupBy, playbook, playType, readSnaps, tally, type RunInfo, type Snap, type Tally } from "../lib/analytics";
-  import { after, type Session } from "../lib/league";
+  import { commonest, conceptInfo, conceptKey, groupBy, inMan, playbook, playType, readSnaps, tally, type RunInfo, type Snap, type Tally } from "../lib/analytics";
+  import UnitDetail from "../components/UnitDetail.svelte";
+  import UnitTiles from "../components/UnitTiles.svelte";
+  import { after, record, type Session } from "../lib/league";
+  import { readUnits, type Unit } from "../lib/units";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
   const PASS = "#3987e5";
   const RUN = "#d95926";
   const book = playbook();
+  /** Every number, column and chart rather than the main ones: remembered. */
+  let full = $state(localStorage.getItem("fm-sim-analytics") === "all");
+  function setFull(on: boolean) {
+    full = on;
+    localStorage.setItem("fm-sim-analytics", on ? "all" : "main");
+  }
+  /** What shows without it. */
+  const MAIN: (keyof Tally | "share")[] = [
+    ...(["completion", "perDropback", "passSuccess", "passExplosive", "interception", "sack", "pressure"] as const),
+    ...(["perCarry", "beforeContact", "afterContact", "runSuccess", "stuffed", "runExplosive", "runFumble"] as const),
+  ];
+  const MAIN_COLS: (keyof Tally | "share")[] = ["plays", "share", "average", "success", "explosive", "completion", "perAttempt", "interception", "sack", "stuffed"];
 
   // ---- Filters ----
   // svelte-ignore state_referenced_locally
   let team = $state(session.human);
   let side = $state<"offense" | "defense">("offense");
-  let kind = $state<"all" | "pass" | "run">("all");
   let when = $state("");
-  let coverage = $state(-1);
+  let coverage = $state<"" | "man" | "zone">("");
   let rush = $state<"" | "few" | "blitz">("");
   let playoffs = $state(false);
 
@@ -45,13 +63,17 @@
   const pool = $derived.by(() => {
     const fits = SITUATIONS.find(([k]) => k === when)?.[2] ?? (() => true);
     return all.filter(
-      (s) => !!s.playoff === playoffs && (kind === "all" || !!s.pass === (kind === "pass")) && (coverage < 0 || s.coverage === coverage) &&
-        // The pass rush is only counted on dropbacks: runs aren't filtered by it.
-        (!rush || !s.pass || (s.rushers > 0 && s.rushers >= 5 === (rush === "blitz"))) &&
+      (s) => !!s.playoff === playoffs && (!coverage || inMan(s) === (coverage === "man")) &&
+        // (0 rushers: a run in a game from before they were counted on runs.)
+        (!rush || (s.rushers > 0 && s.rushers >= 5 === (rush === "blitz"))) &&
         fits(s),
     );
   });
   const mine = $derived(team < 0 ? pool : pool.filter((s) => s[side] === team));
+
+  // ---- Unit scores ----
+  const units = $derived(after(rev, () => readUnits(session)));
+  let unit = $state<Unit | null>(null);
 
   // ---- The advanced numbers ----
   type Stat = {
@@ -151,17 +173,18 @@
     aco: { key: "afterContact", label: "YACO", title: "Yards after contact, a run", digits: 1 },
     stf: { key: "stuffed", label: "Stuff", title: "Runs for no gain or a loss", pct: true },
   };
-  const cols = $derived.by((): Col[] => {
+  const every = $derived.by((): Col[] => {
     if (by === "passers") return [{ ...C.calls, label: "Drop", title: "Dropbacks" }, C.cmp, C.ypa, C.suc, C.exp, C.int, C.sack, C.prs, C.blz, C.ttt, C.adot, C.yac, C.scr];
     if (by === "runners") return [{ ...C.calls, label: "Att", title: "Carries" }, { ...C.share, title: "Share of his team's carries" }, C.avg, C.med, C.suc, C.exp, C.stf, C.ybc, C.aco, C.td, C.to];
     if (by === "receivers") return [{ ...C.calls, label: "Tgt", title: "Targets" }, { ...C.share, title: "Share of his team's targets" }, C.cmp, C.ypa, C.suc, C.exp, C.adot, C.yac, C.td, C.int];
     const passing = [C.cmp, C.sack, C.ttt, C.adot, C.yac];
     const running = [C.stf, C.ybc, C.aco];
     if (by === "coverages") {
-      return [C.calls, C.share, C.suc, C.exp, C.td, C.to, ...(kind === "run" ? [] : [C.net, C.cmp, C.ypa, C.int, C.sack, C.prs, C.blz]), ...(kind === "pass" ? [] : [C.ypc, C.stf, C.ybc])];
+      return [C.calls, C.share, C.suc, C.exp, C.td, C.to, C.net, C.cmp, C.ypa, C.int, C.sack, C.prs, C.blz, C.ypc, C.stf, C.ybc];
     }
-    return [C.calls, C.share, C.avg, C.med, C.suc, C.exp, C.td, C.to, ...(kind === "run" ? [] : passing), ...(kind === "pass" ? [] : running)];
+    return [C.calls, C.share, C.avg, C.med, C.suc, C.exp, C.td, C.to, ...passing, ...running];
   });
+  const cols = $derived(every.filter((c) => full || MAIN_COLS.includes(c.key)));
   const groups = $derived.by((): Row[] => {
     if (by === "plays") {
       return [...groupBy(mine, conceptKey)].map(([key, list]) => {
@@ -173,10 +196,10 @@
       return [...groupBy(mine, playType)].map(([name, list]) => ({ key: (list[0].pass ? "p" : "r") + name, name, note: "", team: -1, t: tally(list), share: (100 * list.length) / mine.length }));
     }
     if (by === "coverages") {
-      return [...groupBy(mine, (s) => s.coverage)].map(([k, list]) => ({
-        key: String(k),
-        name: book.coverages[k],
-        note: book.man[k] ? (book.coverages[k].includes("Man") ? "" : "Man") : "Zone",
+      return [...groupBy(mine, inMan)].map(([man, list]) => ({
+        key: String(man),
+        name: man ? "Man" : "Zone",
+        note: "",
         team: -1,
         t: tally(list),
         share: (100 * list.length) / mine.length,
@@ -228,7 +251,7 @@
     const cut = (get: (s: Snap) => number, name: (k: number) => string): [string, Snap[]][] =>
       [...groupBy(shown.list, get)].sort((a, b) => b[1].length - a[1].length).map(([k, l]) => [name(k), l]);
     return [
-      ["Against", cut((s) => s.coverage, (k) => book.coverages[k])],
+      ["Against", cut((s) => Number(inMan(s)), (k) => (k ? "Man" : "Zone"))],
       ["Down", cut((s) => s.down, (k) => ["", "1st", "2nd", "3rd", "4th"][k]).sort((a, b) => a[0].localeCompare(b[0]))],
       ["From", cut((s) => s.formation, (k) => book.formations[k]).slice(0, 6)],
     ];
@@ -319,7 +342,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each stats as s (s.key)}
+        {#each stats.filter((s) => full || MAIN.includes(s.key)) as s (s.key)}
           {@const r = team < 0 ? null : rank(s)}
           <tr title={s.title}>
             <td class="left">{s.label}</td>
@@ -336,57 +359,43 @@
 {/snippet}
 
 <div class="table page">
+  <div class="bar top">
+    <TeamPicker {session} bind:value={team} all="Whole league" />
+    {#if team >= 0}<b class="bc rec">{record(session.teams[team].record)}</b>{/if}
+    <button class="every" aria-pressed={full} onclick={() => setFull(!full)}>{full ? "Main numbers" : "Every number"}</button>
+  </div>
+  {#if team >= 0}<UnitTiles {session} {units} {team} onunit={(u) => (unit = u)} />{/if}
   <div class="bar">
-    <select bind:value={team} aria-label="Team">
-      <option value={-1}>Whole league</option>
-      {#each session.teams as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
-    </select>
     {#if team >= 0}
       <span class="seg">
         <button class:active={side === "offense"} onclick={() => (side = "offense")}>Offense</button>
         <button class:active={side === "defense"} onclick={() => (side = "defense")} title="What offenses did against it">Defense</button>
       </span>
     {/if}
-    <span class="seg">
-      <button class:active={kind === "all"} onclick={() => (kind = "all")}>All plays</button>
-      <button class:active={kind === "pass"} onclick={() => (kind = "pass")}>Passes</button>
-      <button class:active={kind === "run"} onclick={() => (kind = "run")}>Runs</button>
-    </span>
     <select bind:value={when} aria-label="Situation">
       {#each SITUATIONS as [k, label] (k)}<option value={k}>{label}</option>{/each}
     </select>
     <select bind:value={coverage} aria-label="Coverage">
-      <option value={-1}>Any coverage</option>
-      {#each book.coverages as c, k (k)}<option value={k}>{c}</option>{/each}
+      <option value="">Any coverage</option>
+      <option value="man">Man</option>
+      <option value="zone">Zone</option>
     </select>
-    <select bind:value={rush} aria-label="Pass rush" title="How many rushed the passer. Dropbacks only: runs are all kept">
-      <option value="">Any pass rush</option>
+    <select bind:value={rush} aria-label="Pass rush" title="How many the defense sent, on passes and runs. Runs in games played before this was counted are left out">
+      <option value="">Any rush</option>
       <option value="few">4 or fewer rushers</option>
       <option value="blitz">Blitz (5 or more)</option>
     </select>
     <label class="small"><input type="checkbox" bind:checked={playoffs} /> Playoffs</label>
-    <span class="muted small">{mine.length.toLocaleString()} plays{team >= 0 && side === "defense" ? " against" : ""}</span>
   </div>
 
   {#if mine.length === 0}
     <p class="felt-panel muted">
-      {all.length === 0 ? "No plays yet. They're logged from every game from now on; games already played before this tab existed aren't in it." : "No plays fit those filters."}
+      {all.length === 0 ? "No plays yet." : "No plays fit those filters."}
     </p>
   {:else}
     <div class="grid two">
-      {#if kind !== "run"}{@render numbers("Passing", PASS_STATS)}{/if}
-      {#if kind !== "pass"}{@render numbers("Rushing", RUN_STATS)}{/if}
-      <section class="felt-panel">
-        <h3 class="bc">Yards gained</h3>
-        {#if kind !== "run"}
-          <p class="cap"><i class="key" style:background={PASS}></i>Dropbacks: average {show(total.perDropback, { digits: 1 })}</p>
-          {@render bars(mine.filter((s) => s.pass), PASS, "Dropbacks")}
-        {/if}
-        {#if kind !== "pass"}
-          <p class="cap"><i class="key" style:background={RUN}></i>Runs: average {show(total.perCarry, { digits: 1 })}, median {show(total.runMedian, { digits: 1 })}</p>
-          {@render bars(runs, RUN, "Runs")}
-        {/if}
-      </section>
+      {@render numbers("Passing", PASS_STATS)}
+      {@render numbers("Rushing", RUN_STATS)}
     </div>
 
     <div class="grid main">
@@ -396,7 +405,7 @@
             <span class="seg">
               <button class:active={by === "plays"} onclick={() => (by = "plays")}>Plays called</button>
               <button class:active={by === "types"} onclick={() => (by = "types")}>Types of play</button>
-              <button class:active={by === "coverages"} onclick={() => (by = "coverages")}>Coverages</button>
+              <button class:active={by === "coverages"} onclick={() => (by = "coverages")}>Man and zone</button>
               <button class:active={by === "passers"} onclick={() => (by = "passers")}>Passers</button>
               <button class:active={by === "runners"} onclick={() => (by = "runners")}>Runners</button>
               <button class:active={by === "receivers"} onclick={() => (by = "receivers")}>Receivers</button>
@@ -404,14 +413,13 @@
             <select bind:value={atLeast} aria-label="At least">
               {#each [1, 5, 20, 50, 100] as n (n)}<option value={n}>{n === 1 ? "All" : `${n} or more`}</option>{/each}
             </select>
-            {#if by === "plays"}<span class="muted small">Click a play to see it drawn up.</span>{/if}
           </div>
           <div class="scroll">
-            <table class="stats sortable">
+            <table class="stats">
               <thead>
                 <tr>
-                  <th class="left" onclick={() => sortBy("name")}>{by === "plays" ? "Play" : by === "types" ? "Type" : by === "coverages" ? "Coverage" : "Player"}{arrow("name")}</th>
-                  {#each cols as c (c.key)}<th title={c.title} onclick={() => sortBy(c.key)}>{c.label}{arrow(c.key)}</th>{/each}
+                  <th class="left"><button class="sort" onclick={() => sortBy("name")}>{by === "plays" ? "Play" : by === "types" ? "Type" : by === "coverages" ? "Coverage" : "Player"}{arrow("name")}</button></th>
+                  {#each cols as c (c.key)}<th title={c.title}><button class="sort" onclick={() => sortBy(c.key)}>{c.label}{arrow(c.key)}</button></th>{/each}
                 </tr>
               </thead>
               <tbody>
@@ -439,85 +447,78 @@
         </section>
 
       <div class="grid charts">
-        {#if kind !== "run"}
-          <section class="felt-panel">
-            <h3 class="bc">Where the throws went</h3>
-            <div class="zones">
-              {#each zones as row (row.depth)}
-                <span class="depth muted">{row.depth}</span>
-                {#each row.cells as z (z.name)}
-                  <div
-                    class="zone"
-                    role="presentation"
-                    style:background="rgba(57, 135, 229, {0.08 + 0.72 * Math.min(1, z.t.attempts / Math.max(1, throws.length) / 0.3)})"
-                    onpointerenter={(e) => hover(e, `${row.depth}, ${z.name.toLowerCase()}: ${z.t.completions} of ${z.t.attempts}, ${Math.round(z.t.yards)} yards, ${show(z.t.touchdown, { pct: true })} TD, ${show(z.t.interception, { pct: true })} INT`)}
-                    onpointerleave={leave}
-                  >
-                    <b>{show(z.t.perAttempt, { digits: 1 })}</b>
-                    <span>{z.t.completions}/{z.t.attempts}</span>
-                  </div>
-                {/each}
-              {/each}
-              <span></span>
-              {#each SIDES as [name] (name)}<span class="muted side">{name}</span>{/each}
-            </div>
-            <p class="cap muted">Yards an attempt, and catches of throws. Bluer: more of the throws.</p>
-          </section>
-          {#if throws.length <= DOTS}
-            <section class="felt-panel">
-              <h3 class="bc">Every throw</h3>
-              <svg class="throws" viewBox="-27 -45 54 53" role="img" aria-label="Every throw by where it was aimed">
-                {#each [0, 10, 20, 30, 40] as d (d)}
-                  <line x1="-27" x2="27" y1={-d} y2={-d} class:los={d === 0} />
-                  <text x="-26.5" y={-d - 0.4}>{d === 0 ? "Line" : d}</text>
-                {/each}
-                {#each throws as s, k (k)}
-                  <g
-                    class={outcome(s)}
-                    role="presentation"
-                    onpointerenter={(e) =>
-                      hover(
-                        e,
-                        `${conceptInfo(conceptKey(s)).name}: ${session.name(s.passer)} to ${session.name(s.player)}. ${outcome(s)}${s.complete ? ` for ${Math.round(s.yards)}` : ""}${s.touchdown && s.complete ? ", touchdown" : ""}. Week ${s.week + 1}, ${ord(s.down)} and ${s.distance}`,
-                      )}
-                    onpointerleave={leave}
-                  >
-                    <circle cx={px(s)} cy={py(s)} r="1.1" fill="transparent" stroke="none" />
-                    {#if s.complete}<circle cx={px(s)} cy={py(s)} r="0.5" />{:else if s.interception}<path d="M{px(s)} {py(s) - 0.85}l0.8 1.4h-1.6z" />{:else}<path d="M{px(s) - 0.4} {py(s) - 0.4}l0.8 0.8m0 -0.8l-0.8 0.8" />{/if}
-                  </g>
-                {/each}
-              </svg>
-              <p class="cap legend">
-                <svg viewBox="-1 -1 2 2" class="Caught"><circle r="0.7" /></svg>Caught
-                <svg viewBox="-1 -1 2 2" class="Incomplete"><path d="M-0.6 -0.6l1.2 1.2m0 -1.2l-1.2 1.2" /></svg>Incomplete
-                <svg viewBox="-1 -1 2 2" class="Intercepted"><path d="M0 -0.8l0.8 1.5h-1.6z" /></svg>Intercepted
-                <span class="muted">Where the ball was aimed, from the snap.</span>
-              </p>
-            </section>
-          {/if}
-        {/if}
-        {#if kind !== "pass"}
-          <section class="felt-panel">
-            <h3 class="bc">Where the runs went</h3>
-            <div class="bars gaps">
-              {#each gapRuns as g (`${g.gap}${g.right}`)}
+        <section class="felt-panel">
+          <h3 class="bc" title="Yards an attempt, and catches of throws. Bluer: more of the throws.">Where the throws went</h3>
+          <div class="zones">
+            {#each zones as row (row.depth)}
+              <span class="depth muted">{row.depth}</span>
+              {#each row.cells as z (z.name)}
                 <div
-                  class="col"
+                  class="zone"
                   role="presentation"
-                  onpointerenter={(e) =>
-                    hover(e, `${GAP_NAMES[g.gap]}, ${g.right ? "right" : "left"}: ${g.t.runs} runs, ${show(g.t.perCarry, { digits: 1 })} a carry, ${show(g.t.beforeContact, { digits: 1 })} before contact, ${show(g.t.runSuccess, { pct: true, digits: 0 })} successful`)}
+                  style:background="rgba(57, 135, 229, {0.08 + 0.72 * Math.min(1, z.t.attempts / Math.max(1, throws.length) / 0.3)})"
+                  onpointerenter={(e) => hover(e, `${row.depth}, ${z.name.toLowerCase()}: ${z.t.completions} of ${z.t.attempts}, ${Math.round(z.t.yards)} yards, ${show(z.t.touchdown, { pct: true })} TD, ${show(z.t.interception, { pct: true })} INT`)}
                   onpointerleave={leave}
                 >
-                  <span class="val">{show(g.t.perCarry, { digits: 1 })}</span>
-                  <i style:height="{(100 * Math.max(0, g.t.perCarry ?? 0)) / gapTop}%" style:background={RUN}></i>
-                  <span class="lab">{g.gap}<br /><span class="muted">{((100 * g.t.runs) / Math.max(1, runs.length)).toFixed(0)}%</span></span>
+                  <b>{show(z.t.perAttempt, { digits: 1 })}</b>
+                  <span>{z.t.completions}/{z.t.attempts}</span>
                 </div>
               {/each}
-            </div>
-            <div class="ends muted"><span>← Left</span><span>Center</span><span>Right →</span></div>
-            <p class="cap muted">Yards a carry by the gap the run was called to (A: beside the center, D: outside the end), and the share of runs that went there.</p>
+            {/each}
+            <span></span>
+            {#each SIDES as [name] (name)}<span class="muted side">{name}</span>{/each}
+          </div>
+        </section>
+        {#if full && throws.length <= DOTS}
+          <section class="felt-panel">
+            <h3 class="bc">Every throw</h3>
+            <svg class="throws" viewBox="-27 -45 54 53" role="img" aria-label="Every throw by where it was aimed">
+              {#each [0, 10, 20, 30, 40] as d (d)}
+                <line x1="-27" x2="27" y1={-d} y2={-d} class:los={d === 0} />
+                <text x="-26.5" y={-d - 0.4}>{d === 0 ? "Line" : d}</text>
+              {/each}
+              {#each throws as s, k (k)}
+                <g
+                  class={outcome(s)}
+                  role="presentation"
+                  onpointerenter={(e) =>
+                    hover(
+                      e,
+                      `${conceptInfo(conceptKey(s)).name}: ${session.name(s.passer)} to ${session.name(s.player)}. ${outcome(s)}${s.complete ? ` for ${Math.round(s.yards)}` : ""}${s.touchdown && s.complete ? ", touchdown" : ""}. Week ${s.week + 1}, ${ord(s.down)} and ${s.distance}`,
+                    )}
+                  onpointerleave={leave}
+                >
+                  <circle cx={px(s)} cy={py(s)} r="1.1" fill="transparent" stroke="none" />
+                  {#if s.complete}<circle cx={px(s)} cy={py(s)} r="0.5" />{:else if s.interception}<path d="M{px(s)} {py(s) - 0.85}l0.8 1.4h-1.6z" />{:else}<path d="M{px(s) - 0.4} {py(s) - 0.4}l0.8 0.8m0 -0.8l-0.8 0.8" />{/if}
+                </g>
+              {/each}
+            </svg>
+            <p class="cap legend">
+              <svg viewBox="-1 -1 2 2" class="Caught"><circle r="0.7" /></svg>Caught
+              <svg viewBox="-1 -1 2 2" class="Incomplete"><path d="M-0.6 -0.6l1.2 1.2m0 -1.2l-1.2 1.2" /></svg>Incomplete
+              <svg viewBox="-1 -1 2 2" class="Intercepted"><path d="M0 -0.8l0.8 1.5h-1.6z" /></svg>Intercepted
+            </p>
           </section>
         {/if}
+        <section class="felt-panel">
+          <h3 class="bc" title="Yards a carry by the gap the run was called to (A: beside the center, D: outside the end), and the share of runs that went there.">Where the runs went</h3>
+          <div class="bars gaps">
+            {#each gapRuns as g (`${g.gap}${g.right}`)}
+              <div
+                class="col"
+                role="presentation"
+                onpointerenter={(e) =>
+                  hover(e, `${GAP_NAMES[g.gap]}, ${g.right ? "right" : "left"}: ${g.t.runs} runs, ${show(g.t.perCarry, { digits: 1 })} a carry, ${show(g.t.beforeContact, { digits: 1 })} before contact, ${show(g.t.runSuccess, { pct: true, digits: 0 })} successful`)}
+                onpointerleave={leave}
+              >
+                <span class="val">{show(g.t.perCarry, { digits: 1 })}</span>
+                <i style:height="{(100 * Math.max(0, g.t.perCarry ?? 0)) / gapTop}%" style:background={RUN}></i>
+                <span class="lab">{g.gap}<br /><span class="muted">{((100 * g.t.runs) / Math.max(1, runs.length)).toFixed(0)}%</span></span>
+              </div>
+            {/each}
+          </div>
+          <div class="ends muted"><span>← Left</span><span>Center</span><span>Right →</span></div>
+        </section>
       </div>
       </div>
 
@@ -527,7 +528,7 @@
           <h3 class="bc">{c.name} <span class="muted">{c.family}, {shown.list.length} {shown.list.length === 1 ? "call" : "calls"}</span></h3>
           <PlayDiagram pass={c.pass} concept={c.concept} formation={commonest(shown.list, (s) => s.formation)} />
           {@render bars(shown.list, c.pass ? PASS : RUN, c.name)}
-          <div class="splits">
+          {#if full}<div class="splits">
             {#each splits as [title, list] (title)}
               <table class="stats">
                 <thead><tr><th class="left">{title}</th><th>Calls</th><th title="Yards a play">Avg</th><th title="Success rate">Suc</th></tr></thead>
@@ -539,7 +540,7 @@
                 </tbody>
               </table>
             {/each}
-          </div>
+          </div>{/if}
         </section>
       {/if}
     </div>
@@ -548,6 +549,10 @@
 
 {#if tip}<div class="tip" style:left="{tip.x}px" style:top="{tip.y}px">{tip.text}</div>{/if}
 
+{#if unit && team >= 0}
+  <UnitDetail {session} {units} {unit} {team} onunit={(u) => (unit = u)} onclose={() => (unit = null)} />
+{/if}
+
 {#if detail !== null}
   {@const n = session.names[String(detail)]}
   {@const t = n ? session.teams[n[3]] : null}
@@ -555,6 +560,10 @@
 {/if}
 
 <style>
+  .grid,
+  .grid > :global(*) {
+    min-width: 0;
+  }
   .page {
     min-height: 100%;
     display: flex;
@@ -567,8 +576,15 @@
     align-items: center;
     gap: 0.5rem;
   }
+  .rec {
+    font-size: var(--t-xl);
+  }
+  .every {
+    margin-left: auto;
+  }
   .seg {
     display: inline-flex;
+    flex-wrap: wrap;
     flex-wrap: wrap;
     gap: 0.2rem;
   }
@@ -592,10 +608,10 @@
   h3 {
     margin: 0 0 0.4rem;
     color: var(--gold);
-    font-size: 1rem;
+    font-size: var(--t-md);
   }
   h3 .muted {
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     font-weight: 400;
   }
   .scroll {
@@ -612,11 +628,6 @@
     position: sticky;
     top: 0;
     background: #14301f;
-  }
-  .sortable th {
-    cursor: pointer;
-    user-select: none;
-    white-space: nowrap;
   }
   table.stats .left {
     text-align: left;
@@ -649,7 +660,7 @@
   }
   .kind .muted,
   .link .muted {
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
     font-weight: 400;
   }
   .key {
@@ -661,10 +672,10 @@
   }
   .cap {
     margin: 0.4rem 0 0;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .small {
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .bars {
     display: flex;
@@ -678,7 +689,7 @@
     display: grid;
     grid-template-rows: 1rem minmax(0, 1fr) auto;
     justify-items: center;
-    font-size: 0.7rem;
+    font-size: var(--t-xs);
   }
   .col:hover i {
     filter: brightness(1.2);
@@ -701,12 +712,12 @@
   }
   .gaps .lab {
     color: var(--ink);
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .ends {
     display: flex;
     justify-content: space-between;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .splits {
     display: grid;
@@ -723,21 +734,21 @@
   }
   .depth {
     padding-right: 0.5rem;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .side {
     text-align: center;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
   }
   .zone {
     display: grid;
     justify-items: center;
     padding: 0.55rem 0.2rem;
     border-radius: 4px;
-    font-size: 0.75rem;
+    font-size: var(--t-xs);
   }
   .zone b {
-    font-size: 1.15rem;
+    font-size: var(--t-lg);
   }
   .zone:hover {
     outline: 1px solid var(--ink);
@@ -785,7 +796,7 @@
     background: #0b0f0c;
     border: 1px solid var(--line);
     border-radius: 4px;
-    font-size: 0.8rem;
+    font-size: var(--t-sm);
     pointer-events: none;
   }
   @media (max-width: 900px) {

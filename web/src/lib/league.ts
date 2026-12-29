@@ -3,6 +3,7 @@
 // that only change between weeks, and saves after every change.
 
 import { Broadcast, Clip, League, focusInfo, installInfo, pointsInfo, ratingInfo, tierInfo } from "../wasm/fm_sim";
+import { createSubscriber } from "svelte/reactivity";
 import type { Kit, Pattern } from "./kit";
 import { saveRun, type RunSlot } from "./store";
 
@@ -35,6 +36,8 @@ export type State = {
   champion: number | null;
   /** One conference's seeds, best first, then the other's. */
   seeds: number[];
+  /** The seeds if the season ended today (the real ones once they're set), in the same order. */
+  projected: number[];
   news: string[];
 };
 
@@ -132,7 +135,9 @@ export type Need = {
 };
 
 /** `pool`: ids, best first (their cards: `draftPool`). `blocked`: why you can't take a position now. */
-export type DraftView = { pool: number[]; blocked: Record<string, string>; picks: Pick[]; order: number[]; rounds: number; suggestion: number | null; needs: Need[] };
+export type DraftView = { pool: number[]; blocked: Record<string, string>; picks: Pick[]; order: number[]; rounds: number; suggestion: number | null; needs: Need[]; grades: DraftGrade[] };
+/** A team's draft graded: the letter, and what its picks added to the team's OVR. */
+export type DraftGrade = { team: number; grade: string; gain: number };
 
 export type DepthView = {
   order: Record<string, number[]>;
@@ -140,16 +145,47 @@ export type DepthView = {
   starters: Record<string, number>;
   manual: string[];
   fullback: number | null;
-  /** Who returns kicks: the named returner, or the automatic pick. */
-  returner: number | null;
-  namedReturner: number | null;
+  /** The two kick returners (the first also returns punts): named, or the automatic picks. */
+  returners: [number | null, number | null];
+  namedReturners: [number | null, number | null];
+  /** Everyone's return score by id, 0–100 (what automatic goes by). */
+  returnScores: Record<string, number>;
 };
+
+/** The spots the lines' starters play. */
+const SPOTS: Record<string, string[]> = { OL: ["LT", "LG", "C", "RG", "RT"], DL: ["DE", "DT", "DT", "DE"] };
+/** The `k`th man's spot at a position: "QB", "WR2", "LG". */
+export const spotLabel = (d: DepthView, pos: string, k: number) => SPOTS[pos]?.[k] ?? ((d.starters[pos] ?? 1) > 1 ? `${pos}${k + 1}` : pos);
+/** The spot a player starts at, or "" for a backup. */
+export function slotOf(d: DepthView, p: { id: number; group: string }): string {
+  const k = (d.order[p.group] ?? []).indexOf(p.id);
+  return k >= 0 && k < (d.starters[p.group] ?? 1) ? spotLabel(d, p.group, k) : "";
+}
+
+/**
+ * The order that starts backup `id`: he trades places with the weakest
+ * healthy starter he could replace (on a line, one of his own build if
+ * there is one), or with an injured one.
+ */
+export function withStarter(d: DepthView, players: Map<number, PlayerView>, id: number): number[] {
+  const p = players.get(id);
+  if (!p) return [];
+  const order = [...(d.order[p.group] ?? [])];
+  const starters = order.slice(0, d.starters[p.group] ?? 1).map((x) => players.get(x)).filter((x): x is PlayerView => !!x);
+  const alike = starters.filter((x) => x.position === p.position);
+  const out = (alike.length ? alike : starters).sort((a, b) => Number(b.out > 0) - Number(a.out > 0) || a.ovr - b.ovr)[0];
+  if (!out) return order;
+  const [i, j] = [order.indexOf(id), order.indexOf(out.id)];
+  [order[i], order[j]] = [order[j], order[i]];
+  return order;
+}
 
 export type Install = "RunOffense" | "PassOffense" | "RunDefense" | "PassDefense" | "PassRush";
 export type Intensity = "Light" | "Normal" | "Hard";
 export type Focus = { position: string; attr: string };
 /** `auto`: the staff picks the focus each week (`training::staff_focus`). */
-export type TrainingPlan = { focus: Focus[]; intensity: Intensity; game_plan: boolean; auto?: boolean };
+/** `staff_game_plan`: and whether to game-plan (`training::game_plan_advised`). */
+export type TrainingPlan = { focus: Focus[]; intensity: Intensity; game_plan: boolean; staff_game_plan?: boolean; auto?: boolean };
 export type Scouting = {
   team: number;
   tendencies: Tendencies;
@@ -157,9 +193,13 @@ export type Scouting = {
   installs: [Install, number, number][];
   /** What a game plan installs against them. */
   best: Install;
+  /** The staff would game-plan, and whether for how late in the season it is. */
+  advised: boolean;
+  late: boolean;
   threats: [number, number][];
 };
-export type TrainingView = { plan: TrainingPlan; points: number; prepared: Install | null; scouting: Scouting | null };
+/** `plan` has the staff's choices made; `dropped`: the point a game plan costs [position, attr, what it adds a week to that rating]. */
+export type TrainingView = { plan: TrainingPlan; points: number; dropped: [string, string, number] | null; prepared: Install | null; scouting: Scouting | null };
 
 export type Standing = {
   team: number;
@@ -218,13 +258,30 @@ export const AWARD_LIST: [PlayerAward, "mvp_runners_up" | "offensive_runners_up"
 ];
 
 export type Growth = { id: number; ovr: [number, number]; attrs: [string, number][] };
-export type PracticeReport = { growth: Growth[]; moves: [number, string][]; hurt: number[] };
+export type PracticeReport = { /** What was practiced; absent in older saves. */ focus?: Focus[]; growth: Growth[]; moves: [number, string][]; hurt: number[] };
 export type PendingWeek = {
   games: [number, number][];
   round: number | null;
   label: string;
   report: PracticeReport | null;
+  /** Starters hurt in practice, each with who replaces him. */
+  startersHurt: [number, number | null][];
 } | null;
+
+/** Your last week (`Run::last_week`); a spectator's has no game, seeds or practice. */
+export type LastWeek = {
+  label: string;
+  week: number;
+  round: number | null;
+  /** Your game's index (`League.game`); null on a bye. */
+  game: number | null;
+  /** Your seed had the season ended before the week, and after it; null: out of the playoffs. */
+  seeds: [number | null, number | null];
+  report: PracticeReport | null;
+} | null;
+
+/** A result without its stats (`League.scores`): week, playoff round, home, away, score, periods. */
+export type Score = [number, number | null, number, number, [number, number], number];
 
 /** The last week's best: league-wide [award, id, line], and each team's [team, id, line]. */
 export type WeekHonors = { label: string; league: [string, number, PlayerLine][]; teams: [number, number, PlayerLine][] };
@@ -332,21 +389,46 @@ export const CONFERENCES = ["Red", "Blue"] as const;
 
 /**
  * A run in progress: the WASM league, its save slot, and the views that
- * change only when the run does (`refresh` after each change).
+ * change only when the run does (`refresh` after each change; whatever
+ * read them on the page is redrawn).
  */
 export class Session {
-  state: State;
-  teams: Team[];
-  names: Names;
+  private view: { state: State; teams: Team[]; names: Names };
+  private redraw = () => {};
+  private track = createSubscriber((update) => {
+    this.redraw = update;
+    return () => (this.redraw = () => {});
+  });
 
   constructor(
     readonly league: League,
     readonly slot: number,
     readonly seed: number,
   ) {
-    this.state = parse<State>(league.state());
-    this.teams = parse<Team[]>(league.teams());
-    this.names = parse<Names>(league.names());
+    this.view = this.read();
+  }
+
+  private read() {
+    return {
+      state: parse<State>(this.league.state()),
+      teams: parse<Team[]>(this.league.teams()),
+      names: parse<Names>(this.league.names()),
+    };
+  }
+
+  get state(): State {
+    this.track();
+    return this.view.state;
+  }
+
+  get teams(): Team[] {
+    this.track();
+    return this.view.teams;
+  }
+
+  get names(): Names {
+    this.track();
+    return this.view.names;
   }
 
   /** Watching a season without a team of your own. */
@@ -365,9 +447,8 @@ export class Session {
   }
 
   refresh() {
-    this.state = parse<State>(this.league.state());
-    this.teams = parse<Team[]>(this.league.teams());
-    this.names = parse<Names>(this.league.names());
+    this.view = this.read();
+    this.redraw();
   }
 
   name(id: number): string {
@@ -387,9 +468,23 @@ export class Session {
 
   /** A playoff team's seed in its conference; 0 for a team that isn't in. */
   seedOf(team: number): number {
-    const at = this.state.seeds.indexOf(team);
-    const per = this.state.seeds.length / this.state.conferences;
+    return this.seedIn(this.state.seeds, team);
+  }
+
+  /** The same, if the season ended today. */
+  projectedSeed(team: number): number {
+    return this.seedIn(this.state.projected, team);
+  }
+
+  private seedIn(seeds: number[], team: number): number {
+    const at = seeds.indexOf(team);
+    const per = seeds.length / this.state.conferences;
     return at < 0 ? 0 : (at % per) + 1;
+  }
+
+  /** A team's conference (0 or 1; always 0 without conferences). */
+  conferenceOf(team: number): number {
+    return Math.floor((this.teams[team]?.division ?? 0) / (this.divisions / this.state.conferences));
   }
 
   /** "Division 2", or "Red Division 2" with conferences. */
@@ -426,10 +521,25 @@ export class Session {
       label: this.state.stage === "Done" ? "Season over" : this.state.stage === "Draft" ? "Draft" : this.state.label,
       record: this.team?.record ?? null,
       updated: Date.now(),
+      teams: this.teams.length,
       data: this.league.save(),
     };
     await saveRun(slot);
   }
+}
+
+/** `rows` in playoff order: the seeds (as of today), then the rest as they were. */
+export function bySeed(s: Session, rows: Standing[]): Standing[] {
+  const rank = (r: Standing) => s.projectedSeed(r.team) || 99;
+  return [...rows].sort((a, b) => rank(a) - rank(b));
+}
+
+/** Every team by record; level ones in seed order, so a division's leader is
+ * never under a team it's ahead of. */
+export function overall(s: Session, rows: Standing[]): Standing[] {
+  const pct = (r: Standing) => (r.wins + r.ties / 2) / Math.max(1, r.wins + r.losses + r.ties);
+  const rank = (r: Standing) => s.projectedSeed(r.team) || 99;
+  return [...rows].sort((a, b) => pct(b) - pct(a) || rank(a) - rank(b));
 }
 
 /** Upcoming games for a team this week: its opponent and whether it's home. */
@@ -464,11 +574,26 @@ export function heightLabel(inches: number): string {
   return `${Math.floor(i / 12)}'${i % 12}"`;
 }
 
-/** The text color that reads on `hex`. */
-export function ink(hex: string): string {
+/** A color's relative luminance (WCAG): 0 black, 1 white. */
+function luminance(hex: string): number {
   const n = parseInt(hex.slice(1), 16);
-  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#111" : "#fff";
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const x = c / 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** The text color that reads on `hex`: black or white, whichever contrasts more. */
+export function ink(hex: string): string {
+  const l = luminance(hex);
+  // #111 is 0.0056.
+  return (l + 0.05) / 0.0556 > 1.05 / (l + 0.05) ? "#111" : "#fff";
+}
+
+/** Whether a tag in `hex` would sink into the dark felt. */
+export function isDark(hex: string): boolean {
+  return luminance(hex) < 0.05;
 }
 
 const GRADE_ORDER = ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "F"];
@@ -500,6 +625,11 @@ export function pctClass(pct: number | undefined): string {
 export function gradeColor(grade: string): string {
   const g = grade[0];
   return { A: "#2fbf71", B: "#8bc34a", C: "#e8c547", D: "#f08a3c", F: "#e04a3c" }[g] ?? "#9aa79d";
+}
+
+/** A grade letter's color as text on cream (each at least 4.5:1 there; `gradeColor` is for dark backgrounds and bars). */
+export function gradeInk(grade: string): string {
+  return { A: "#17703d", B: "#3f6f14", C: "#7d5f00", D: "#a34a0c", F: "#b3261e" }[grade[0]] ?? "#555";
 }
 
 /** The tier colors, best first, then the bottom quarter's. */
@@ -537,48 +667,54 @@ export function tierLegend(): [string, string][] {
   ];
 }
 
-/** A color for a league rank given as a percentile (team OVRs): the same colors by rank. */
-export function rankColor(pct: number): string | null {
-  if (pct >= 95) return TIER_COLORS[0];
-  if (pct >= 90) return TIER_COLORS[1];
-  if (pct >= 75) return TIER_COLORS[2];
-  if (pct <= 25) return BOTTOM_COLOR;
-  return null;
-}
+/** What a stat line can be about. */
+export type StatKind = "pass" | "rush" | "receive" | "block" | "defend" | "kick" | "punt";
+/** What each position group is there to do, most telling first. */
+export const ITS_STATS: Record<string, StatKind[]> = {
+  QB: ["pass", "rush", "receive"],
+  RB: ["rush", "receive", "pass"],
+  WR: ["receive", "rush", "pass"],
+  TE: ["receive", "rush", "pass", "block"],
+  OL: ["block"],
+  K: ["kick"],
+  P: ["punt"],
+};
+const DEFENDERS: StatKind[] = ["defend"];
+/** Passing, rushing or receiving worth less than this share of a player's best isn't in his line. */
+const WORTH_SAYING = 0.15;
 
-/** A short stat line for a game or a season ("21/30, 254 yds, 2 TD"). */
-export function statLine(l: PlayerLine): string {
+/**
+ * A short stat line for a game or a season ("21/30, 254 yds · 2 TD"): what
+ * matters at his position (as shown: "OG", "WR"), first things first. A
+ * quarterback's or a receiver's few carries are left out. With `about`,
+ * only that.
+ */
+export function statLine(l: PlayerLine, position: string, about?: StatKind): string {
   const v = (k: string) => l[k] ?? 0;
   const r = (x: number) => Math.round(x);
-  const parts: string[] = [];
-  if (v("pass_attempts")) {
-    parts.push(`${v("completions")}/${v("pass_attempts")}, ${r(v("pass_yards"))} yds`);
-    if (v("pass_tds")) parts.push(`${v("pass_tds")} TD`);
-    if (v("interceptions_thrown")) parts.push(`${v("interceptions_thrown")} INT`);
-  }
-  if (v("rushes") && (v("rushes") >= 5 || !v("pass_attempts"))) {
-    parts.push(`${v("rushes")} car, ${r(v("rush_yards"))} yds`);
-    if (v("rush_tds")) parts.push(`${v("rush_tds")} rush TD`);
-  }
-  if (v("receptions")) {
-    parts.push(`${v("receptions")} rec, ${r(v("receiving_yards"))} yds`);
-    if (v("receiving_tds")) parts.push(`${v("receiving_tds")} rec TD`);
-  }
-  if (!parts.length && v("pass_blocks") + v("run_blocks")) {
-    const won = (k: string) => `${r((100 * (v(k) - v(`${k}_lost`))) / Math.max(1, v(k)))}%`;
-    parts.push(`${won("pass_blocks")} pass win, ${won("run_blocks")} run win, ${v("sacks_allowed")} sk allowed`);
-  }
-  // Defense for defenders (an offensive player's tackle after a turnover isn't his line).
-  if (!parts.length && (v("tackles") || v("sacks") || v("interceptions"))) {
-    const d = [`${v("tackles")} tkl`];
-    if (v("sacks")) d.push(`${v("sacks")} sk`);
-    if (v("interceptions")) d.push(`${v("interceptions")} INT`);
-    if (v("forced_fumbles")) d.push(`${v("forced_fumbles")} FF`);
-    if (v("passes_defended")) d.push(`${v("passes_defended")} PD`);
-    parts.push(d.join(", "));
-  }
-  if (v("fg_attempts")) parts.push(`FG ${v("fg_made")}/${v("fg_attempts")}`);
-  return parts.join(" · ");
+  const won = (k: string) => `${r((100 * (v(k) - v(`${k}_lost`))) / Math.max(1, v(k)))}%`;
+  const some = (n: number, label: string) => (n ? [`${n} ${label}`] : []);
+  /** Each kind's words, and its size (yards, with a touchdown worth 20) to tell a sideline from the point. */
+  const kinds: Record<StatKind, () => [string[], number]> = {
+    pass: () =>
+      v("pass_attempts")
+        ? [[`${v("completions")}/${v("pass_attempts")}, ${r(v("pass_yards"))} yds`, ...some(v("pass_tds"), "TD"), ...some(v("interceptions_thrown"), "INT")], v("pass_yards") + 20 * v("pass_tds")]
+        : [[], 0],
+    rush: () => (v("rushes") ? [[`${v("rushes")} car, ${r(v("rush_yards"))} yds`, ...some(v("rush_tds"), "rush TD")], v("rush_yards") + 20 * v("rush_tds")] : [[], 0]),
+    receive: () => (v("receptions") ? [[`${v("receptions")} rec, ${r(v("receiving_yards"))} yds`, ...some(v("receiving_tds"), "rec TD")], v("receiving_yards") + 20 * v("receiving_tds")] : [[], 0]),
+    block: () => [v("pass_blocks") + v("run_blocks") ? [`${won("pass_blocks")} pass win, ${won("run_blocks")} run win, ${v("sacks_allowed")} sk allowed`] : [], 0],
+    defend: () => {
+      const d = [...some(v("tackles"), "tkl"), ...some(v("sacks"), "sk"), ...some(v("interceptions"), "INT"), ...some(v("forced_fumbles"), "FF"), ...some(v("passes_defended"), "PD")];
+      return [d.length ? [d.join(", ")] : [], 0];
+    },
+    kick: () => [v("fg_attempts") ? [`FG ${v("fg_made")}/${v("fg_attempts")}`] : [], 0],
+    punt: () => [v("punts") ? [`${v("punts")} punts, ${(v("punt_yards") / v("punts")).toFixed(1)} avg`] : [], 0],
+  };
+  const his = (about ? [about] : (ITS_STATS[groupOf(position)] ?? DEFENDERS)).map((k) => kinds[k]()).filter(([words]) => words.length);
+  const most = Math.max(...his.map(([, size]) => size));
+  const said = his.filter(([, size]) => size === most || size >= WORTH_SAYING * most);
+  // Blocking is a tight end's line only when he has no other.
+  return (said.length > 1 ? said.filter(([, size]) => size > 0) : said).flatMap(([words]) => words).join(" · ");
 }
 
 /** Colors for two teams that differ enough on the field. */
@@ -658,13 +794,11 @@ export function categoryPoints(l: PlayerLine, category: string): number {
   const table =
     category === "defense"
       ? pointsCache.defense
-      : category === "kicking"
-        ? pointsCache.kicker
+      : category === "special"
+        ? [...pointsCache.kicker, ...RETURN_POINTS]
         : category === "blocking"
           ? pointsCache.blocking
-          : category === "returns"
-            ? RETURN_POINTS
-            : pointsCache.offense.filter(([k]) => CATEGORY_STATS[category]?.includes(k));
+          : pointsCache.offense.filter(([k]) => CATEGORY_STATS[category]?.includes(k));
   return table.reduce((sum, [k, w]) => sum + w * (l[k] ?? 0), 0);
 }
 
