@@ -1453,5 +1453,7 @@ fn qb_runner(r: &Run, team: usize) -> f32 {
     depth::order(&r.teams[team].depth, &roster, Position::Qb)
         .into_iter()
         .find_map(|id| roster.iter().find(|p| p.id == id && p.out == 0))
-        .map_or(0.0, |p| sim::calling::runner(&p.profile(&[0.0; ratings::ATTRS])))
+        .map_or(0.0, |p| {
+            sim::calling::runner(&p.profile(&[0.0; ratings::ATTRS]))
+        })
 }

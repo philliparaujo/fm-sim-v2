@@ -48,7 +48,7 @@ const RETURN: f32 = 0.5;
 /// On top of its yards: enough that a touchdown of 20 yards or so beats a
 /// takeaway in the open field, and one from inside the 10 makes the list
 /// (a 1-yard plunge still doesn't, on its own).
-const TOUCHDOWN: f32 = 14.0;
+const TOUCHDOWN: f32 = 16.0;
 /// Going for it on 4th down and making it.
 const FOURTH_DOWN: f32 = 10.0;
 /// A field goal or a safety.
@@ -518,7 +518,12 @@ mod tests {
         td.score = [10, 13];
         let mut pick = record(PlayKind::Pass, Outcome::Interception, 0.0, 50.0);
         pick.turnover = true;
-        assert!(rating(&td, &[]) > rating(&pick, &[]), "{} vs {}", rating(&td, &[]), rating(&pick, &[]));
+        assert!(
+            rating(&td, &[]) > rating(&pick, &[]),
+            "{} vs {}",
+            rating(&td, &[]),
+            rating(&pick, &[])
+        );
         let mut short = record(PlayKind::Run, Outcome::Touchdown, 3.0, 97.0);
         short.score = [10, 13];
         assert!(rating(&short, &[]) >= MIN_RATING);

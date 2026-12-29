@@ -3077,6 +3077,48 @@ fn targets(n: u64, seed: u64) -> ExitCode {
         );
     }
 
+    // Who the passes go to: (targets, catches, yards) of the QBs, RBs, WRs
+    // and TEs, and each team's leading back's receiving yards.
+    let mut thrown = [(0u32, 0u32, 0.0f32); 4];
+    let mut lead = 0.0;
+    for r in &runs {
+        for (t, _) in r.teams.iter().enumerate() {
+            let yards =
+                |p: &league::player::Player| r.season.get(&p.id).map_or(0.0, |l| l.receiving_yards);
+            lead += r
+                .players
+                .iter()
+                .filter(|p| p.team == Some(t) && p.position == Position::Rb)
+                .map(yards)
+                .fold(0.0, f32::max)
+                / (runs.len() * r.teams.len()) as f32;
+        }
+        for p in &r.players {
+            if let (Some(l), Some(k)) = (
+                r.season.get(&p.id),
+                [Position::Qb, Position::Rb, Position::Wr, Position::Te]
+                    .iter()
+                    .position(|&x| x == p.position),
+            ) {
+                thrown[k].0 += l.targets;
+                thrown[k].1 += l.receptions;
+                thrown[k].2 += l.receiving_yards;
+            }
+        }
+    }
+    let targets: u32 = thrown.iter().map(|t| t.0).sum();
+    println!("\ntargets [WR 59 / TE 21 / RB 20%]");
+    for (k, label) in [(2, "WR"), (3, "TE"), (1, "RB")] {
+        let (n, caught, yards) = thrown[k];
+        println!(
+            "  {label}  {:>4.1}%  comp {:.1}%  {:.1} yards a team-game",
+            100.0 * n as f32 / targets.max(1) as f32,
+            100.0 * caught as f32 / n.max(1) as f32,
+            yards / team_games,
+        );
+    }
+    println!("  a team's leading receiving back: {lead:.0} yards a season");
+
     // Runs by kind.
     println!("\nruns           calls/g    YPC  median  stuff%   10+%   40+%");
     let kind = |s: &Snap| {
