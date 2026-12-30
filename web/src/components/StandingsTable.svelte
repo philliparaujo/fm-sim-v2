@@ -1,6 +1,6 @@
 <script lang="ts">
   // A standings table, the same everywhere (the week page, the standings):
-  // each team with its playoff seed if the season ended today, its record,
+  // each team with its playoff seed if the season ended today (once a game has been played), its record,
   // and OVR. `cut`, for rows in playoff order, draws the line under the last
   // team in. `full` adds the division record, the points and the streak. In the playoffs, beaten teams are dimmed.
   import { record, type Session, type Standing } from "../lib/league";
@@ -26,7 +26,7 @@
       <tr>
         {#if numbered}<th class="n"></th>{/if}
         <th class="team">Team</th>
-        <th title={set ? "Playoff seed" : "Playoff seed if the season ended today"}>Seed</th>
+        {#if session.started}<th title={set ? "Playoff seed" : "Playoff seed if the season ended today"}>Seed</th>{/if}
         <th>W-L</th>
         <th>OVR</th>
         {#if full}
@@ -42,7 +42,7 @@
         <tr class:me={s.team === session.human} class:cut={k === last && k < rows.length - 1} class:beaten={beaten(s.team)}>
           {#if numbered}<td class="n muted">{k + 1}</td>{/if}
           <td class="team"><TeamTag {team} name />{#if st.champion === s.team}{" "}🏆{/if}</td>
-          <td class="seed">{seeds[k] || ""}</td>
+          {#if session.started}<td class="seed">{seeds[k] || ""}</td>{/if}
           <td>{record([s.wins, s.losses, s.ties])}</td>
           <td><Ovr ovr={team.ovr.overall} size="0.75rem" /></td>
           {#if full}

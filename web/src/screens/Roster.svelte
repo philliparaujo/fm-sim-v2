@@ -7,8 +7,9 @@
   // up, backups as small chips under them. The defense shows its base
   // eleven, with the nickel back set apart as the sub who comes on against
   // three receivers; the kicker, punter and returners fill the offense's
-  // open corner. Any card opens the player; on your team that is also
-  // where you move him to another position.
+  // open corner. Any card opens the player, whose arrows go down the whole
+  // first team, then the second; on your team that is also where you move
+  // him to another position.
   import MiniCard from "../components/MiniCard.svelte";
   import Ovr from "../components/Ovr.svelte";
   import TeamPicker from "../components/TeamPicker.svelte";
@@ -91,7 +92,16 @@
     return { starter: order[k] ?? null, backups };
   }
   const returners = $derived(depth.returners.map((id) => (id !== null ? (byId.get(id) ?? null) : null)));
-
+  /** The first team as it lines up (offense, defense, specialists), then every slot's first backup, then the next ones. */
+  const strings = $derived.by(() => {
+    const slots = [...OFFENSE, ...DEFENSE, NICKEL, ...SPECIAL].map(([pos, k]) => slotPlayers(pos, k));
+    const teams: PlayerView[][] = [slots.map((s) => s.starter).filter((p): p is PlayerView => p !== null)];
+    for (let d = 0; slots.some((s) => s.backups[d]); d++) teams.push(slots.map((s) => s.backups[d]).filter((p) => p !== undefined));
+    const seen = new Set<number>();
+    return teams.map((t) => t.map((p) => p.id).filter((id) => !seen.has(id) && seen.add(id)));
+  });
+  /** "1st team", for the open card. */
+  const string = $derived(detail === null ? -1 : strings.findIndex((s) => s.includes(detail ?? -1)));
 </script>
 
 {#snippet slot([pos, k, label, col, row]: Slot, cls = "")}
@@ -174,7 +184,8 @@
     pattern={t.pattern}
     teamName={t.name}
     onclose={() => (detail = null)}
-    list={players.map((p) => p.id)}
+    list={strings.flat()}
+    place={string >= 0 ? `${ordinal(string + 1)} team` : ""}
     onnav={(id) => (detail = id)}
     onposition={team === session.human ? () => void changed() : undefined}
   />

@@ -49,12 +49,14 @@
     /** Players to step through (in order), and how to show another. */
     list?: number[];
     onnav?: (id: number) => void;
+    /** Where in the list he is (e.g. "1st team"), over the count. */
+    place?: string;
     /** Buttons for the footer (e.g. "Draft"). */
     actions?: Snippet<[PlayerView]>;
     /** Given, the position chips move him (your team), then this runs. */
     onposition?: () => void;
   };
-  let { league, id, colors = ["#3b4a40", "#d8d2bd"], pattern = "solid", teamName = "", onclose, list = [], onnav, actions, onposition }: Props = $props();
+  let { league, id, colors = ["#3b4a40", "#d8d2bd"], pattern = "solid", teamName = "", onclose, list = [], onnav, place = "", actions, onposition }: Props = $props();
 
   onMount(() => sound.ui("open"));
 
@@ -65,6 +67,8 @@
   });
   const about = new Map(ratings().map((r) => [r.abbr, r.about]));
   const pct = $derived(new Map((p.percentiles?.ratings ?? []).map((r) => [r.attr, r.pct])));
+  /** A percentile as shown: only outside the middle half. */
+  const pctText = (pc: number | undefined) => (pctClass(pc) ? `${Math.round(pc ?? 0)}%` : "");
   const gain = $derived(new Map((p.gains?.ratings ?? []).map((r) => [r.attr, r.gain])));
   /** Gains big enough to show (a tenth of a point rounds away). */
   const grown = $derived(
@@ -259,7 +263,7 @@
         <Ovr ovr={p.ovr} pct={p.pct} size="2rem" />
       </div>
       {#if list.length > 1 && at >= 0}
-        <span class="count">{at + 1} / {list.length}</span>
+        <span class="count">{#if place}<b>{place}</b>{/if}{at + 1} / {list.length}</span>
         <button class="nav" disabled={at === list.length - 1} onclick={() => step(1)} aria-label="Next player" title="Next (→)">›</button>
       {/if}
       <button class="close" onclick={onclose} aria-label="Close">✕</button>
@@ -302,7 +306,7 @@
               <span class="value num">{r.rating}</span>
               <span class="up num">{plus(g)}</span>
               <b class="grade" style:color={gradeInk(r.grade)}>{r.grade}</b>
-              <span class="pct num {pctClass(pc)}" title="Percentile at his position">{pc === undefined ? "" : Math.round(pc)}</span>
+              <span class="pct num {pctClass(pc)}" title={pctText(pc) && "Percentile at his position"}>{pctText(pc)}</span>
             </div>
           {/each}
           {#if view !== "key" && (strengths.length || weaknesses.length)}
@@ -323,7 +327,7 @@
                 <span>{group}</span>
                 {#if sec}
                   <span class="sec {pctClass(sec.pct)}" title={sec.key ? "Graded on the ratings his OVR uses here" : "Graded on all of this group's ratings"}>
-                    <b>{sec.grade}</b> <small>{ord(sec.pct)} pct</small>
+                    <b>{sec.grade}</b>{#if pctClass(sec.pct)}<small>{ord(sec.pct)} pct</small>{/if}
                   </span>
                 {/if}
               </h3>
@@ -338,7 +342,7 @@
                       <b class="grade">{r.grade}</b>
                     </span>
                     <span class="up num">{plus(gain.get(r.attr))}</span>
-                    <span class="pct num">{pc === undefined ? "" : `${Math.round(pc)}%`}</span>
+                    <span class="pct num {r.style ? '' : pctClass(pc)}">{pctText(pc)}</span>
                   </div>
                 {/each}
               {/if}
@@ -453,7 +457,7 @@
   }
   .bar-row {
     display: grid;
-    grid-template-columns: minmax(7rem, 10rem) 1fr 1.8rem 2rem 1.6rem 1.8rem;
+    grid-template-columns: minmax(7rem, 10rem) 1fr 1.8rem 2rem 1.6rem 2.2rem;
     gap: 0.4rem;
     align-items: center;
     font-size: var(--t-sm);
@@ -492,11 +496,6 @@
   }
   .bar-row .grade {
     font-family: var(--bc);
-  }
-  .bar-row .pct {
-    text-align: center;
-    border-radius: 3px;
-    font-size: var(--t-xs);
   }
   .sw {
     margin-top: 0.45rem;
@@ -594,6 +593,9 @@
     font-size: var(--t-sm);
     opacity: 0.85;
     white-space: nowrap;
+  }
+  .count b {
+    margin-right: 0.4rem;
   }
   .nav {
     background: rgba(0, 0, 0, 0.3);
@@ -754,7 +756,9 @@
     font-family: var(--bc);
   }
   .pct {
-    text-align: right;
+    text-align: center;
+    border-radius: 3px;
+    font-size: var(--t-xs);
     color: #666;
   }
   /* Percentile colors: strong for the top and bottom 10%, soft for 25%. */

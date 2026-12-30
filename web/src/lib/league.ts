@@ -475,8 +475,14 @@ export class Session {
     return this.seedIn(this.state.seeds, team);
   }
 
-  /** The same, if the season ended today. */
+  /** Whether any game has been played: until then nobody has a seed. */
+  get started(): boolean {
+    return this.teams.some((t) => t.record?.some((n) => n > 0));
+  }
+
+  /** The same, if the season ended today (0 for everyone before the first game). */
   projectedSeed(team: number): number {
+    if (!this.started) return 0;
     return this.seedIn(this.state.projected, team);
   }
 
