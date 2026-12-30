@@ -181,6 +181,13 @@ impl Physical {
     pub fn force(&self) -> f32 {
         self.mass * self.accel * self.strength
     }
+
+    /// Pushing power hand to hand in a block: mass and strength count in
+    /// full, acceleration by its square root (it's mostly leverage once two
+    /// linemen are locked up).
+    pub fn push(&self) -> f32 {
+        self.mass * self.strength * self.accel.max(0.0).sqrt()
+    }
 }
 
 /// Where a player is trying to go, and how fast he wants to be moving when he

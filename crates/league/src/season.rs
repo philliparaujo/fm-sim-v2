@@ -25,7 +25,8 @@
 //! one): the division winners by record, then the best other teams; the
 //! best seed left hosts the worst, and so on in, after byes for the top
 //! seeds when the field isn't a power of two (`LeagueConfig::byes`). Then
-//! the conference champions meet, at the one with the better record.
+//! the conference champions meet. The home team has the crowd behind it
+//! (`GameConfig::home`), except in the final, on a neutral field.
 
 use serde::{Deserialize, Serialize};
 use sim::calling::{CallMode, Tendencies};
@@ -521,7 +522,14 @@ impl Run {
                 .collect();
             pool.retain(|p| open[p.position as usize]);
         }
-        draft::choose(&self.roster(t), self.teams[t].strategy, &pool)
+        let roster = self.roster(t);
+        // With every other group full, a spare kicker beats passing.
+        draft::choose(&roster, self.teams[t].strategy, &pool).or_else(|| {
+            pool.iter()
+                .filter(|p| draft::allowed(&roster, p.position))
+                .max_by_key(|p| p.ovr())
+                .map(|p| p.id)
+        })
     }
 
     /// The best pick for the team on the clock, by its strategy.
@@ -1250,6 +1258,12 @@ impl Run {
                 fresh: [h.training.intensity.fresh(), a.training.intensity.fresh()],
             },
             highlights: true,
+            // The final is on a neutral field.
+            home: if playoff && self.round() + 1 >= self.rounds() {
+                0.0
+            } else {
+                1.0
+            },
         };
         (squads, config)
     }

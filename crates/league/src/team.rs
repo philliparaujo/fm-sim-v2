@@ -32,19 +32,19 @@ use crate::ratings::{self, Ratings, Style};
 use crate::training::{Install, TrainingPlan};
 
 /// Base roster: (position, players). 40 in all: at least one backup at
-/// every spot but the kickers, three tight ends for the TE3/FB slot, and
-/// two or three backups on the line, at receiver and at corner, for
-/// packages, rotation and injuries.
+/// every spot but the kickers (the backup tight end plays fullback), and two
+/// or three on the line, at receiver and at corner, for packages, rotation
+/// and injuries.
 pub const BASE: [(Position, usize); 11] = [
     (Position::Qb, 2),
     (Position::Rb, 2),
     (Position::Wr, 5),
-    (Position::Te, 3),
+    (Position::Te, 2),
     (Position::Ol, 8),
     (Position::Dl, 7),
     (Position::Lb, 4),
     (Position::Cb, 5),
-    (Position::S, 2),
+    (Position::S, 3),
     (Position::K, 1),
     (Position::P, 1),
 ];
@@ -495,44 +495,45 @@ pub fn base_rosters(teams: &mut [Team], next_id: &mut u32, rng: &mut Pcg32) -> V
     players
 }
 
-/// A model of one league's rostered players at `position` once the draft
-/// is done, as (line style, quality): `teams` base rosters' worth, then the
-/// prospects a draft takes (the best `ROUNDS` × teams of the pool, spread
-/// evenly over positions). OVR's scale is set on it ([`ratings::ovr`]).
+/// A model of one league's rostered players once the draft is done, as if
+/// they all played `position`: (line style, quality). `teams` base rosters'
+/// worth, starters and backups at every position, then the prospects a
+/// draft takes (the best `ROUNDS` × teams of the pool). OVR's scale is set
+/// on it ([`ratings::ovr`]): the same mix for every position, so a player
+/// of the same quality has the same OVR at each. (By each position's own
+/// players, one that rosters mostly backups, like center, would read high.)
 pub(crate) fn rostered_qualities(
     position: Position,
     teams: usize,
     rng: &mut Pcg32,
 ) -> Vec<(Option<Style>, f32)> {
-    let mut out = Vec::new();
-    let count = base_count(position);
-    let starting = starters(position).len();
+    let mut qualities = Vec::new();
     // The offsets are centered over the team's groups, which takes a little
     // of their spread.
     let groups = BASE.len() as f32;
     let spread = GROUP_SPREAD * ((groups - 1.0) / groups).sqrt();
     for _ in 0..teams {
-        let offset = BASE_LEVEL + rng.normal() * spread;
-        for k in 0..count {
-            let backup = if k >= starting { BACKUP_DROP } else { 0.0 };
-            out.push((
-                style(position, k),
-                offset - backup + rng.normal() * STARTER_SD,
-            ));
+        for (group, count) in BASE {
+            let offset = BASE_LEVEL + rng.normal() * spread;
+            for k in 0..count {
+                let backup = if k >= starters(group).len() {
+                    BACKUP_DROP
+                } else {
+                    0.0
+                };
+                qualities.push(offset - backup + rng.normal() * STARTER_SD);
+            }
         }
     }
     let pool: usize = PROSPECTS.iter().map(|p| p.1).sum();
-    let prospects = PROSPECTS
-        .iter()
-        .find(|(p, _)| *p == position)
-        .map_or(0, |p| p.1);
-    let mut drawn: Vec<f32> = (0..prospects).map(|_| prospect_quality(rng)).collect();
+    let mut drawn: Vec<f32> = (0..pool).map(|_| prospect_quality(rng)).collect();
     drawn.sort_by(|a, b| b.total_cmp(a));
-    let taken = (prospects * crate::draft::ROUNDS * teams).div_ceil(pool);
-    for (k, q) in drawn.into_iter().take(taken).enumerate() {
-        out.push((style(position, k), q));
-    }
-    out
+    qualities.extend(drawn.into_iter().take(crate::draft::ROUNDS * teams));
+    qualities
+        .into_iter()
+        .enumerate()
+        .map(|(k, q)| (style(position, k), q))
+        .collect()
 }
 
 fn prospect_quality(rng: &mut Pcg32) -> f32 {

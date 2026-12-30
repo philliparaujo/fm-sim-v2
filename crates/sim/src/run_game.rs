@@ -29,8 +29,7 @@
 //!   meeting it at `FIT_LINE`; linebackers and box defenders once they read
 //!   it (`RUN_READ` × `diagnose`), at `FIT_BACKER` or `FIT_ALLEY` past the
 //!   line. The secondary comes up to pursue after its full `diagnose`, but
-//!   sees a run off tackle or wider sooner (`WIDE_READ`: it's the force),
-//!   and sooner in man coverage, where a receiver's block gives it away
+//!   sooner in man coverage, where a receiver's block gives it away
 //!   (`MAN_READ`). A jet's motion tips it before the snap: the edge and the
 //!   secondary on that side have `MOTION_READ` of the wait.
 //! - A fitting defender fills his gap when the ball comes to it and flows
@@ -89,11 +88,10 @@ pub(crate) fn carrier_delay(scheme: RunScheme) -> f32 {
 /// Run keys (linemen firing out low) are quick to read: a front defender
 /// sees run in this share of his `diagnose` time.
 const RUN_READ: f32 = 0.6;
-/// The secondary's share of its `diagnose` time on a run off tackle or
-/// wider, on any run while in man coverage, and (the front's too) on the
+/// The secondary's share of its `diagnose` time on a run while in man
+/// coverage, and (the front's too) on the
 /// side a jet is running to.
-const WIDE_READ: f32 = 0.85;
-const MAN_READ: f32 = 0.6;
+const MAN_READ: f32 = 0.75;
 const MOTION_READ: f32 = 0.4;
 /// A draw is built to fool the rush: a rushing lineman takes this many
 /// times his `diagnose` to see the handoff.
@@ -272,16 +270,13 @@ pub(crate) fn assign_fits(p: &mut Play) {
 /// their `diagnose`, the secondary after their full `diagnose` (they come
 /// up to pursue).
 pub(crate) fn read_run(p: &mut Play, linemen_now: bool) {
-    let (wide, jet) = match p.setup.offense.play {
+    let jet = match p.setup.offense.play {
         OffensePlay::Run { concept, right } => {
             let c = &RUN_CONCEPTS[concept];
             let side = if right { 1.0 } else { -1.0 };
-            (
-                c.gap.depth() >= 2,
-                (c.carrier == RunCarrier::Jet).then_some(side),
-            )
+            (c.carrier == RunCarrier::Jet).then_some(side)
         }
-        _ => (false, None),
+        _ => None,
     };
     let man = p.setup.defense.coverage.is_man();
     for d in DEFENSE {
@@ -292,10 +287,7 @@ pub(crate) fn read_run(p: &mut Play, linemen_now: bool) {
         };
         let Some((gap, contain)) = p.fit[d] else {
             if !matches!(p.job[d], Job::Pursue) {
-                let mut share = if wide { WIDE_READ } else { 1.0 };
-                if man {
-                    share = share.min(MAN_READ);
-                }
+                let share = if man { MAN_READ } else { 1.0 };
                 let r = p.players.skills[d].diagnose * share.min(motion);
                 p.schedule(d, (r, r + 0.3), Job::Pursue);
             }

@@ -25,7 +25,9 @@
 //!
 //! Generation means per position ([`mean`]) are set so an average player
 //! reproduces the placeholder profiles the sim was tuned on (a test checks
-//! it). Every "around" attribute averages 0.5 at every position. A player's
+//! it). An "around" attribute averages 0.5 at the positions that use it;
+//! skills a position never practices average well below (`untrained`), so a
+//! back moved to corner covers like a back. A player's
 //! quality `q` (0 is an average starter, 1 per σ) moves the attributes his
 //! position's OVR uses (`ρ` = `QUALITY_CORR`, scaled by `QUALITY_SPREAD`);
 //! the others vary on their own. On top of that each player has a shape:
@@ -38,15 +40,16 @@
 //! OVR ([`ovr`]): a weighted average of a set per position (`weights`; the
 //! lines have one per build, so a tackle is judged on pass blocking and
 //! feet, a guard on run blocking and power, a center on awareness, an end
-//! on finesse and bend, a tackle inside on power), of each attribute's
+//! on finesse and bend, a tackle inside on power, then get-off), of each attribute's
 //! closeness to its ideal (1, except ELU 0.9 and HIT 0.8: a runner who
 //! always tries moves, or a hitter who always goes for the big one, is
 //! worse), plus his body's fit ([`body_fit`], weighted `BODY_WEIGHT` per
 //! position: a 200-pound tackle is a poor tackle whatever his ratings),
 //! put on one scale for every position by percentile: the weighted score's
-//! rank among a league's rostered players at his position (and build)
-//! after the draft (a fixed sample of `team::rostered_qualities`, a model
-//! of the base rosters and the draft), as a normal score, times
+//! rank among a league's rostered players after the draft if they all
+//! played his position (and build): a fixed sample of
+//! `team::rostered_qualities`, a model of the base rosters and the draft,
+//! the same mix of starters and backups for every position. As a normal score, times
 //! `OVR_PER_SIGMA`, plus `OVR_CENTER` (the median rostered player; the
 //! average starter is about 66). So an OVR means the same rank at every
 //! position, and [`TIERS`] (the colors the screens give OVRs) are plain
@@ -498,8 +501,8 @@ pub const OL_SHIFTS: [(Style, &[(Attr, f32)]); 3] = [
             (Attr::Str, -0.03),
             (Attr::Ftw, 0.05),
             (Attr::Anc, -0.03),
-            (Attr::Ppa, -0.02),
-            (Attr::Lbk, -0.02),
+            (Attr::Ppa, -0.05),
+            (Attr::Lbk, -0.04),
         ],
     ),
     (
@@ -511,8 +514,8 @@ pub const OL_SHIFTS: [(Style, &[(Attr, f32)]); 3] = [
             (Attr::Str, 0.04),
             (Attr::Ftw, -0.04),
             (Attr::Anc, 0.05),
-            (Attr::Ppa, -0.02),
-            (Attr::Lbk, -0.01),
+            (Attr::Ppa, -0.05),
+            (Attr::Lbk, -0.04),
         ],
     ),
     (
@@ -524,8 +527,8 @@ pub const OL_SHIFTS: [(Style, &[(Attr, f32)]); 3] = [
             (Attr::Str, -0.02),
             (Attr::Ftw, -0.02),
             (Attr::Anc, -0.04),
-            (Attr::Ppa, 0.08),
-            (Attr::Lbk, 0.06),
+            (Attr::Ppa, 0.20),
+            (Attr::Lbk, 0.16),
         ],
     ),
 ];
@@ -544,7 +547,7 @@ pub fn mean(position: Position, style: Option<Style>) -> Ratings {
             0.4, 0.35, 0.2, 0.2, 0.3, 0.3, 0.3, 0.5, 0.0, 0.0,
         ],
         (Wr, _) => [
-            0.833, 0.8, 0.6, 0.4, 0.75, 0.5, 0.5, 0.07, 0.0, 0.5, 0.6, 0.5, 0.5, 0.45, 0.5, 0.65,
+            0.833, 0.8, 0.6, 0.4, 0.75, 0.5, 0.5, 0.07, 0.0, 0.5, 0.6, 0.5, 0.5, 0.35, 0.5, 0.65,
             0.15, 0.3, 0.1, 0.2, 0.3, 0.25, 0.2, 0.5, 0.0, 0.0,
         ],
         (Te, _) => [
@@ -556,11 +559,11 @@ pub fn mean(position: Position, style: Option<Style>) -> Ratings {
             0.5, 0.2, 0.1, 0.3, 0.3, 0.3, 0.5, 0.0, 0.0,
         ],
         (Dl, Some(Style::Edge)) => [
-            0.472, 0.5, 0.45, 0.6, 0.4, 0.5, 0.5, 0.07, 0.0, 0.5, 0.0, 0.5, 0.5, 0.3, 0.1, 0.3,
+            0.472, 0.5, 0.45, 0.56, 0.4, 0.5, 0.5, 0.07, 0.0, 0.5, 0.0, 0.5, 0.5, 0.3, 0.1, 0.3,
             0.2, 0.2, 0.45, 0.65, 0.5, 0.55, 0.5, 0.5, 0.0, 0.0,
         ],
         (Dl, _) => [
-            0.278, 0.3, 0.45, 0.6, 0.4, 0.5, 0.5, 0.07, 0.0, 0.5, 0.0, 0.5, 0.5, 0.3, 0.1, 0.3,
+            0.278, 0.3, 0.45, 0.64, 0.4, 0.5, 0.5, 0.07, 0.0, 0.5, 0.0, 0.5, 0.5, 0.3, 0.1, 0.3,
             0.2, 0.2, 0.6, 0.4, 0.5, 0.55, 0.5, 0.5, 0.0, 0.0,
         ],
         (Lb, _) => [
@@ -597,6 +600,9 @@ pub fn mean(position: Position, style: Option<Style>) -> Ratings {
     let mut m = [0.5; ATTRS];
     m[..26].copy_from_slice(&core);
     m[Attr::Jkm as usize..FIRST_AROUND as usize].copy_from_slice(&moves);
+    for &(a, x) in untrained(position) {
+        m[a as usize] = x;
+    }
     if position == Ol
         && let Some((_, shifts)) = OL_SHIFTS.iter().find(|(s, _)| Some(*s) == style)
     {
@@ -607,13 +613,137 @@ pub fn mean(position: Position, style: Option<Style>) -> Ratings {
     m
 }
 
+/// Skills a position doesn't practice, and their means: what a player
+/// brings to them if he's moved. He hardly uses them at his own position
+/// (and for MCV and PRC `base` makes up the difference), so they tell when
+/// he plays somewhere else: a receiver has the speed for corner, not the
+/// coverage.
+fn untrained(position: Position) -> &'static [(Attr, f32)] {
+    use Attr::*;
+    match position {
+        Position::Qb => &[
+            (Mcv, 0.2),
+            (Zcv, 0.2),
+            (Prs, 0.2),
+            (Cls, 0.2),
+            (Bsk, 0.2),
+            (Prc, 0.2),
+            (Rls, 0.2),
+            (Cit, 0.3),
+        ],
+        Position::Rb => &[
+            (Rls, 0.3),
+            (Mcv, 0.2),
+            (Zcv, 0.2),
+            (Prs, 0.2),
+            (Cls, 0.2),
+            (Bsk, 0.2),
+            (Prc, 0.2),
+            (Qkr, 0.2),
+            (Pkt, 0.2),
+            (Bld, 0.2),
+            (Tor, 0.2),
+            (Dac, 0.2),
+            (Tch, 0.2),
+        ],
+        Position::Wr => &[
+            (Lgd, 0.35),
+            (Mcv, 0.2),
+            (Zcv, 0.2),
+            (Prs, 0.2),
+            (Cls, 0.2),
+            (Bsk, 0.2),
+            (Prc, 0.2),
+            (Qkr, 0.2),
+            (Pkt, 0.2),
+            (Bld, 0.2),
+            (Tor, 0.2),
+            (Dac, 0.2),
+            (Tch, 0.2),
+        ],
+        Position::Te | Position::Ol | Position::K | Position::P => &[
+            (Mcv, 0.2),
+            (Zcv, 0.2),
+            (Prs, 0.2),
+            (Cls, 0.2),
+            (Bsk, 0.2),
+            (Prc, 0.2),
+            (Qkr, 0.2),
+            (Pkt, 0.2),
+            (Bld, 0.2),
+            (Tor, 0.2),
+            (Dac, 0.2),
+            (Tch, 0.2),
+        ],
+        Position::Dl => &[
+            (Mcv, 0.2),
+            (Zcv, 0.25),
+            (Prs, 0.25),
+            (Bsk, 0.25),
+            (Rls, 0.2),
+            (Cit, 0.3),
+            (Qkr, 0.2),
+            (Pkt, 0.2),
+            (Bld, 0.2),
+            (Tor, 0.2),
+            (Dac, 0.2),
+            (Tch, 0.2),
+        ],
+        Position::Lb => &[
+            (Mcv, 0.3),
+            (Rls, 0.2),
+            (Cit, 0.3),
+            (Bnd, 0.4),
+            (Rpl, 0.35),
+            (Qkr, 0.2),
+            (Pkt, 0.2),
+            (Bld, 0.2),
+            (Tor, 0.2),
+            (Dac, 0.2),
+            (Tch, 0.2),
+        ],
+        Position::Cb => &[
+            (Prc, 0.25),
+            (Pur, 0.4),
+            (Vis, 0.3),
+            (Lgd, 0.3),
+            (Rls, 0.25),
+            (Cit, 0.3),
+            (Spc, 0.4),
+            (Qkr, 0.2),
+            (Pkt, 0.2),
+            (Bld, 0.2),
+            (Tor, 0.2),
+            (Dac, 0.2),
+            (Tch, 0.2),
+        ],
+        Position::S => &[
+            (Mcv, 0.4),
+            (Prs, 0.35),
+            (Vis, 0.3),
+            (Lgd, 0.3),
+            (Rls, 0.25),
+            (Cit, 0.3),
+            (Spc, 0.4),
+            (Qkr, 0.2),
+            (Pkt, 0.2),
+            (Bld, 0.2),
+            (Tor, 0.2),
+            (Dac, 0.2),
+            (Tch, 0.2),
+        ],
+    }
+}
+
 /// The body fit's weight in OVR, against the attributes' (`weights`).
 fn body_weight(position: Position) -> f32 {
     use Position::*;
     match position {
-        Ol | Dl => 3.0,
-        Te | Lb => 1.5,
-        Rb | Wr | Cb | S => 1.0,
+        Dl => 4.0,
+        Ol | Lb => 3.0,
+        Rb => 2.0,
+        Te | Cb | S => 1.5,
+        Wr => 1.0,
         Qb => 0.5,
         K | P => 0.0,
     }
@@ -659,7 +789,7 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
             return &[
                 (Pbk, 3.0),
                 (Rbk, 3.0),
-                (Ppa, 2.0),
+                (Ppa, 3.0),
                 (Lbk, 1.5),
                 (Str, 1.5),
                 (Anc, 1.0),
@@ -684,6 +814,7 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
                 (Str, 3.0),
                 (Hld, 1.5),
                 (Dta, 1.5),
+                (Acc, 1.0),
                 (Fmv, 1.0),
                 (Tak, 1.0),
             ];
@@ -778,7 +909,7 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
             (Tak, 2.0),
             (Zcv, 2.0),
             (Mcv, 1.0),
-            (Prc, 1.0),
+            (Prc, 2.0),
             (Hit, 1.0),
             (Bsk, 1.0),
             (Pur, 1.0),
@@ -1049,10 +1180,13 @@ pub fn body_mean(position: Position, style: Option<Style>) -> (f32, f32) {
 }
 
 /// Position bases for the relative settings and body reach:
-/// (hands, reaction s, mirror s, diagnose s, reach yd, hand height yd).
+/// (hands, reaction s, mirror s, diagnose s, reach yd, hand height yd), for
+/// his position's average ratings: where MCV or PRC averages below 0.5
+/// there ([`untrained`]), the mirror and diagnose times at 0.5 are that
+/// much quicker.
 fn base(position: Position) -> (f32, f32, f32, f32, f32, f32) {
     use Position::*;
-    match position {
+    let (hands, reaction, mirror, diagnose, reach, height) = match position {
         Qb => (0.75, 0.35, 0.45, 0.5, 0.85, 2.62),
         K | P => (0.7, 0.35, 0.5, 0.5, 0.85, 2.6),
         Rb => (0.955, 0.3, 0.45, 0.5, 0.85, 2.52),
@@ -1063,7 +1197,21 @@ fn base(position: Position) -> (f32, f32, f32, f32, f32, f32) {
         Lb => (0.55, 0.3, 0.32, 0.42, 0.92, 2.7),
         Cb => (0.62, 0.25, 0.22, 0.57, 0.92, 2.6),
         S => (0.62, 0.22, 0.28, 0.52, 0.92, 2.65),
-    }
+    };
+    let average = |a: Attr| {
+        untrained(position)
+            .iter()
+            .find(|(b, _)| *b == a)
+            .map_or(1.0, |(_, x)| RELATIVE.0 - RELATIVE.1 * x)
+    };
+    (
+        hands,
+        reaction,
+        mirror / average(Attr::Mcv),
+        diagnose / average(Attr::Prc),
+        reach,
+        height,
+    )
 }
 
 fn lerp(lo: f32, hi: f32, t: f32) -> f32 {
@@ -1142,7 +1290,7 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
     let has = |m: Move| moves.contains(&m);
     let skills = Skills {
         arm: lerp(18.0, 32.0, at(Thp)),
-        accuracy: lerp(0.0774, 0.0208, at(Tha)),
+        accuracy: lerp(0.0730, 0.0196, at(Tha)),
         hands: (1.0 - (1.0 - hands) * (DROPS.0 - DROPS.1 * at(Cth))).clamp(0.1, 0.995),
         reach: reach + taller * 0.012,
         height: hand_height + taller * 0.033,
@@ -1607,6 +1755,44 @@ mod tests {
         (body.height, body.weight) = body_mean(Position::Wr, None);
         assert!(body_fit(&body) < 0.4);
         assert!(ovr(&body, &pass) + 8 < big, "{} {big}", ovr(&body, &pass));
+    }
+
+    #[test]
+    fn a_moved_player_brings_his_body_not_the_skills() {
+        // The same quality, at his own position and moved.
+        let mut rng = Pcg32::new(17, 17);
+        let mut mean_at =
+            |from: Position, build: Option<Style>, to: Position, as_: Option<Style>| {
+                let n = 400;
+                (0..n)
+                    .map(|_| {
+                        let r = generate(from, build, 0.0, &mut rng);
+                        let (height, weight) = crate::player::draw_body(from, build, &r, &mut rng);
+                        let body = Body {
+                            position: to,
+                            style: as_,
+                            height,
+                            weight,
+                        };
+                        ovr_exact(&body, &r)
+                    })
+                    .sum::<f32>()
+                    / n as f32
+            };
+        for from in [Position::Rb, Position::Wr] {
+            let own = mean_at(from, None, from, None);
+            let corner = mean_at(from, None, Position::Cb, None);
+            assert!(corner < own - 8.0, "{from:?}: {own} there, {corner} at CB");
+        }
+        // The builds of one line are on one scale: nobody gains by moving.
+        let builds = [Style::Tackle, Style::Guard, Style::Center];
+        for from in builds {
+            let own = mean_at(Position::Ol, Some(from), Position::Ol, Some(from));
+            for to in builds.into_iter().filter(|&b| b != from) {
+                let there = mean_at(Position::Ol, Some(from), Position::Ol, Some(to));
+                assert!(there < own, "{from:?} {own}, at {to:?} {there}");
+            }
+        }
     }
 
     #[test]

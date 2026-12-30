@@ -11,7 +11,9 @@
 //! - The fullback is a tight end: the FB slot takes the first TE the
 //!   formation's own tight ends leave (so TE2 in 12 personnel, TE3 in 13),
 //!   or the player the depth chart names. With no tight end left it takes
-//!   the next running back. Two-back sets with two real running backs use
+//!   the next running back. A position out of men (injuries) borrows from
+//!   the closest one: a lineman at tight end, corners and safeties for each
+//!   other. Two-back sets with two real running backs use
 //!   `Rb2`, the second RB on the depth chart.
 //! - Receivers fill by rank, not by where a formation lists them: X is
 //!   the depth chart's WR1, Z WR2, H WR3, A WR4; Y is TE1 and U TE2.
@@ -483,6 +485,22 @@ impl Squad {
         let mut at_position = at(position);
         let count = at_position.clone().count();
         assert!(count > 0, "squad has no {}", position.label());
+        // Out of men there (injuries): the next one from the closest
+        // position, rather than somebody twice.
+        let stand_in = match position {
+            Position::Te => Some(Position::Ol),
+            Position::S => Some(Position::Cb),
+            Position::Cb => Some(Position::S),
+            _ => None,
+        };
+        if nth >= count
+            && let Some(other) = stand_in
+        {
+            let ahead = roles.iter().filter(|r| r.position() == other).count();
+            if let Some(p) = at(other).nth(ahead + nth - count) {
+                return p;
+            }
+        }
         at_position
             .nth(nth.min(count - 1))
             .expect("index clamped to the position's depth")

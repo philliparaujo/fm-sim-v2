@@ -185,31 +185,31 @@ impl RouteKind {
             RouteKind::Seam => &[(55.0, -1.0)],
             RouteKind::Slant => &[(1.5, 0.0), (7.0, -6.0), (10.0, -18.0)],
             RouteKind::Hitch => &[(6.0, 0.0), (5.0, -0.3)],
-            RouteKind::Curl => &[(12.0, 0.0), (10.5, -1.5)],
+            RouteKind::Curl => &[(10.5, 0.0), (9.0, -1.5)],
             RouteKind::Hook => &[(8.0, 0.0), (7.0, -1.0)],
             RouteKind::QuickOut => &[(5.0, 0.0), (5.0, 20.0)],
-            RouteKind::Out => &[(10.0, 0.0), (10.0, 20.0)],
-            RouteKind::Dig => &[(12.0, 0.0), (12.0, -30.0)],
-            RouteKind::Post => &[(12.0, 0.0), (45.0, -18.0)],
-            RouteKind::Corner => &[(12.0, 0.0), (32.0, 14.0)],
-            RouteKind::Comeback => &[(15.0, 0.0), (12.5, 3.0)],
-            RouteKind::Drag => &[(2.0, -2.0), (6.0, -12.0), (6.0, -45.0)],
-            RouteKind::Shallow => &[(2.0, -2.0), (3.0, -10.0), (3.0, -45.0)],
+            RouteKind::Out => &[(9.0, 0.0), (9.0, 20.0)],
+            RouteKind::Dig => &[(15.0, 0.0), (15.5, -30.0)],
+            RouteKind::Post => &[(11.0, 0.0), (45.0, -18.0)],
+            RouteKind::Corner => &[(12.5, 0.0), (33.0, 13.0)],
+            RouteKind::Comeback => &[(17.0, 0.0), (15.0, 3.0)],
+            RouteKind::Drag => &[(2.0, -2.0), (5.5, -12.0), (6.0, -45.0)],
+            RouteKind::Shallow => &[(1.5, -2.0), (3.0, -10.0), (3.0, -45.0)],
             RouteKind::In => &[(6.0, 0.0), (6.0, -25.0)],
-            RouteKind::Cross => &[(4.0, -2.0), (10.0, -8.0), (14.0, -40.0)],
-            RouteKind::Flat => &[(1.0, 4.0), (3.0, 20.0)],
-            RouteKind::Swing => &[(-2.0, 4.0), (0.0, 10.0), (4.0, 20.0)],
+            RouteKind::Cross => &[(4.0, -2.0), (12.0, -8.0), (17.0, -40.0)],
+            RouteKind::Flat => &[(-1.5, 4.0), (-0.5, 10.0), (2.0, 20.0)],
+            RouteKind::Swing => &[(-3.0, 4.0), (-2.5, 9.0), (1.0, 18.0)],
             RouteKind::Wheel => &[(0.0, 5.0), (3.0, 11.0), (45.0, 13.0)],
             RouteKind::Angle => &[(0.0, 3.0), (5.0, -4.0)],
-            RouteKind::Check => &[(2.0, 1.5), (4.0, 2.5)],
+            RouteKind::Check => &[(-3.5, 2.5), (-3.0, 5.0)],
             RouteKind::Block | RouteKind::Stalk => &[],
             RouteKind::Screen => &[(-4.5, 3.5), (-3.5, 7.0)],
             RouteKind::Tunnel => &[(1.0, 0.0), (-0.5, -2.5), (-0.5, -8.0)],
             RouteKind::SkinnyPost => &[(9.0, 0.0), (45.0, -7.0)],
-            RouteKind::Over => &[(5.0, -1.0), (15.0, -9.0), (19.0, -40.0)],
-            RouteKind::DeepDig => &[(16.0, 0.0), (16.0, -30.0)],
-            RouteKind::DeepOut => &[(15.0, 0.0), (15.0, 20.0)],
-            RouteKind::DeepComeback => &[(19.0, 0.0), (16.0, 3.0)],
+            RouteKind::Over => &[(5.0, -1.0), (17.0, -9.0), (22.0, -40.0)],
+            RouteKind::DeepDig => &[(18.0, 0.0), (18.5, -30.0)],
+            RouteKind::DeepOut => &[(16.0, 0.0), (16.0, 20.0)],
+            RouteKind::DeepComeback => &[(21.0, 0.0), (18.0, 3.0)],
             RouteKind::PostCorner => &[(10.0, 0.0), (15.0, -3.0), (34.0, 11.0)],
             RouteKind::Sluggo => &[(2.0, 0.0), (6.5, -4.0), (50.0, -5.0)],
             RouteKind::OutAndUp => &[(6.0, 0.0), (7.5, 3.0), (50.0, 4.5)],
@@ -219,7 +219,7 @@ impl RouteKind {
             RouteKind::DeepCurl => &[(16.0, 0.0), (14.0, -1.0)],
             RouteKind::Leak => &[(2.0, -5.0), (9.0, -18.0), (40.0, -26.0)],
             RouteKind::Delay => &[(2.0, -1.0), (5.0, -6.0)],
-            RouteKind::Bubble => &[(-1.5, 2.0), (-1.0, 5.0), (2.0, 9.0)],
+            RouteKind::Bubble => &[(-2.0, 2.0), (-1.8, 5.0), (1.0, 9.0)],
         }
     }
 
@@ -231,27 +231,28 @@ impl RouteKind {
             RouteKind::Seam | RouteKind::Post => 22.0,
             RouteKind::Fade => 20.0,
             RouteKind::Corner | RouteKind::Wheel => 18.0,
-            RouteKind::Cross => 14.0,
-            RouteKind::Comeback => 13.0,
-            RouteKind::Dig => 12.0,
-            RouteKind::Curl => 11.0,
-            RouteKind::Out => 10.0,
+            RouteKind::Cross => 15.0,
+            RouteKind::Comeback => 15.0,
+            RouteKind::Dig => 15.0,
+            RouteKind::Curl => 9.0,
+            RouteKind::Out => 9.0,
             RouteKind::Hook => 8.0,
             RouteKind::Slant | RouteKind::Hitch | RouteKind::Drag | RouteKind::In => 6.0,
             RouteKind::QuickOut => 5.0,
             RouteKind::Angle => 4.0,
-            RouteKind::Shallow | RouteKind::Check => 3.0,
+            RouteKind::Shallow => 3.0,
             RouteKind::Flat => 2.0,
-            RouteKind::Swing => 1.0,
+            RouteKind::Check => 0.0,
+            RouteKind::Swing => -1.0,
             RouteKind::Block | RouteKind::Stalk => 0.0,
             RouteKind::Bubble => -1.0,
             RouteKind::Screen => -3.5,
             RouteKind::Tunnel => -0.5,
             RouteKind::SkinnyPost => 20.0,
-            RouteKind::Over => 18.0,
-            RouteKind::DeepDig => 16.0,
-            RouteKind::DeepOut => 15.0,
-            RouteKind::DeepComeback => 16.0,
+            RouteKind::Over => 20.0,
+            RouteKind::DeepDig => 18.0,
+            RouteKind::DeepOut => 16.0,
+            RouteKind::DeepComeback => 18.0,
             RouteKind::PostCorner => 22.0,
             RouteKind::Sluggo => 25.0,
             RouteKind::OutAndUp => 25.0,
@@ -260,6 +261,18 @@ impl RouteKind {
             RouteKind::DeepCurl => 14.0,
             RouteKind::Leak => 20.0,
         }
+    }
+
+    /// Straight up the field: a shot the QB peeks at whatever his read.
+    pub fn is_shot(self) -> bool {
+        matches!(
+            self,
+            RouteKind::Go
+                | RouteKind::Fade
+                | RouteKind::Seam
+                | RouteKind::Post
+                | RouteKind::SkinnyPost
+        )
     }
 
     /// Seconds after the snap before the receiver releases.
@@ -285,23 +298,25 @@ impl RouteKind {
             RouteKind::Hook => 1.5,
             RouteKind::Angle => 1.6,
             RouteKind::Drag => 1.6,
-            RouteKind::Out | RouteKind::Check => 1.7,
-            RouteKind::Curl => 1.9,
-            RouteKind::Seam => 2.0,
-            RouteKind::Dig => 2.1,
-            RouteKind::Fade => 2.2,
-            RouteKind::Go | RouteKind::Post | RouteKind::Corner | RouteKind::Cross => 2.4,
+            RouteKind::Out => 1.6,
+            RouteKind::Check => 1.7,
+            RouteKind::Curl => 1.7,
+            RouteKind::Seam => 1.7,
+            RouteKind::Dig => 2.3,
+            RouteKind::Fade => 1.7,
+            RouteKind::Go => 1.7,
+            RouteKind::Post | RouteKind::Corner | RouteKind::Cross => 2.3,
             // He gets to the break at about 2.3 s, but is only coming back
             // to the ball a beat later.
-            RouteKind::Comeback => 2.7,
+            RouteKind::Comeback => 2.8,
             RouteKind::Wheel => 2.6,
             RouteKind::Screen => 1.9,
             RouteKind::Tunnel => 1.2,
             RouteKind::SkinnyPost => 2.3,
             RouteKind::Over => 2.8,
-            RouteKind::DeepDig => 2.6,
+            RouteKind::DeepDig => 2.7,
             RouteKind::DeepOut => 2.5,
-            RouteKind::DeepComeback => 2.9,
+            RouteKind::DeepComeback => 3.0,
             RouteKind::PostCorner => 3.0,
             RouteKind::Sluggo => 2.5,
             RouteKind::OutAndUp => 2.6,
@@ -883,7 +898,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Back],
         trick: PassTrick::Screen,
-        weight: 0.55,
+        weight: 2.0,
     },
     PassConcept {
         name: "Bubble Screen",
@@ -894,7 +909,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 0.3,
         progression: &[Weak(1), Strong(1), Weak(0), Back],
         trick: PassTrick::None,
-        weight: 1.6,
+        weight: 2.8,
     },
     PassConcept {
         name: "Flea Flicker",
@@ -984,7 +999,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.9,
         progression: &[Strong(0), Weak(0), Weak(1)],
         trick: PassTrick::PlayAction,
-        weight: 0.15,
+        weight: 0.3,
     },
     PassConcept {
         name: "PA Shot",
@@ -995,7 +1010,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.9,
         progression: &[Strong(0), Strong(1), Weak(0), Weak(1)],
         trick: PassTrick::PlayAction,
-        weight: 0.18,
+        weight: 0.36,
     },
     PassConcept {
         name: "PA Crossers",
@@ -1006,7 +1021,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.8,
         progression: &[Strong(1), Strong(0), Weak(0), Weak(1)],
         trick: PassTrick::PlayAction,
-        weight: 0.22,
+        weight: 0.44,
     },
     PassConcept {
         name: "PA Deep Dig",
@@ -1017,7 +1032,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.8,
         progression: &[Strong(0), Weak(0), Weak(1)],
         trick: PassTrick::PlayAction,
-        weight: 0.25,
+        weight: 0.5,
     },
     PassConcept {
         name: "Sluggo Seam",
@@ -1028,7 +1043,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Strong(0), Strong(1), Weak(0), Weak(1)],
         trick: PassTrick::None,
-        weight: 0.15,
+        weight: 0.3,
     },
     PassConcept {
         name: "Hitch and Go",
@@ -1039,7 +1054,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Strong(0), Strong(1), Weak(0), Weak(1)],
         trick: PassTrick::None,
-        weight: 0.12,
+        weight: 0.24,
     },
     PassConcept {
         name: "Out and Up",
@@ -1050,7 +1065,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Strong(0), Strong(1), Weak(0), Weak(1), Back],
         trick: PassTrick::None,
-        weight: 0.15,
+        weight: 0.3,
     },
     PassConcept {
         name: "Double Post",
@@ -1061,7 +1076,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.6,
         progression: &[Strong(1), Strong(0), Weak(0), Weak(1)],
         trick: PassTrick::None,
-        weight: 0.16,
+        weight: 0.32,
     },
     PassConcept {
         name: "Post-Corner",
@@ -1072,7 +1087,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Strong(1), Strong(0), Weak(0), Strong(2)],
         trick: PassTrick::None,
-        weight: 0.12,
+        weight: 0.24,
     },
     PassConcept {
         name: "Deep Outs",
@@ -1083,7 +1098,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Weak(0), Strong(0), Strong(1), Weak(1), Back],
         trick: PassTrick::None,
-        weight: 0.2,
+        weight: 0.4,
     },
     PassConcept {
         name: "Deep Comebacks",
@@ -1094,7 +1109,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.8,
         progression: &[Strong(1), Weak(0), Strong(0), Weak(1)],
         trick: PassTrick::None,
-        weight: 0.2,
+        weight: 0.4,
     },
     PassConcept {
         name: "Deep Over",
@@ -1105,7 +1120,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Strong(1), Weak(0), Strong(2), Strong(0)],
         trick: PassTrick::None,
-        weight: 0.18,
+        weight: 0.36,
     },
     PassConcept {
         name: "Max Protect Shot",
@@ -1116,7 +1131,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Weak(0), Strong(0), Weak(1)],
         trick: PassTrick::None,
-        weight: 0.12,
+        weight: 0.24,
     },
     PassConcept {
         name: "Deep Sail",
@@ -1127,7 +1142,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Strong(1), Strong(2), Strong(0), Weak(0), Weak(1)],
         trick: PassTrick::None,
-        weight: 0.16,
+        weight: 0.32,
     },
     PassConcept {
         name: "Tunnel Screen",
@@ -1138,7 +1153,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.2,
         progression: &[Strong(0)],
         trick: PassTrick::Screen,
-        weight: 0.6,
+        weight: 1.0,
     },
     // Playtest round 14.
     PassConcept {
@@ -1249,7 +1264,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.5,
         progression: &[Strong(1), Strong(0), Weak(0), Weak(1), Back],
         trick: PassTrick::None,
-        weight: 0.2,
+        weight: 0.4,
     },
     PassConcept {
         name: "Swing Screen",
@@ -1260,7 +1275,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 0.8,
         progression: &[Back, Weak(0)],
         trick: PassTrick::None,
-        weight: 0.5,
+        weight: 1.3,
     },
     PassConcept {
         name: "PA Leak",
@@ -1271,7 +1286,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.9,
         progression: &[Strong(1), Weak(0), Weak(1), Strong(0)],
         trick: PassTrick::PlayAction,
-        weight: 0.15,
+        weight: 0.3,
     },
     PassConcept {
         name: "PA Glance",
@@ -2015,10 +2030,10 @@ mod tests {
     #[test]
     fn prediction_walks_the_path() {
         let r = Route::build(Out, Vec2::new(29.0, 10.0), -1.0, 30.0);
-        // 11 yards up the stem, then 2 yards toward the sideline.
-        let p = r.predict(0, r.start, 10.0, 1.3);
+        // 10 yards up the stem, then 2 yards toward the sideline.
+        let p = r.predict(0, r.start, 10.0, 1.2);
         assert!(
-            (p.x - 40.0).abs() < 1e-3 && (p.y - 8.0).abs() < 1e-3,
+            (p.x - 39.0).abs() < 1e-3 && (p.y - 8.0).abs() < 1e-3,
             "{p:?}"
         );
     }

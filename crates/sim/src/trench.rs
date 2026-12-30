@@ -9,8 +9,9 @@
 //! - Each rep adds a random gain. Its mean is `DRIFT` (blockers tire, so
 //!   long reps favor the rusher) plus `SKILL` × (the move's skill − the
 //!   blocker's skill) plus `PHYS` × a physical edge the move uses
-//!   (acceleration for a speed rush, cut for a spin, force for a bull
-//!   rush). Its spread depends on the move ([`RushMove::shape`]): a spin
+//!   (`GET_OFF` of his acceleration for a speed rush, cut for a spin,
+//!   `Physical::push` for the rest: mass and strength, and acceleration by
+//!   its square root, so a quick lineman has an edge, not a free pass). Its spread depends on the move ([`RushMove::shape`]): a spin
 //!   wins or loses big.
 //! - The blocker's punch sets the starting `edge` (`PUNCH`). A second
 //!   blocker on the same defender (a double team: a free lineman sliding
@@ -59,12 +60,14 @@ use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
 /// Mean `edge` gain per rep at even skill, and per unit of skill advantage.
-const DRIFT: f32 = 0.031;
+const DRIFT: f32 = 0.038;
 const SKILL: f32 = 0.12;
 /// How fast a pass rusher's advantage in skill flattens out ([`soft`]).
 const SOFT: f32 = 2.0;
 /// Per unit of the move's physical advantage (a ratio, about ±0.3).
 const PHYS: f32 = 0.1;
+/// How much of his edge in acceleration a speed rusher gets to use.
+const GET_OFF: f32 = 0.5;
 /// Starting `edge` for a blocker of `pass_block` 0 (better blockers punch
 /// the rusher back further: down to −`PUNCH` at 1), and its spread.
 /// The average player's; each has his own (`Skills::punch`).
@@ -118,7 +121,7 @@ const SET_ABSORB: f32 = 0.9;
 /// The average player's; each has his own (`Skills::mirror_lead`).
 pub(crate) const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
-const RUN_DRIFT: f32 = -0.052;
+const RUN_DRIFT: f32 = -0.068;
 /// Blocks on a kick, in the open field, are harder to hold.
 const KICK_DRIFT: f32 = -0.01;
 const RUN_SPREAD: f32 = 0.2;
@@ -293,10 +296,13 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
         }
         let (sk_b, sk_d) = (&p.players.skills[b], &p.players.skills[d]);
         let (ph_b, ph_d) = (p.players.phys[b], p.players.phys[d]);
-        let force = (ph_d.force() - ph_b.force()) / (ph_d.force() + ph_b.force());
+        let force = (ph_d.push() - ph_b.push()) / (ph_d.push() + ph_b.push());
         let mut gain = if c.pass {
             let (skill, phys) = match c.mv {
-                RushMove::Speed => (sk_d.finesse, (ph_d.accel - ph_b.accel) / ph_b.accel),
+                RushMove::Speed => (
+                    sk_d.finesse,
+                    GET_OFF * (ph_d.accel - ph_b.accel) / ph_b.accel,
+                ),
                 RushMove::Bull => (sk_d.power, force * 2.0),
                 RushMove::Rip | RushMove::Swim => (sk_d.finesse, force),
                 RushMove::Spin => (sk_d.finesse, (ph_d.cut - ph_b.cut) / ph_b.cut),

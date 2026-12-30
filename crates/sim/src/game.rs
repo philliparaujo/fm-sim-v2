@@ -52,6 +52,14 @@
 //! trailing late. A coached team ([`Coach`]) answers its own 4th downs,
 //! tries, late-half timeouts and, if it calls plays, every snap's call.
 //!
+//! Home field ([`GameConfig::home`]): the crowd costs the visitors a little
+//! blocking, speed of reads and accuracy on offense (`NOISE_*`) and a step
+//! of reading the play on defense (`VISIT_READ`): about 2 points a game.
+//!
+//! Short field: from `SHORT_FIELD` on in, the defense reads and breaks
+//! quicker and sheds blocks better (`DIG_IN_*`), which keeps red-zone
+//! touchdowns down.
+//!
 //! Players: each snap is filled from the team's lineup, its squad as
 //! fatigue, rotation and injuries leave it (`wear`, when
 //! [`GameConfig::wear`] turns them on), and credited to per-player lines
@@ -68,7 +76,7 @@ use crate::personnel::{DefPackage, Role, Squad};
 use crate::play::{Play, PlaySetup};
 use crate::playbook::{Coverage, DefenseCall, OffenseCall, OffensePlay};
 use crate::player_stats::{self, OnField, PlayerLine};
-use crate::players::{ON_FIELD, Position};
+use crate::players::{DEFENSE, OFFENSE, ON_FIELD, Position};
 use crate::rng::Pcg32;
 use crate::saved::{self, SavedPlay};
 use crate::units::{DT, ENDZONE_DEPTH, FIELD_LENGTH, FIELD_WIDTH, HASH_INSET};
@@ -112,6 +120,20 @@ const INJURIES: u64 = 0x1a7e_0000_0000_0000;
 /// for before he throws, and how much quicker he moves through his reads.
 const HURRY_BAR: f32 = 0.5;
 const HURRY_READ: f32 = 0.4;
+/// Home field (`GameConfig::home`), against the visitors: what their
+/// blockers lose off PASS and RUN BLOCK (skill, 0–1), how much longer their
+/// passer's reads take and wider he throws, and how much longer their
+/// defenders take to read a play and a receiver's break.
+const NOISE_BLOCK: f32 = 0.05;
+const NOISE_READ: f32 = 0.06;
+const NOISE_AIM: f32 = 0.02;
+const VISIT_READ: f32 = 0.05;
+/// Defending a short field (`Game::dig_in`): from and to these yard lines
+/// (from the offense's own goal line) the defense comes to read plays and
+/// breaks this share quicker, and sheds run blocks this much better.
+const SHORT_FIELD: (f32, f32) = (78.0, 94.0);
+const DIG_IN_READ: f32 = 0.4;
+const DIG_IN_SHED: f32 = 0.2;
 const MID: f32 = FIELD_WIDTH / 2.0;
 /// The situation shown for a 2-point try.
 pub const TWO_POINT_LABEL: &str = "2-point try";
@@ -262,6 +284,9 @@ pub struct GameConfig {
     pub wear: Wear,
     /// Keep the game's best plays to watch again (`Game::saved`).
     pub highlights: bool,
+    /// How much home field counts for the first team: 0 a neutral site, 1
+    /// an ordinary home game (`Game::visit`).
+    pub home: f32,
 }
 
 impl GameConfig {
@@ -279,6 +304,7 @@ impl GameConfig {
             coach: None,
             wear: Wear::OFF,
             highlights: false,
+            home: 0.0,
         }
     }
 }
@@ -1023,8 +1049,48 @@ impl Game {
             sk.read_time *= 1.0 - HURRY_READ * heat;
             sk.late *= 1.0 - HURRY_READ * heat;
         }
+        if self.config.home > 0.0 {
+            Self::visit(&mut setup, o == 1, self.config.home);
+        }
+        let short =
+            ((self.downs.yard - SHORT_FIELD.0) / (SHORT_FIELD.1 - SHORT_FIELD.0)).clamp(0.0, 1.0);
+        if short > 0.0 {
+            Self::dig_in(&mut setup, short);
+        }
         self.presnap = PreSnap::default();
         self.build(setup)
+    }
+
+    /// Near its goal line the defense has less field to guard: it sits on
+    /// routes and comes off the ball low, `short` (0–1) of the way to all
+    /// it can.
+    fn dig_in(setup: &mut PlaySetup, short: f32) {
+        for i in DEFENSE {
+            let sk = &mut setup.profiles[i].skills;
+            sk.mirror *= 1.0 - DIG_IN_READ * short;
+            sk.reaction *= 1.0 - DIG_IN_READ * short;
+            sk.diagnose *= 1.0 - DIG_IN_READ * short;
+            sk.shed += DIG_IN_SHED * short;
+        }
+    }
+
+    /// Home field, for the visitors on offense (`offense`) or defense: the
+    /// crowd drowns out the snap count and the passer's checks, and a
+    /// visiting defense is a step slower to read the play.
+    fn visit(setup: &mut PlaySetup, offense: bool, home: f32) {
+        let side = if offense { OFFENSE } else { DEFENSE };
+        for i in side {
+            let sk = &mut setup.profiles[i].skills;
+            if offense {
+                sk.pass_block -= NOISE_BLOCK * home;
+                sk.run_block -= NOISE_BLOCK * home;
+                sk.read_time *= 1.0 + NOISE_READ * home;
+                sk.accuracy *= 1.0 + NOISE_AIM * home;
+            } else {
+                sk.diagnose *= 1.0 + VISIT_READ * home;
+                sk.mirror *= 1.0 + VISIT_READ * home;
+            }
+        }
     }
 
     fn call_situation(&self) -> CallSituation {
@@ -2006,6 +2072,26 @@ mod tests {
             assert!(all <= h.fumbles + a.fumbles);
         }
         assert!(returns > 0, "no return was lost");
+    }
+
+    #[test]
+    fn a_home_crowd_helps_the_first_team() {
+        // The same games, loud (three times a normal crowd, to show in a
+        // small sample) and at a neutral site.
+        let margin = |home: f32| -> i32 {
+            (0..60)
+                .map(|seed| {
+                    let config = GameConfig {
+                        home,
+                        ..GameConfig::smart()
+                    };
+                    let b = Game::new(seed, squads(seed), config).play_out();
+                    b.score[0] as i32 - b.score[1] as i32
+                })
+                .sum()
+        };
+        let (loud, neutral) = (margin(3.0), margin(0.0));
+        assert!(loud > neutral + 120, "{loud} loud, {neutral} neutral");
     }
 
     #[test]

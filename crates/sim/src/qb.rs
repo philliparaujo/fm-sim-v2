@@ -36,12 +36,16 @@
 //!   trajectory solver for the best throw, and lets it go if the throw is
 //!   open enough. The bar starts high and drops the longer he holds the ball,
 //!   and drops further when he's about to be hit. A long throw misses by
-//!   more, so it needs more room: the bar rises `DEEP_NEED` per yard past
-//!   `DEEP_FROM`. He trusts a good route runner into a tighter window:
+//!   more, so it needs more room: the bar rises past `DEEP_FROM`, slowly
+//!   and then fast (`DEEP_NEED`, `DEEP_CURVE`), so a deep post is on and a
+//!   50-yard bomb needs him wide open. He trusts a good route runner into a tighter window:
 //!   the bar moves `TRUST` yards per unit of the receiver's `route` skill
 //!   away from 0.5 (so a back, a poor route runner, needs more room). A
 //!   receiver who is clearly covered gets a quick glance; others get
 //!   `READ_TIME`.
+//! - The shot: a route straight up the field (`RouteKind::is_shot`) gets a
+//!   look as it comes open (`SHOT_LOOK`) wherever he is in his reads, unless
+//!   he's under fire; he throws it if it clears the same bar.
 //! - Down and distance: past his first read (the play's design), a throw
 //!   that would be caught short of the line to gain counts `STICKS` yards
 //!   less open per yard short (up to `STICKS_SHORT` yards), times
@@ -93,7 +97,7 @@ use crate::math::Vec2;
 use crate::passing::{self, ThrowPlan};
 use crate::play::{GOAL_OFFENSE, Job, Play};
 use crate::playbook::{OffensePlay, PASS_CONCEPTS, PassTrick, RouteKind};
-use crate::players::DEFENSE;
+use crate::players::{DEFENSE, OFFENSE};
 use crate::units::{DT, FIELD_WIDTH, seconds_to_ticks};
 
 /// Seconds to hit at which the QB starts moving in the pocket.
@@ -223,16 +227,20 @@ const LEAD_STEPS: usize = 40;
 /// high at first, lowering as he holds it; lower still when hot or about to
 /// be hit; whatever is catchable when it's time to get rid of it.
 /// The average player's; each has his own (`Skills::open_bar`).
-pub(crate) const OPEN_EARLY: f32 = 1.5;
-const OPEN_DECAY: f32 = 0.5;
+pub(crate) const OPEN_EARLY: f32 = 3.0;
+const OPEN_DECAY: f32 = 0.4;
 const OPEN_LATE: f32 = 0.2;
 const OPEN_PRESSURED: f32 = 0.05;
 const OPEN_DESPERATE: f32 = -0.2;
-/// A throw longer than `DEEP_FROM` yards needs `DEEP_NEED` more room per
-/// extra yard.
-const DEEP_FROM: f32 = 15.0;
+/// A throw longer than `DEEP_FROM` yards needs more room: `DEEP_NEED` ×
+/// the square of the extra yards ÷ `DEEP_CURVE`.
+const DEEP_FROM: f32 = 28.0;
+const DEEP_CURVE: f32 = 12.0;
+/// A route up the field (`RouteKind::is_shot`) gets a look for this long as
+/// it comes open, whatever his read.
+const SHOT_LOOK: f32 = 0.35;
 /// The average player's; each has his own (`Skills::deep_need`).
-pub(crate) const DEEP_NEED: f32 = 0.13;
+pub(crate) const DEEP_NEED: f32 = 0.06;
 /// How much tighter a window (yards) he throws into per unit of the
 /// receiver's `route` skill above 0.5, and how much more room he wants
 /// below it.
@@ -263,13 +271,13 @@ const HOT_CHECK: f32 = 0.5;
 pub(crate) const LATE: f32 = 4.0;
 /// Seconds into his reads before he'll check it down to a back (see the
 /// module header).
-const BACK_WAIT: f32 = 0.9;
+const BACK_WAIT: f32 = 0.6;
 /// A scramble lane must be clear to this far past the line (yards, before
 /// anyone can get to him).
 const SCRAMBLE_GAIN: f32 = 3.5;
 /// The odds he takes off per decision (ten a second) with a lane open and
 /// the rush on him, and how much a pure runner's go up.
-const SCRAMBLE_BASE: f32 = 0.065;
+const SCRAMBLE_BASE: f32 = 0.085;
 const SCRAMBLE_LEGS: f32 = 0.5;
 /// The odds without the rush on him, as a share of those, and the seconds
 /// into his reads before he'll think of it.
@@ -415,6 +423,30 @@ pub(crate) fn think(p: &mut Play) {
             }
         }
     }
+    // The shot: a deep route just coming open gets a look whatever his read.
+    if !screen && !p.trick_passer && !p.scramble && !p.hot && hit >= UNDER_FIRE {
+        let shot = OFFENSE
+            .filter(|&o| match &p.job[o] {
+                Job::Route { route, .. } => {
+                    let since = t + sk.anticipate - route.kind.open_at();
+                    route.kind.is_shot() && (0.0..SHOT_LOOK).contains(&since)
+                }
+                _ => false,
+            })
+            .filter_map(|o| plan_for(p, o))
+            .map(|plan| {
+                let room = plan.open + trust(p, plan.target) - deep(&plan, sk.deep_need);
+                (room, plan.target)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((room, target)) = shot
+            && room >= need
+        {
+            p.eyes = Some(target);
+            p.start_throw(Some(target));
+            return;
+        }
+    }
     if t >= open_at(p, r) - sk.anticipate || p.trick_passer {
         let plan = if back_waits { None } else { plan_for(p, r) };
         if let Some(plan) = plan
@@ -487,10 +519,11 @@ fn sticks(p: &Play, plan: &ThrowPlan) -> f32 {
     STICKS * short * STICKS_DOWN[down]
 }
 
-/// The extra room a throw needs for its length, at `per_yard` past
-/// `DEEP_FROM`.
+/// The extra room a throw needs for its length (`DEEP_FROM`), for a passer
+/// whose `deep_need` is `per_yard`.
 fn deep(plan: &ThrowPlan, per_yard: f32) -> f32 {
-    (plan.from.xy().distance(plan.catch.xy()) - DEEP_FROM).max(0.0) * per_yard
+    let over = (plan.from.xy().distance(plan.catch.xy()) - DEEP_FROM).max(0.0);
+    per_yard * over * over / DEEP_CURVE
 }
 
 /// The best throw to receiver `r` right now, if he's running a route.
@@ -713,7 +746,10 @@ fn work_open(p: &mut Play, t: f32) {
         if *next < last
             || pos.distance(route.points[last]) > DRILL_SETTLED
             || t < route.kind.open_at() + WORK_WAIT
-            || matches!(route.kind, RouteKind::Screen | RouteKind::Tunnel)
+            || matches!(
+                route.kind,
+                RouteKind::Screen | RouteKind::Tunnel | RouteKind::Check | RouteKind::Swing
+            )
         {
             continue;
         }

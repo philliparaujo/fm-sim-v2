@@ -1134,4 +1134,34 @@ How players win their matchups. The engine changed, so the exhibition hash did t
 - **Idle receivers** (`play::SPLIT_OUT`, `agents::leak_out`): a receiver split out on a max-protect call runs a route instead of standing there, and a back or tight end with nobody to block slips out as a checkdown.
 - **Stuffed runs** (`trench::RUN_PUNCH_SPREAD`, `RUN_SPREAD`, `RUN_PHYS`, `defense::CROWD`, `IN_THE_BOX`): run blocks are sometimes lost at the snap, size counts for more, and the 4-3 and 5-2 crowd the line, with a safety in the box when one is high. A back met behind the line falls forward less.
 
+### Phase 8 playtest fixes, round 20
+
+Closing the gaps to the NFL that a large simulation showed, then the ratings behind the draft. The engine changed again: a new exhibition hash, and top plays saved before the round no longer replay. Runs still load (`SAVE_VERSION` stays 2).
+
+- **Acceleration** (`trench::GET_OFF`, `Physical::push`): it counted at the snap and again in every contest. It is now half the edge off the snap, and a square root in the push. It's also in the DT's OVR, at a low weight.
+- **Depth of target** (`playbook`, `qb::OPEN_*`, `SHOT_LOOK`, `DEEP_*`, `play::BOMB_*`): checks, swings, flats and screens sit behind the line, intermediate routes break deeper, and the passer peeks at a shot route early. Very long throws spread more.
+- **Runs** (`trench::RUN_DRIFT`, `run_game::MAN_READ`): blockers move the line more, for more yards before contact.
+- **Sacks** (`duel::DELIVER`): a wrapped-up passer gets the ball away less often.
+- **Home field** (`GameConfig::home`, `game::visit`): the visitors react a little later and aim a little worse. The final is on a neutral field, and so is any game that doesn't set it.
+- **Short field** (`game::dig_in`): the defense reads and sheds faster inside the 22, against too many red-zone touchdowns.
+- **One OVR scale** (`team::rostered_qualities`): OVR ranked a player among his own position's players, so centers (half of them backups) read high. Every position now ranks against the same mix of starters and backups. Center OVR also leans more on pass blocking.
+- **Changing position** (`ratings::untrained`, `body_weight`): a moved player lacks the skills his old position never practiced, and his size counts for more. A receiver at corner averages 48, was 65.
+- **Base rosters** (`team::BASE`): two TEs (was three) and three safeties (was two, with no backup). Still 40.
+- **Injuries** (`personnel`): a position with nobody left borrows a stand-in instead of using one player twice. The draft also takes a spare kicker over passing when nobody else fits.
+
+Measured over 172 leagues of 32 teams (about 47,000 games). The table is from the 48 with no strategy test in them; NFL is 2023–25.
+
+| | Before | After | NFL |
+|---|---|---|---|
+| Points per team | 21.9 | 22.3 | 22.6 |
+| Yards per attempt | 6.87 | 6.89 | 7.06 |
+| Sack % | 6.5 | 6.9 | 7.0 |
+| Yards per carry | 3.94 | 4.33 | 4.33 |
+| Home win % | 49.5 | 55.1 | 54.2 |
+| Targets behind the line | 4.7% | 14.6% | 18.2% |
+| Targets 20+ yards | 3.4% | 8.7% | 11.5% |
+| Red-zone TD % | 65.1 | 59.9 | 55.5 |
+
+Still off: yards per attempt, 20–29 yard throws, throwaways (2% against 4%), punts high and 4th-down tries low, returns, and records bunched too close to .500.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

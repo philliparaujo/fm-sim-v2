@@ -64,7 +64,7 @@
 //!   open, seconds (`qb::ANTICIPATE`); `read_time`: seconds on one read
 //!   (`qb::READ_TIME`).
 //! - `open_bar`: how open a throw must be at first, yards (`qb::OPEN_EARLY`);
-//!   `deep_need`: extra room per yard past 20 a long throw needs
+//!   `deep_need`: how much extra room a long throw needs
 //!   (`qb::DEEP_NEED`). Together, how much risk he takes.
 //! - `nerves` ×: how much pressure gets to him (1 is average): under fire
 //!   a jumpier passer forces throws (`qb::NERVES_FORCE`) and sees less of

@@ -274,6 +274,11 @@ const HB_ROLL: Vec2 = Vec2::new(2.0, 6.0);
 /// Ticks of offensive movement kept for man coverage's late view of it.
 const TRAIL_TICKS: usize = 24;
 
+/// Any passer's spread grows by up to `BOMB_SPREAD` on throws longer than
+/// `BOMB_FROM` yards, in full `BOMB_OVER` past that.
+const BOMB_FROM: f32 = 26.0;
+const BOMB_OVER: f32 = 14.0;
+const BOMB_SPREAD: f32 = 0.35;
 /// Throw accuracy: spread grows per yard/s of the passer's own speed (more
 /// throwing across his body), and when an unblocked defender is on him
 /// (within 1.5 yards) or close (3).
@@ -3104,6 +3109,10 @@ impl Play {
         // Deep throws: his deep accuracy takes over from 10 yards to 30.
         let long = ((plan.from.xy().distance(plan.catch.xy()) - 10.0) / 20.0).clamp(0.0, 1.0);
         sigma *= 1.0 + (sk.deep_spread - 1.0) * long;
+        // And a bomb is harder for anyone.
+        let bomb =
+            ((plan.from.xy().distance(plan.catch.xy()) - BOMB_FROM) / BOMB_OVER).clamp(0.0, 1.0);
+        sigma *= 1.0 + BOMB_SPREAD * bomb;
         let vel = carry + passing::perturb(plan.vel - carry, sigma, sk.touch, &mut self.rng);
         let target = plan.target;
         let placement = passing::placement(plan.from, vel, plan.catch, self.players.vel[target]);
