@@ -170,6 +170,12 @@ const WORK_AGAIN: f32 = 0.7;
 const MOVE_COST: f32 = 0.08;
 const ESCAPE_COST: f32 = 0.03;
 const MOVE_GAIN: f32 = 0.05;
+/// Escaping, what a spot his way is worth to him (seconds of the rush, at a
+/// full lean, `Skills::escape`): one outside the box if he likes the edge,
+/// a step up the middle if he'd rather climb. It also bends what leaving
+/// the box costs, by `ESCAPE_BOX`.
+const ESCAPE_STYLE: f32 = 0.18;
+const ESCAPE_BOX: f32 = 0.5;
 /// Tackle box half-width, and the depth band he stays in (yards behind the
 /// line): past `SET_DEEP` each yard costs `DEEP_COST`, and he never goes
 /// past `DEEPEST`. He escapes sideways, not back.
@@ -263,8 +269,8 @@ const BACK_WAIT: f32 = 0.9;
 const SCRAMBLE_GAIN: f32 = 3.5;
 /// The odds he takes off per decision (ten a second) with a lane open and
 /// the rush on him, and how much a pure runner's go up.
-const SCRAMBLE_BASE: f32 = 0.05;
-const SCRAMBLE_LEGS: f32 = 0.16;
+const SCRAMBLE_BASE: f32 = 0.065;
+const SCRAMBLE_LEGS: f32 = 0.5;
 /// The odds without the rush on him, as a share of those, and the seconds
 /// into his reads before he'll think of it.
 const UNFORCED: f32 = 0.35;
@@ -331,6 +337,7 @@ pub(crate) fn think(p: &mut Play) {
         }
         if !p.extending && (me.y - p.ball_y()).abs() > BOX {
             p.extending = true;
+            p.extending_at = Some(p.tick);
         }
         if p.extending {
             roll(p, me);
@@ -552,12 +559,31 @@ fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
     let (wide, cost) = if hit < ESCAPE_AT * sk.feel || p.extending {
         (0.0, ESCAPE_COST)
     } else {
-        (OUTSIDE_BOX * EXTEND / sk.extend.max(0.5), MOVE_COST)
+        (
+            OUTSIDE_BOX * EXTEND / sk.extend.max(0.5) * (1.0 - ESCAPE_BOX * sk.escape),
+            MOVE_COST,
+        )
     };
     let penalty = |c: Vec2| {
         ((c.y - ball_y).abs() - BOX).max(0.0) * wide
             + (c.x - (los - SHALLOWEST)).max(0.0) * 0.6
             + ((los - SET_DEEP) - c.x).max(0.0) * DEEP_COST
+    };
+    let leaving = hit < ESCAPE_AT * sk.feel || p.extending;
+    let likes = |c: Vec2| {
+        let out = (c.y - ball_y).abs() - BOX;
+        let way = if out > 0.0 {
+            out.min(1.0)
+        } else if c.x > me.x + 0.5 {
+            -1.0
+        } else {
+            0.0
+        };
+        if leaving {
+            ESCAPE_STYLE * sk.escape * way
+        } else {
+            0.0
+        }
     };
     let best = MOVES
         .iter()
@@ -567,7 +593,7 @@ fn move_in_pocket(p: &mut Play, me: Vec2, hit: f32) {
             c.x = c.x.max(los - DEEPEST);
             // The rush on the way there counts too.
             let there = time_to_hit(p, c).min(time_to_hit(p, me.lerp(c, 0.5)) + 0.1);
-            (there - cost * me.distance(c) - penalty(c), c)
+            (there - cost * me.distance(c) - penalty(c) + likes(c), c)
         })
         .max_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((score, spot)) = best

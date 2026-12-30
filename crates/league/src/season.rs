@@ -762,6 +762,7 @@ impl Run {
             man: c(tendencies.man),
             two_high: c(tendencies.two_high),
             qb_run: tendencies.qb_run.map(|x| x.clamp(0.0, 1.0)),
+            qb_watch: tendencies.qb_watch.map(|x| x.clamp(0.0, 1.0)),
         };
         t.aggression = aggression.clamp(0.0, 1.0);
         Ok(())

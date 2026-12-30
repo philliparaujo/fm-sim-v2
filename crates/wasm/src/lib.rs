@@ -556,6 +556,7 @@ impl League {
                     "tendencies": t.tendencies,
                     "aggression": t.aggression,
                     "qb_runner": qb_runner(r, t.id),
+                    "qb_watched": sim::calling::watch_level(qb_runner(r, t.id)),
                     "strength": league::team::strength(r.roster(t.id).into_iter()),
                     "ovr": league::team::ratings(r.roster(t.id).into_iter()),
                     "gains": league::team::gains(r.roster(t.id).into_iter()),
@@ -1254,17 +1255,13 @@ impl League {
             .plays
             .iter()
             .enumerate()
-            .map(|(i, p)| {
-                let roles: Vec<Value> = p
-                    .play
-                    .replay()
-                    .map(|r| {
-                        (0..r.play.roles.len())
-                            .map(|k| json!([r.play.roles[k].label(), r.play.setup.profiles[k].id]))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                json!({
+            .filter_map(|(i, p)| {
+                // One saved by an older engine doesn't replay: it's left out.
+                let r = p.play.replay()?;
+                let roles: Vec<Value> = (0..r.play.roles.len())
+                    .map(|k| json!([r.play.roles[k].label(), r.play.setup.profiles[k].id]))
+                    .collect();
+                Some(json!({
                     "i": i,
                     "week": p.week,
                     "round": p.round,
@@ -1277,7 +1274,7 @@ impl League {
                     "reason": p.play.reason,
                     "record": p.play.record,
                     "roles": roles,
-                })
+                }))
             })
             .collect();
         to_json(&all)

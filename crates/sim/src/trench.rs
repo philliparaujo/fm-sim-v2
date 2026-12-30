@@ -59,7 +59,7 @@ use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
 /// Mean `edge` gain per rep at even skill, and per unit of skill advantage.
-const DRIFT: f32 = 0.024;
+const DRIFT: f32 = 0.031;
 const SKILL: f32 = 0.12;
 /// How fast a pass rusher's advantage in skill flattens out ([`soft`]).
 const SOFT: f32 = 2.0;
@@ -70,6 +70,9 @@ const PHYS: f32 = 0.1;
 /// The average player's; each has his own (`Skills::punch`).
 pub(crate) const PUNCH: f32 = 0.5;
 const PUNCH_SPREAD: f32 = 0.15;
+/// And in a run block, where a defender sometimes just wins at the snap
+/// and is in the backfield.
+const RUN_PUNCH_SPREAD: f32 = 0.44;
 /// The most a blocker can bank against a rusher.
 const FLOOR: f32 = -0.6;
 /// A defender who breaks contact (`DISENGAGE_RANGE` in `play`) with at least
@@ -77,8 +80,8 @@ const FLOOR: f32 = -0.6;
 pub(crate) const ESCAPE: f32 = 0.5;
 /// A second blocker on the defender.
 /// The average player's; each has his own (`Skills::double`).
-pub(crate) const HELP_SCALE: f32 = 0.35;
-const HELP_DRAG: f32 = 0.06;
+pub(crate) const HELP_SCALE: f32 = 0.6;
+const HELP_DRAG: f32 = 0.035;
 /// A back's chip on his way out.
 /// The average player's; each has his own (`Skills::chip`).
 pub(crate) const CHIP: f32 = 0.35;
@@ -115,10 +118,13 @@ const SET_ABSORB: f32 = 0.9;
 /// The average player's; each has his own (`Skills::mirror_lead`).
 pub(crate) const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
-const RUN_DRIFT: f32 = -0.034;
+const RUN_DRIFT: f32 = -0.052;
 /// Blocks on a kick, in the open field, are harder to hold.
 const KICK_DRIFT: f32 = -0.01;
-const RUN_SPREAD: f32 = 0.16;
+const RUN_SPREAD: f32 = 0.2;
+/// Per unit of the physical advantage in a run block (mass and strength):
+/// big bodies are hard to move.
+const RUN_PHYS: f32 = 0.32;
 const NEAR_BALL: f32 = 0.25;
 const NEAR_BALL_RANGE: f32 = 2.5;
 /// How fast an engaged run defender fights toward his spot, how much
@@ -216,7 +222,8 @@ pub(crate) fn engage(p: &mut Play, b: usize, d: usize) -> Contest {
     } else {
         sk_b.run_block
     };
-    let edge = -sk_b.punch * pb + p.rng.normal() * PUNCH_SPREAD;
+    let edge =
+        -sk_b.punch * pb + p.rng.normal() * if pass { PUNCH_SPREAD } else { RUN_PUNCH_SPREAD };
     let lane = match p.job[d] {
         Job::Rush { lane, .. } => lane,
         _ => side_sign(p.players.pos[d].y - p.players.pos[b].y),
@@ -308,7 +315,7 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
             } else {
                 RUN_DRIFT
             };
-            let mut mean = drift + SKILL * (sk_d.shed - sk_b.run_block) + PHYS * force * 2.0;
+            let mut mean = drift + SKILL * (sk_d.shed - sk_b.run_block) + RUN_PHYS * force;
             if let Some(h) = p.holder
                 && Side::of(h) == Side::Offense
                 && p.players.pos[h].distance(p.players.pos[d]) < NEAR_BALL_RANGE
@@ -511,6 +518,7 @@ mod tests {
         let defense = DefenseCall {
             package: DefPackage::Nickel,
             coverage: Coverage::Cover3,
+            watch: Default::default(),
         };
         let setup = PlaySetup::new(
             yard_line_to_x(30.0),

@@ -39,6 +39,7 @@ pub mod rng;
 mod run_game;
 pub mod saved;
 pub mod skills;
+mod slide;
 mod trench;
 pub mod units;
 pub mod wear;

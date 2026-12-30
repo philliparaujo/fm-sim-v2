@@ -216,6 +216,7 @@ pub fn identities(n: usize, rng: &mut Pcg32) -> Vec<Team> {
                 man: vary(d.man, 0.12),
                 two_high: vary(d.two_high, 0.12),
                 qb_run: None,
+                qb_watch: None,
             };
             let strategy = match rng.below(3) {
                 0 => Strategy::BestAvailable,

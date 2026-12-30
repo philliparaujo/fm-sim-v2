@@ -49,10 +49,13 @@ use crate::math::{Vec2, cos, side_sign, sin};
 use crate::passing;
 use crate::personnel::Role;
 use crate::play::{BlockKind, Flea, Job, Phase, Play};
-use crate::playbook::{Coverage, OffensePlay, RouteKind, RunScheme};
+use crate::playbook::{
+    Coverage, OffensePlay, PASS_CONCEPTS, PassTrick, Route, RouteKind, RunScheme,
+};
 use crate::players::{DEFENSE, Goal, OFFENSE, ON_FIELD, Position, Side};
 use crate::qb;
 use crate::run_game;
+use crate::slide;
 use crate::trench;
 use crate::units::{DT, FIELD_WIDTH, TOTAL_LENGTH};
 
@@ -63,6 +66,12 @@ pub(crate) const PICKUP_RANGE: f32 = 4.0;
 /// How often a man defender whose man stays in to block rushes the QB,
 /// rather than dropping into the middle (always in Cover 0).
 const GREEN_DOG: f32 = 0.65;
+/// When a blocker with nobody to block leaks out: seconds after the snap,
+/// and after the passer starts reading (a deep shot keeps him in longer),
+/// and how far from the passer (yards) every free rusher must be.
+const LEAK_AT: f32 = 2.4;
+const LEAK_AFTER: f32 = 1.2;
+const LEAK_CLEAR: f32 = 7.0;
 const PICKUP_QB_RANGE: f32 = 5.0;
 const CHIP_RANGE: f32 = 1.8;
 /// A free pass blocker goes to help on a rusher this close.
@@ -74,6 +83,19 @@ pub(crate) const HELP_RANGE: f32 = 3.0;
 pub(crate) const PURSUIT_HORIZON: f32 = 2.0;
 /// How far inside the boundary (yards) a goal past it pulls up.
 const IN_FIELD: f32 = 0.5;
+/// A spy: yards past the line, closer once the passer is out of the
+/// pocket, and how near the line (yards behind it) the passer is when he
+/// comes for him whatever he makes of it.
+const SPY_DEPTH: f32 = 7.0;
+const SPY_CLOSE: f32 = 4.0;
+const SPY_LINE: f32 = 1.5;
+/// A contain rusher level with the passer (`CONTAIN_DEPTH` in front of him
+/// or deeper) aims this far short of him and this far outside him (yards)
+/// until he's `CONTAIN_CLOSE` away.
+const CONTAIN_SHORT: f32 = 0.0;
+const CONTAIN_WIDE: f32 = 1.4;
+const CONTAIN_CLOSE: f32 = 2.5;
+const CONTAIN_DEPTH: f32 = 1.5;
 /// A ball carrier runs flat out when his lane stays clear for `OPEN_LANE`
 /// seconds or more, and down to `PATIENCE` of his speed when it's shut.
 const OPEN_LANE: f32 = 0.4;
@@ -117,6 +139,7 @@ pub(crate) fn think(p: &mut Play) {
         }
         return;
     }
+    slide::consider(p);
     duel::commit(p);
     for i in 0..ON_FIELD {
         p.players.goal[i] = decide(p, i).map(|g| if p.holder == Some(i) { g } else { in_field(g) });
@@ -153,6 +176,10 @@ fn promote_pending(p: &mut Play) {
     }
     if p.phase == Phase::Backfield {
         coverage::carry(p);
+        if p.is_pass() {
+            coverage::plaster(p);
+            leak_out(p);
+        }
     }
     // A man defender whose man stays in to block comes after the QB
     // instead, or robs the middle.
@@ -183,6 +210,57 @@ fn promote_pending(p: &mut Play) {
                 };
             }
         }
+    }
+}
+
+/// A back or tight end kept in to block with nobody to block slips out (at `LEAK_AT`) as a checkdown instead of standing there: nobody
+/// free is coming near the passer, and he isn't helping on a block.
+fn leak_out(p: &mut Play) {
+    let t = p.tick as f32 * DT;
+    let read_at = match p.setup.offense.play {
+        OffensePlay::Pass { concept } => PASS_CONCEPTS[concept].read_at,
+        _ => return,
+    };
+    if t < LEAK_AT.max(read_at + LEAK_AFTER) || p.scramble || p.trick() == PassTrick::Screen {
+        return;
+    }
+    let qb = p.players.pos[p.qb];
+    let coming = DEFENSE.clone().any(|d| {
+        matches!(p.job[d], Job::Rush { .. })
+            && p.engaged[d].is_none()
+            && p.players.pos[d].distance(qb) < LEAK_CLEAR
+    });
+    if coming {
+        return;
+    }
+    for o in OFFENSE {
+        let idle = p.roles[o].is_eligible()
+            && matches!(
+                p.job[o],
+                Job::Block {
+                    kind: BlockKind::Pass,
+                    target: None,
+                    ..
+                }
+            )
+            && p.engaged[o].is_none()
+            && !p.contest.iter().flatten().any(|c| c.helper == Some(o));
+        if !idle {
+            continue;
+        }
+        let me = p.players.pos[o];
+        let dy = me.y - p.ball_y();
+        let outside = if dy.abs() > 0.3 {
+            side_sign(dy)
+        } else {
+            -side_sign(qb.y - p.ball_y() + 1e-3)
+        };
+        p.job[o] = Job::Route {
+            route: Route::build(RouteKind::Check, me, outside, p.los_x()),
+            next: 0,
+            start: p.tick,
+        };
+        p.progression.push(o);
     }
 }
 
@@ -384,6 +462,7 @@ fn decide(p: &Play, i: usize) -> Option<Goal> {
             snap_x,
         } => Some(coverage::man_goal(p, i, *man, *cushion, *snap_x)),
         Job::Zone(z) => Some(coverage::zone_goal(p, i, z)),
+        Job::Spy => Some(spy_goal(p, i)),
         Job::PlayBall => Some(if p.phase == Phase::Air {
             play_ball_goal(p, i)
         } else {
@@ -495,11 +574,35 @@ fn block_goal(p: &Play, b: usize, kind: BlockKind, target: Option<usize>, anchor
     }
 }
 
+/// A spy mirrors the quarterback from `SPY_DEPTH` past the line, and comes
+/// for him once he sees him run (`Play::tuck`). He doesn't
+/// cover anybody and he doesn't rush.
+fn spy_goal(p: &Play, i: usize) -> Goal {
+    let q = p.players.pos[p.qb];
+    if q.x > p.los_x() - SPY_LINE {
+        return pursue_goal(p, i);
+    }
+    let depth = if p.extending { SPY_CLOSE } else { SPY_DEPTH };
+    Goal::arrive(Vec2::new(p.los_x() + depth, q.y))
+}
+
 fn rush_goal(p: &Play, i: usize, lane: f32, edge: bool, via: Option<(Vec2, u32)>) -> Goal {
     let me = p.players.pos[i];
     // An edge rusher who has beaten his man bends the corner: straight at
     // the QB, where he'll be.
     let free = p.past_block & (1 << i) != 0 && p.contest[i].is_none();
+    // Keeping contain: he rushes until he's level with the passer, then
+    // stays beside him and no deeper until he's close enough to take.
+    if !free && p.contain & (1 << i) != 0 && p.phase == Phase::Backfield {
+        let q = p.players.pos[p.qb];
+        if me.x < q.x + CONTAIN_DEPTH && me.distance(q) > CONTAIN_CLOSE && !p.scramble {
+            let spot = q + Vec2::new(CONTAIN_SHORT, lane * CONTAIN_WIDE);
+            return match p.contest[i] {
+                Some(c) => trench::rush_goal(p, &c, spot),
+                None => Goal::through(spot),
+            };
+        }
+    }
     let target = if free && !p.draw_runner(p.qb) {
         let q = p.players.pos[p.qb];
         let lead = (me.distance(q) / p.players.phys[i].speed).min(0.5);
@@ -667,6 +770,15 @@ const LANE_SAMPLES: [f32; 6] = [0.2, 0.4, 0.6, 0.85, 1.1, 1.4];
 const TURN_UP_SAMPLES: [f32; 3] = [0.3, 0.6, 1.0];
 const TURN_UP: f32 = 0.5;
 const TURN_UP_CUT: f32 = 0.15;
+/// How much later (seconds) a blocked tackler gets to a spot, for the
+/// runner's eye: one losing his block, and one holding his own. A passer
+/// taking off runs at men in pass sets, not run blocks: his blockers don't
+/// know he's going, so a rusher near his path just comes off and has him.
+const BLOCKED: (f32, f32) = (1.2, 0.5);
+const SCRAMBLE_BLOCKED: (f32, f32) = (0.5, 0.15);
+/// A scrambling passer's own way out (`Skills::escape`): what the widest
+/// heading is worth to him over straight ahead, in yards, at a full lean.
+const ESCAPE_LANE: f32 = 3.0;
 
 /// Picks a runner's heading: of 17 headings within 80° of straight ahead,
 /// the one that gains the most ground before a tackler can meet him there,
@@ -685,6 +797,7 @@ pub(crate) fn lane(p: &Play, c: usize) -> (Vec2, f32) {
     let pressing = me.x < p.los_x() - run_game::PRESS_DEPTH;
     let pull = p.scheme.map_or(0.4, |s| run_game::design_pull(s, pressing));
     let misjudge = side == Side::Offense;
+    let escaping = c == p.qb && p.is_pass() && p.phase == Phase::Backfield;
     // Each heading: how far upfield it gets him before a tackler can be
     // there, and the time to spare at the end of it.
     let lanes: Vec<(Vec2, f32, f32)> = (0..p.vision_noise.len())
@@ -740,6 +853,10 @@ pub(crate) fn lane(p: &Play, c: usize) -> (Vec2, f32) {
         if misjudge {
             score += noise;
         }
+        if escaping {
+            let wide = heading.y.abs() * 2.0 - 1.0;
+            score += ESCAPE_LANE * 0.5 * p.players.skills[c].escape * wide;
+        }
         if let Some(aim) = design {
             let q = me + heading * speed * 0.6;
             score -= (q.y - aim.y).abs() * pull * design_open;
@@ -771,26 +888,31 @@ fn lane_time(p: &Play, c: usize, heading: Vec2) -> f32 {
 fn margin_at(p: &Play, c: usize, q: Vec2, t: f32) -> f32 {
     Side::of(c)
         .opponents()
-        .map(|d| reach_time(p, d, q) - t)
+        .map(|d| reach_time(p, c, d, q) - t)
         .fold(f32::INFINITY, f32::min)
 }
 
 /// How long tackler `d` needs to reach `q`: later if he's blocked,
 /// stumbling, or still in coverage.
-fn reach_time(p: &Play, d: usize, q: Vec2) -> f32 {
+fn reach_time(p: &Play, c: usize, d: usize, q: Vec2) -> f32 {
     let mut t = p.players.pos[d].distance(q) / p.players.phys[d].speed;
+    let blocked = if c == p.qb && p.is_pass() && p.phase == Phase::Backfield {
+        SCRAMBLE_BLOCKED
+    } else {
+        BLOCKED
+    };
     if p.engaged[d].is_some() {
         // Locked up by his blocker he's barely a threat; holding his own he
         // can still shed into the lane.
         let locked = p.contest[d].is_none_or(|c| c.edge < 0.0);
-        t += if locked { 1.2 } else { 0.5 };
+        t += if locked { blocked.0 } else { blocked.1 };
     }
     if p.tick < p.stun_until[d] {
         t += 0.5;
     }
     // Still in coverage: he has to see the runner first.
-    if matches!(p.job[d], Job::Man { .. } | Job::Zone(_)) {
-        t += p.players.skills[d].diagnose;
+    if matches!(p.job[d], Job::Man { .. } | Job::Zone(_) | Job::Spy) {
+        t += p.sees_run(d);
     }
     t
 }

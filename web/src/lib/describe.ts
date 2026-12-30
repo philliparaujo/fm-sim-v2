@@ -52,6 +52,8 @@ export function describe(e: PlayEvent, labels: string[], tickHz: number): string
         return `Pressure from ${who("by")}`;
       case "Scramble":
         return `${who("passer")} scrambles`;
+      case "Slide":
+        return `${who("carrier")} slides ahead of ${who("ahead_of")}`;
       case "Duel": {
         const mv = String(e.mv);
         const tries = mv === "run through" ? `${who("carrier")} runs at ${who("defender")}` : `${who("carrier")} tries a ${mv} on ${who("defender")}`;

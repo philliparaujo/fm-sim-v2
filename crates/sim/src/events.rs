@@ -122,6 +122,11 @@ pub enum EventKind {
     Pressure {
         by: u8,
     },
+    /// A runner gives himself up before `ahead_of` can hit him.
+    Slide {
+        carrier: u8,
+        ahead_of: u8,
+    },
     /// The QB leaves the pocket to run.
     Scramble {
         passer: u8,

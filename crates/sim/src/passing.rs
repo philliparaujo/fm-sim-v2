@@ -95,7 +95,7 @@ pub(crate) const DIVING: f32 = 0.55;
 pub(crate) const LEAPING: f32 = 0.9;
 /// An opponent's hands in the window at the same moment.
 /// The average player's; each has his own (`Skills::traffic`).
-pub(crate) const RIVAL_OFFENSE: f32 = 0.72;
+pub(crate) const RIVAL_OFFENSE: f32 = 0.62;
 const RIVAL_DEFENSE: f32 = 0.5;
 /// Defenders catch less of what they touch: they break on it rather than
 /// expect it.

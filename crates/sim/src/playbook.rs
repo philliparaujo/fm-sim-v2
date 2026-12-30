@@ -1865,9 +1865,33 @@ impl OffenseCall {
 pub struct DefenseCall {
     pub package: DefPackage,
     pub coverage: Coverage,
+    #[serde(default)]
+    pub watch: QbWatch,
+}
+
+/// What the defense does about a quarterback who runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QbWatch {
+    #[default]
+    None,
+    /// The outside rushers keep him in the pocket: they stay outside him
+    /// and never rush past his depth.
+    Contain,
+    /// One defender does nothing but mirror him.
+    Spy,
 }
 
 impl DefenseCall {
+    /// The coverage, and what it does about the quarterback.
+    pub fn coverage_label(&self) -> String {
+        let watch = match self.watch {
+            QbWatch::None => "",
+            QbWatch::Contain => ", QB contain",
+            QbWatch::Spy => ", QB spy",
+        };
+        format!("{}{watch}", self.coverage.label())
+    }
+
     /// Uniform mode: the package follows the offense's personnel (the defense
     /// substitutes), and the coverage is random.
     pub fn uniform(personnel: OffPersonnel, rng: &mut Pcg32) -> Self {
@@ -1901,7 +1925,11 @@ impl DefenseCall {
             }
             pick -= w;
         }
-        Self { package, coverage }
+        Self {
+            package,
+            coverage,
+            watch: QbWatch::None,
+        }
     }
 }
 

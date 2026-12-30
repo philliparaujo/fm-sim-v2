@@ -144,9 +144,9 @@ impl Install {
         use Attr::*;
         match self {
             Install::RunOffense => &[Rbk, Vis, Jkm, Rbp],
-            Install::PassOffense => &[Pbk, Rte, Cth, Awr, Pro],
+            Install::PassOffense => &[Pbk, Rte, Cth, Pkt],
             Install::RunDefense => &[Bsh, Tak, Prc, Hld, Pur],
-            Install::PassDefense => &[Mcv, Awr, Zcv, Dsc],
+            Install::PassDefense => &[Mcv, Brk, Zcv, Dsc],
             Install::PassRush => &[Pmv, Fmv, Bnd],
         }
     }

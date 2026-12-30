@@ -111,7 +111,8 @@
     ["Hard", "More growth; tired legs at kickoff; more practice injuries."],
   ];
   /** [tendency, name, in words when it's high and when it's low, the installs that answer each]. */
-  const TENDENCIES: [Exclude<keyof Scouting["tendencies"], "qb_run">, string, [string, string], [Install[], Install[]]][] = [
+  type Auto = "qb_run" | "qb_watch";
+  const TENDENCIES: [Exclude<keyof Scouting["tendencies"], Auto>, string, [string, string], [Install[], Install[]]][] = [
     ["pass", "Pass", ["they throw a lot", "they run a lot"], [["PassRush", "PassDefense"], ["RunDefense"]]],
     ["deep", "Deep shots", ["they go deep often", "they rarely go deep"], [["PassDefense"], []]],
     ["outside", "Outside runs", ["they run wide", "they run inside"], [[], []]],
@@ -145,18 +146,23 @@
     ["deep", "Pass depth", "Short", "Deep", "How much the pass calls lean to deep concepts."],
     ["outside", "Run direction", "Inside", "Outside", "The share of runs aimed outside the tackles."],
     ["heavy", "Personnel", "Spread", "Heavy", "How often two backs or two tight ends come on."],
-    ["qb_run", "QB runs", "Pocket", "Runner", "How often designed QB runs and read options are called. Until it's moved it follows the starting QB: his speed and his urge to run."],
+    ["qb_run", "QB runs", "Pocket", "Runner", "How often designed QB runs and read options are called. On auto it follows the starting QB: his speed and his urge to run."],
   ];
   const DEFENSE_SLIDERS: Slider[] = [
     ["blitz", "Pressure", "Rush four", "Blitz", "How often the defense brings pressure (Cover 0 and 1, the mug front)."],
     ["man", "Coverage", "Zone", "Man", "Man coverage rather than zone."],
     ["two_high", "Shell", "One high", "Two high", "Two deep safeties rather than one."],
+    ["qb_watch", "QB contain and spy", "Ignore him", "Every snap", "How often the ends keep the QB in the pocket or a defender spies him, at the cost of some pass rush or coverage. On auto it follows the QB you face and what he runs for in the game."],
     ["aggression", "4th downs and 2-pointers", "Cautious", "Aggressive", "Going for it on 4th down and for two after touchdowns."],
   ];
   const mine = $derived(after(rev, () => session.teams[team]));
-  /** A slider's setting; QB runs follow the starting QB until set. */
+  const foe = $derived(scouting ? session.teams[scouting.team] : undefined);
+  /** What a team on auto does against the league's average QB. */
+  const watched = $derived(session.teams.reduce((s, t) => s + t.qb_watched, 0) / session.teams.length);
+  const isAuto = (k: Slider[0]): k is Auto => k === "qb_run" || k === "qb_watch";
+  /** A slider's setting; the QB ones follow the QBs until set. */
   const of = (t: (typeof session.teams)[number], k: Slider[0]): number =>
-    k === "aggression" ? t.aggression : k === "qb_run" ? (t.tendencies.qb_run ?? t.qb_runner) : t.tendencies[k];
+    k === "aggression" ? t.aggression : k === "qb_run" ? (t.tendencies.qb_run ?? t.qb_runner) : k === "qb_watch" ? (t.tendencies.qb_watch ?? (t.id === team ? foe?.qb_watched : undefined) ?? watched) : t.tendencies[k];
   const value = (k: Slider[0]) => of(mine, k);
   const average = (k: Slider[0]) =>
     session.teams.filter((t) => t.id !== team).reduce((sum, t) => sum + of(t, k), 0) / Math.max(1, session.teams.length - 1);
@@ -165,7 +171,7 @@
     const tendencies = { ...mine.tendencies };
     let aggression = mine.aggression;
     if (k === "aggression") aggression = x ?? aggression;
-    else if (k === "qb_run") tendencies.qb_run = x;
+    else if (isAuto(k)) tendencies[k] = x;
     else tendencies[k] = x ?? tendencies[k];
     try {
       parse<null>(session.league.setPlaybook(team, JSON.stringify({ tendencies, aggression })));
@@ -318,13 +324,22 @@
           {#each list as Slider[] as [k, name, lo, hi, about] (k)}
             {@const x = value(k)}
             <label class="slider" title="{name}: {about}">
-              <span class="name">{name}</span>
+              <span class="name">
+                {name}
+                {#if isAuto(k)}
+                  {#if mine.tendencies[k] === null}
+                    <small>auto</small>
+                  {:else}
+                    <button class="auto" title="Follow the quarterback again" onclick={(e) => (e.preventDefault(), setSlider(k, null))}>Back to auto</button>
+                  {/if}
+                {/if}
+              </span>
               <small class="lo">{lo}</small>
               <span class="track">
                 <input
                   type="range"
-                  min={k === "aggression" || k === "qb_run" ? 0 : 5}
-                  max={k === "aggression" || k === "qb_run" ? 100 : 95}
+                  min={k === "aggression" || isAuto(k) ? 0 : 5}
+                  max={k === "aggression" || isAuto(k) ? 100 : 95}
                   step="5"
                   value={Math.round(x * 100)}
                   onchange={(e) => setSlider(k, Number(e.currentTarget.value) / 100)}
@@ -405,6 +420,13 @@
     grid-column: 1 / -1;
     font-size: var(--t-sm);
     opacity: 0.9;
+  }
+  .slider .name small {
+    opacity: 0.75;
+  }
+  .slider .auto {
+    padding: 0 0.4rem;
+    font-size: var(--t-sm);
   }
   .slider .lo {
     text-align: right;

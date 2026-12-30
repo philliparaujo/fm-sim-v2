@@ -1260,6 +1260,7 @@ mod tests {
         let def = DefenseCall {
             package: DefPackage::Base,
             coverage: Coverage::Cover3,
+            watch: Default::default(),
         };
         let setup = PlaySetup::kick(kind, los, by, off, def, &a, &b);
         Play::new(setup, Pcg32::derive(seed, 5))

@@ -48,13 +48,15 @@ use crate::defense::Zone;
 use crate::events::EventKind;
 use crate::math::{Vec2, lerp, side_sign};
 use crate::play::{Job, Play};
-use crate::playbook::Coverage;
+use crate::playbook::{Coverage, PassTrick};
 use crate::players::{DEFENSE, Goal, OFFENSE};
-use crate::units::{TOTAL_LENGTH, seconds_to_ticks};
+use crate::units::{DT, TOTAL_LENGTH, seconds_to_ticks};
 
 /// How far ahead (seconds, along the path he sees) a man defender plays
 /// his receiver.
-const MAN_LEAD: f32 = 0.3;
+/// A set share, and seconds per second of his `mirror`: a sharp one sits
+/// on the break instead of overrunning it.
+const MAN_LEAD: (f32, f32) = (0.03, 1.15);
 /// His lag seeing his man's breaks, as a share of his `mirror`: with nobody
 /// else to watch he sees them sooner.
 const EYES_ON_HIM: f32 = 0.45;
@@ -122,6 +124,9 @@ const BAIL_STEP: f32 = 1.0;
 const CARRY_DEPTH: f32 = 1.0;
 const CARRY_SPEED: f32 = 3.0;
 const CARRY_RANGE: f32 = 10.0;
+/// When zones turn to man on a broken play (see [`plaster`]).
+const PLASTER_AT: f32 = 3.0;
+const PLASTER_RANGE: f32 = 14.0;
 
 /// Hands a back running a wheel to an underneath zone defender, who carries him.
 pub(crate) fn carry(p: &mut Play) {
@@ -154,6 +159,47 @@ pub(crate) fn carry(p: &mut Play) {
     }
 }
 
+/// Once a play breaks down, zones have nothing left to protect: from
+/// `PLASTER_AT` seconds in (or a beat after the passer leaves the pocket),
+/// each underneath zone defender takes the nearest receiver nobody has,
+/// within `PLASTER_RANGE`, and stays on him. The deep ones keep everybody
+/// in front of them.
+pub(crate) fn plaster(p: &mut Play) {
+    let t = p.tick as f32 * DT;
+    let since = p.extending_at.map_or(0.0, |at| (p.tick - at) as f32 * DT);
+    if p.trick() == PassTrick::Screen {
+        return;
+    }
+    for d in DEFENSE {
+        if !matches!(&p.job[d], Job::Zone(z) if !z.kind.is_deep()) {
+            continue;
+        }
+        // Each sees it in his own time.
+        let see = p.players.skills[d].diagnose;
+        if t < PLASTER_AT + see && (p.extending_at.is_none() || since < see) {
+            continue;
+        }
+        let me = p.players.pos[d];
+        let open = OFFENSE
+            .filter(|&r| {
+                matches!(p.job[r], Job::Route { .. })
+                    && !DEFENSE
+                        .clone()
+                        .any(|o| matches!(p.job[o], Job::Man { man, .. } if man == r))
+            })
+            .map(|r| (p.players.pos[r].distance(me), r))
+            .filter(|(away, _)| *away < PLASTER_RANGE)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, r)) = open {
+            p.job[d] = Job::Man {
+                man: r,
+                cushion: 0.0,
+                snap_x: p.players.pos[r].x,
+            };
+        }
+    }
+}
+
 pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32) -> Goal {
     let lag = p.players.skills[d].mirror * EYES_ON_HIM;
     let (rp, rv) = p.lagged(man, lag);
@@ -170,7 +216,7 @@ pub(crate) fn man_goal(p: &Play, d: usize, man: usize, cushion: f32, snap_x: f32
     let ran = (seen.x - snap_x).max(0.0);
     let left = cushion - CLOSE_RATE * ran;
     let cushion_now = left.max(trail);
-    let ahead = seen + rv * MAN_LEAD;
+    let ahead = seen + rv * (MAN_LEAD.0 + MAN_LEAD.1 * p.players.skills[d].mirror);
     let mut spot = ahead + Vec2::new(cushion_now, inside * LEVERAGE);
     let end = TOTAL_LENGTH - END_LINE_ROOM;
     let at_end = spot.x >= end;

@@ -249,7 +249,7 @@ impl Player {
 
     /// His ratings at the season's start, if the save kept them.
     pub fn start_ratings(&self) -> Option<Ratings> {
-        self.start.clone().try_into().ok()
+        ratings::as_list::filled(self.start.clone())
     }
 
     /// His OVR at the season's start, at his position now (his OVR now if

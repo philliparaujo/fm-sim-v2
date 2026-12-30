@@ -40,6 +40,14 @@
 //!   the catch, separation, targets by depth and position, yards before
 //!   and after contact, stuffs and explosive runs, and the defensive
 //!   packages used inside the 2 and on 3rd/4th and 1.
+//! - `rush [n] [seed]`: one pass rusher at each of four tiers (poor to
+//!   elite) in a game of average players: how often he's doubled, and his
+//!   wins, pressures and sacks alone and doubled, beside a teammate's.
+//! - `cover [n] [seed]`: receivers at each tier against defensive backs at
+//!   each tier, in man and in zone: separation, and what throws at them do.
+//! - `late [n] [seed]`: how long passers hold the ball and what comes of it
+//!   by how long, how long pass plays last, and scrambles: how many, which
+//!   way, and whether a lineman meets them.
 //! - `coach [n] [seed]`: coach mode against the AI. One side of each of
 //!   `n` games (alternating) calls every snap from coach mode's three
 //!   suggestions by a fixed policy (always the recommendation, always the
@@ -68,11 +76,17 @@
 //!   never game-planning, a third every week and a third by the staff's
 //!   rule, turning so every team tries all three. Reports each choice's
 //!   regular-season win % and its starters' OVR at season's end.
+//! - `legs [n] [seed]`: a pocket and a mobile passer against no watch, a
+//!   contain rush and a spy, and which way he leaves by his ESC.
+//! - `passer [n] [seed]`: what a σ of each passing rating is worth in
+//!   points a game, to set the QB's OVR weights by.
 //! - `hash [seed] [ticks]`: prints the world's state hash after `ticks` ticks.
 //!   CI compares it with the WASM build's hash to prove cross-platform determinism.
 //!
 //! Metrics are reported; `bands` enforces the target bands (plan §8) on
 //! league seasons, the game as it's played.
+
+mod lab;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -119,6 +133,11 @@ fn main() -> ExitCode {
         Some("targets") => targets(arg_u64(1, 5), arg_u64(2, 1)),
         Some("units") => unit_weights(arg_u64(1, 6), arg_u64(2, 1)),
         Some("gameplan") => gameplan(arg_u64(1, 32), arg_u64(2, 1)),
+        Some("rush") => lab::rush(arg_u64(1, 12_000), arg_u64(2, 1)),
+        Some("cover") => lab::cover(arg_u64(1, 3_000), arg_u64(2, 1)),
+        Some("legs") => lab::legs(arg_u64(1, 12_000), arg_u64(2, 1)),
+        Some("passer") => lab::passer(arg_u64(1, 30_000), arg_u64(2, 1)),
+        Some("late") => lab::late(arg_u64(1, 6), arg_u64(2, 1)),
         Some("nfl") => nfl(arg_u64(1, 4), arg_u64(2, 1)),
         Some("hash") => {
             let mut w = World::new(arg_u64(1, 42));
@@ -131,7 +150,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: harness <plays [n] [seed] | pocket [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
-                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | concepts [n] [seed] | hash [seed] [ticks]>"
+                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | concepts [n] [seed] | targets [n] [seed] | rush, cover, late, legs, passer [n] [seed] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
         }

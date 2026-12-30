@@ -5,7 +5,9 @@
 //! the play's index (its random stream). [`SavedPlay`] keeps those, the
 //! scoreboard at the snap and the play's record. The 22 player profiles
 //! are stored compactly: each profile's numbers as little-endian f32s in
-//! base64, about 12 KB a play.
+//! base64, about 12 KB a play. A play saved before the profiles gained a
+//! number doesn't restore (the engine changed too, so it wouldn't have
+//! gone the way it did).
 //!
 //! What makes a play worth saving is [`rating`]: yards gained (a kick's run
 //! back too, and long gains more), a 4th down made, points
@@ -397,6 +399,7 @@ flat!(Skills {
     kick_hang,
     punt_loft,
     pin,
+    escape,
 });
 
 const PROFILE_FLAT: usize = Physical::FLAT + Skills::FLAT + 4;

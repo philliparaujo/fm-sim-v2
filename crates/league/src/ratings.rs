@@ -66,7 +66,7 @@ use sim::players::{Physical, Position};
 use sim::rng::Pcg32;
 use sim::skills::{Profile, Skills};
 
-pub const ATTRS: usize = 84;
+pub const ATTRS: usize = 85;
 pub type Ratings = [f32; ATTRS];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -83,7 +83,8 @@ pub enum Attr {
     Tha,
     Cth,
     Rte,
-    Awr,
+    #[serde(alias = "Awr")]
+    Brk,
     Mcv,
     Vis,
     Elu,
@@ -166,6 +167,8 @@ pub enum Attr {
     // The body over a season.
     Rcv,
     Tgh,
+    // Added since: each goes at the end, so older saves still line up.
+    Esc,
 }
 
 /// Where an attribute sits on a player card.
@@ -284,7 +287,7 @@ const INFO: [Row; ATTRS] = [
     (Attr::Tha, "THA", "Throw accuracy", G::Passing, K, 1.0, 0.08, "How close his throws land to the aim point."),
     (Attr::Cth, "CTH", "Catching", G::Receiving, K, 1.0, 0.12, "Securing a ball that reaches his hands."),
     (Attr::Rte, "RTE", "Route running", G::Receiving, K, 1.0, 0.12, "How sharply he breaks at speed."),
-    (Attr::Awr, "AWR", "Awareness", G::Coverage, K, 1.0, 0.11, "How fast he picks up a thrown ball."),
+    (Attr::Brk, "BRK", "Break on ball", G::Coverage, K, 1.0, 0.11, "How fast a defender reacts to a throw and breaks on the ball."),
     (Attr::Mcv, "MCV", "Man coverage", G::Coverage, K, 1.0, 0.10, "How closely he mirrors his man."),
     (Attr::Vis, "VIS", "Vision", G::BallCarrying, K, 1.0, 0.10, "Seeing running lanes and what a tackler will do."),
     (Attr::Elu, "ELU", "Elusiveness", G::BallCarrying, K, 0.9, 0.12, "How often he tries a move instead of running through contact."),
@@ -357,6 +360,7 @@ const INFO: [Row; ATTRS] = [
     (Attr::Rta, "RTA", "Return aggression", G::SpecialTeams, Y, 0.5, 0.12, "How rarely he fair-catches."),
     (Attr::Rcv, "RCV", "Recovery", G::Physical, K, 1.0, 0.12, "Getting his wind back on the sideline and at breaks."),
     (Attr::Tgh, "TGH", "Toughness", G::Physical, K, 1.0, 0.12, "How fast he comes back from an injury."),
+    (Attr::Esc, "ESC", "Escape outside", G::Passing, Y, 0.5, 0.16, "Where he goes when he leaves the pocket: high breaks for the sideline, low steps up and runs through the middle."),
 ];
 
 /// The first attribute whose sim setting sits "around" an old constant;
@@ -529,7 +533,7 @@ pub const OL_SHIFTS: [(Style, &[(Attr, f32)]); 3] = [
 /// Generation mean of each attribute for a position (and line style).
 pub fn mean(position: Position, style: Option<Style>) -> Ratings {
     use Position::*;
-    // SPD ACC AGI STR JMP STA DUR THP THA CTH RTE AWR MCV VIS ELU BSC PBK RBK PMV FMV BSH TAK HIT PRC KPW KAC
+    // SPD ACC AGI STR JMP STA DUR THP THA CTH RTE BRK MCV VIS ELU BSC PBK RBK PMV FMV BSH TAK HIT PRC KPW KAC
     let core: [f32; 26] = match (position, style) {
         (Qb, _) => [
             0.444, 0.5, 0.5, 0.45, 0.4, 0.5, 0.5, 0.607, 0.6, 0.5, 0.3, 0.5, 0.5, 0.5, 0.3, 0.5,
@@ -688,14 +692,16 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
     }
     match position {
         Position::Qb => &[
-            (Tha, 4.0),
-            (Thp, 3.0),
-            (Awr, 2.0),
-            (Pro, 2.0),
-            (Spd, 1.0),
-            (Pkt, 1.0),
+            // By what each is worth on the field (`harness passer`).
+            (Tha, 5.0),
+            (Dac, 2.0),
+            (Thp, 2.0),
+            (Pkt, 2.0),
+            (Tch, 1.0),
+            (Tor, 1.0),
+            (Bld, 1.0),
             (Qkr, 1.0),
-            (Dac, 1.0),
+            (Spd, 1.0),
         ],
         Position::Rb => &[
             (Spd, 3.0),
@@ -759,7 +765,7 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
             (Mcv, 3.0),
             (Zcv, 3.0),
             (Spd, 3.0),
-            (Awr, 2.0),
+            (Brk, 2.0),
             (Acc, 1.0),
             (Jmp, 1.0),
             (Prs, 1.0),
@@ -768,7 +774,7 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
         ],
         Position::S => &[
             (Spd, 2.0),
-            (Awr, 2.0),
+            (Brk, 2.0),
             (Tak, 2.0),
             (Zcv, 2.0),
             (Mcv, 1.0),
@@ -1141,7 +1147,7 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
         reach: reach + taller * 0.012,
         height: hand_height + taller * 0.033,
         leap: lerp(2.4, 4.4, at(Jmp)),
-        reaction: time(reaction, Awr).max(0.1),
+        reaction: time(reaction, Brk).max(0.1),
         mirror: time(mirror, Mcv).max(0.1),
         route: at(Rte),
         power: at(Pmv),
@@ -1227,6 +1233,7 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
         kick_hang: offset(at(Hng), 0.4),
         punt_loft: offset(at(Hng), 0.06),
         pin: offset(at(Pin), -4.0),
+        escape: offset(at(Esc), 1.0),
     };
     Profile {
         id,
@@ -1240,12 +1247,21 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
 }
 
 /// Ratings in a save: a list in `Attr` order (serde has no arrays this
-/// long). A save with a different count is refused.
+/// long). A save from before the newest attributes gets them at average;
+/// one with a count nothing had is refused.
 pub mod as_list {
     use serde::de::Error;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    use super::{ATTRS, Ratings};
+    use super::{ATTRS, Attr, Ratings};
+
+    /// Ratings from a save's list: attributes added since are average.
+    pub fn filled(mut v: Vec<f32>) -> Option<Ratings> {
+        if v.len() >= Attr::Esc as usize {
+            v.resize(v.len().max(ATTRS), 0.5);
+        }
+        v.try_into().ok()
+    }
 
     pub fn serialize<S: Serializer>(r: &Ratings, s: S) -> Result<S::Ok, S::Error> {
         s.collect_seq(r.iter())
@@ -1254,14 +1270,24 @@ pub mod as_list {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Ratings, D::Error> {
         let v = Vec::<f32>::deserialize(d)?;
         let n = v.len();
-        v.try_into()
-            .map_err(|_| D::Error::custom(format!("{n} ratings, expected {ATTRS}")))
+        filled(v).ok_or_else(|| D::Error::custom(format!("{n} ratings, expected {ATTRS}")))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_saves_get_the_new_attributes_at_average() {
+        let old = vec![0.3; Attr::Esc as usize];
+        let r = as_list::filled(old).expect("an older save loads");
+        assert_eq!((r[0], r[Attr::Esc as usize]), (0.3, 0.5));
+        assert!(as_list::filled(vec![0.3; 40]).is_none());
+        // A practice plan that named the old attribute still reads.
+        let a: Attr = serde_json::from_str("\"Awr\"").unwrap();
+        assert_eq!(a, Attr::Brk);
+    }
 
     #[test]
     fn stars_are_specialists() {

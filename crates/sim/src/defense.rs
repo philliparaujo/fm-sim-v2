@@ -47,6 +47,11 @@ const MUG: (f32, f32, f32) = (1.4, 0.7, 1.9);
 const FIVE_TWO: (f32, f32) = (1.4, 2.0);
 /// The 5-3 goal line: tackles' yards either side of the nose (the B
 /// gaps), and the linebackers' depth and spacing.
+/// The run fronts (4-3, 5-2) crowded up: the linebackers' depth, and their
+/// spacing as a share of the usual; and the strong safety's depth and yards
+/// to the strong side when he's the eighth man in the box.
+const CROWD: (f32, f32) = (3.9, 0.85);
+const IN_THE_BOX: (f32, f32) = (5.5, 5.5);
 const GOAL_LINE: (f32, f32, f32) = (2.2, 3.0, 3.5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -169,6 +174,10 @@ pub fn align(
     let mut slots = slot_targets.iter();
 
     let package = call.package;
+    // The run fronts crowd the line: linebackers closer and tighter, and
+    // with one safety high the other one down in the box.
+    let crowd = matches!(package, DefPackage::Base | DefPackage::FiveTwo);
+    let (backer, tight) = if crowd { CROWD } else { (4.5, 1.0) };
     let mut spots = [Vec2::ZERO; 11];
     for (k, &role) in roles.iter().enumerate() {
         let jitter = rng.range(-0.3, 0.3);
@@ -201,14 +210,14 @@ pub fn align(
             (_, Role::DeR) => at(1.0, read.line_ends[1] + 1.3),
             (_, Role::DtL) => at(1.0, ball_y - if s > 0.0 { 0.6 } else { 2.0 }),
             (_, Role::DtR) => at(1.0, ball_y + if s > 0.0 { 2.0 } else { 0.6 }),
-            (_, Role::Slb) => at(4.5, ball_y + s * 4.0 + jitter),
+            (_, Role::Slb) => at(backer, ball_y + s * 4.0 * tight + jitter),
             (_, Role::Mlb) => {
                 let shade = if package == DefPackage::Nickel {
                     1.8
                 } else {
                     0.5
                 };
-                at(4.5, ball_y + s * shade + jitter)
+                at(backer, ball_y + s * shade + jitter)
             }
             (_, Role::Wlb) => {
                 let shade = if package == DefPackage::Nickel {
@@ -216,7 +225,7 @@ pub fn align(
                 } else {
                     3.5
                 };
-                at(4.5, ball_y - s * shade + jitter)
+                at(backer, ball_y - s * shade * tight + jitter)
             }
             (_, Role::Cb1 | Role::Cb2) => {
                 let side = usize::from(role == Role::Cb2);
@@ -234,6 +243,9 @@ pub fn align(
                 }
                 None => at(5.0, ball_y + s * 6.0),
             },
+            (_, Role::Ss) if crowd && !coverage.is_man() && !two_high(coverage) => {
+                at(IN_THE_BOX.0, ball_y + s * IN_THE_BOX.1)
+            }
             (_, Role::Fs | Role::Ss) => safety_spot(role, coverage, s, los_x, ball_y),
             _ => unreachable!("offensive role in a defensive package"),
         };
@@ -247,6 +259,13 @@ pub fn align(
         zone_jobs(coverage, &roles, &spots, los_x, ball_y, s)
     };
     DefenseAlignment { roles, spots, jobs }
+}
+
+fn two_high(c: Coverage) -> bool {
+    !matches!(
+        c,
+        Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover3 | Coverage::FireZone
+    )
 }
 
 fn corner_spot(
@@ -564,7 +583,11 @@ mod tests {
             for ball_y in [HASH_INSET, FIELD_WIDTH - HASH_INSET] {
                 for package in DefPackage::ALL {
                     for coverage in Coverage::ALL.into_iter().filter(|&c| package.allows(c)) {
-                        let call = DefenseCall { package, coverage };
+                        let call = DefenseCall {
+                            package,
+                            coverage,
+                            watch: Default::default(),
+                        };
                         let roles = f.roles();
                         let d = align(&call, &roles, &f.align(los, ball_y), los, ball_y, &mut rng);
                         check(&d, &roles, los);

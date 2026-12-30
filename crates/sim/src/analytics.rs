@@ -380,6 +380,7 @@ impl Chalk {
                 let defense = DefenseCall {
                     package: DefPackage::Nickel,
                     coverage: Coverage::Cover3,
+                    watch: Default::default(),
                 };
                 let setup = PlaySetup::new(
                     yard_line_to_x(30.0),

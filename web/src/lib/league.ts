@@ -51,6 +51,8 @@ export type Tendencies = {
   two_high: number;
   /** How much the QB's designed runs and read options are called (0–1, on the scale of `qb_runner`); null: by the QB. */
   qb_run: number | null;
+  /** How often the defense contains or spies the QB (0–1); null: by the QB it faces (`qb_watched`) and what he runs for. */
+  qb_watch: number | null;
 };
 
 /** A team's OVRs: overall, offense, defense, and each group's starters (and slightly the backups).
@@ -74,6 +76,8 @@ export type Team = {
   aggression: number;
   /** How much of a runner the starting QB is (0–1, about 0.2 for an average one): what QB runs are called by unless the playbook sets them. */
   qb_runner: number;
+  /** How often a defense left to itself contains or spies this team's QB (0–1). */
+  qb_watched: number;
   strength: number;
   ovr: TeamRatings;
   gains: TeamGains;

@@ -13,7 +13,7 @@
 //! - `reach`: horizontal hand reach from his center, yards.
 //! - `height`: highest point his hands reach standing, yards.
 //! - `leap`: jump takeoff speed, yards/s; his jump peaks at leap² / 2g.
-//! - `reaction`: seconds to pick up a thrown ball (AWARENESS).
+//! - `reaction`: seconds to pick up a thrown ball (BREAK ON BALL).
 //! - `mirror`: seconds a man defender lags a receiver's moves (MAN coverage).
 //! - `route`: how much tighter he turns at speed at a break (ROUTE
 //!   RUNNING), 0–1: up to half again the break radius he can carry.
@@ -77,6 +77,9 @@
 //!   (scaling in from 10); `touch`: share of his spread that goes into the
 //!   ball's speed, which is what puts it long or short
 //!   (`passing::SPEED_SHARE`).
+//! - `escape`: which way he leaves the pocket, −1 (steps up, through the
+//!   middle) to 1 (breaks outside); 0 has no preference (`qb::ESCAPE_STYLE`,
+//!   `agents::ESCAPE_LANE`).
 //!
 //! Receivers (`coverage`, `passing`, `play`):
 //! - `release`: knocked off the odds a press defender wins his jam.
@@ -250,6 +253,8 @@ pub struct Skills {
     pub kick_hang: f32,
     pub punt_loft: f32,
     pub pin: f32,
+    // Added since.
+    pub escape: f32,
 }
 
 impl Default for Skills {
@@ -344,6 +349,7 @@ impl Default for Skills {
             kick_hang: 0.0,
             punt_loft: 0.0,
             pin: 0.0,
+            escape: 0.0,
         }
     }
 }

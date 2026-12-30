@@ -124,7 +124,7 @@ use crate::math::{Vec2, Vec3, side_sign};
 use crate::passing::{self, Attempt, ThrowPlan, Touch};
 use crate::personnel::{Role, Squad};
 use crate::playbook::{
-    DefenseCall, Gap, OffenseCall, OffensePlay, PASS_CONCEPTS, PassConcept, PassTrick,
+    DefenseCall, Gap, OffenseCall, OffensePlay, PASS_CONCEPTS, PassConcept, PassTrick, QbWatch,
     RUN_CONCEPTS, Read, Route, RouteKind, RunCarrier, RunConcept, RunScheme,
 };
 use crate::players::{DEFENSE, OFFENSE, ON_FIELD, Players, Position, Side};
@@ -162,6 +162,10 @@ const TOSS_GATHER: f32 = 0.7;
 const FALL_TIME: f32 = 0.45;
 /// The average player's; each has his own (`Skills::fall_lean`).
 pub(crate) const FALL_LEAN: f32 = 1.4;
+/// The share of that lean a runner tackled behind the line gets.
+const STOOD_UP: f32 = 0.4;
+/// In a contain call: an underneath zone, a deep one, and a man defender.
+const CONTAIN_EYES: (f32, f32, f32) = (0.1, 0.35, 0.6);
 const MAX_PLAY_SECONDS: f32 = 25.0;
 /// Seconds after the snap a kneeling QB is down, and a spike hits the turf.
 pub(crate) const KNEEL_TIME: f32 = 0.8;
@@ -205,17 +209,26 @@ const FEATURE_READS: usize = 2;
 /// his man (the most pass-rush skill over his blocker's pass blocking),
 /// less `SLIDE_COST` per yard across.
 const SLIDE_RANGE: f32 = 5.0;
-const SLIDE_COST: f32 = 0.05;
+/// A receiver called on to block this far (yards) from every lineman has
+/// nobody to block; the second man in and the ones inside him run these.
+const BESIDE: f32 = 3.0;
+const SPLIT_OUT: [RouteKind; 2] = [RouteKind::QuickOut, RouteKind::Hook];
+const SLIDE_COST: f32 = 0.2;
 /// A back who has stayed in can go farther to help, at less a yard.
 const BACK_RANGE: f32 = 9.0;
-const BACK_COST: f32 = 0.015;
+const BACK_COST: f32 = 0.07;
+/// How far off a blocker's reading of each rusher's threat can be: the best
+/// rusher draws the most help, but not every snap.
+const SLIDE_NOISE: f32 = 0.6;
 /// Help for an outmatched tackle: the edge an end has on him (his best rush
 /// skill less the tackle's pass blocking) that's no worry, the odds the
 /// back stays in per unit past it, and the edge from which a tight end on
 /// that side who isn't one of the first `FEATURE_READS` reads stays too.
 const EDGE_FINE: f32 = 0.15;
-const EDGE_HELP: f32 = 1.2;
+const EDGE_HELP: f32 = 0.5;
 const EDGE_TE: f32 = 0.35;
+/// How often that tight end does stay.
+const EDGE_TE_ODDS: f32 = 0.25;
 /// Trick plays and QB runs (see the module header).
 const SCREEN_LEAD: f32 = 0.8;
 const SCREEN_DEPTH: f32 = 9.0;
@@ -497,6 +510,8 @@ pub(crate) enum Job {
         snap_x: f32,
     },
     Zone(Zone),
+    /// Mirror the quarterback, and get him if he runs.
+    Spy,
     /// Go get the ball in the air.
     PlayBall,
     Pursue,
@@ -609,6 +624,14 @@ pub struct Play {
     pub(crate) vision_noise: [f32; 17],
     /// The QB has left the pocket to run.
     pub(crate) scramble: bool,
+    /// Rushers (bits) keeping the passer in the pocket.
+    pub(crate) contain: u32,
+    /// When the passer left the pocket.
+    pub(crate) extending_at: Option<u32>,
+    /// Whether the runner will give himself up before a hit (`slide`),
+    /// once it comes to that, and where he did.
+    pub(crate) gives_up: Option<bool>,
+    pub(crate) slid: Option<Vec2>,
     /// He has given up on throwing it.
     pub(crate) tucked: bool,
     pressure_at: Option<f32>,
@@ -950,6 +973,10 @@ impl Play {
             kick: None,
             screen_at: None,
             screen_man: None,
+            contain: 0,
+            extending_at: None,
+            gives_up: None,
+            slid: None,
             read_key: None,
             flea: None,
             faked: None,
@@ -974,6 +1001,21 @@ impl Play {
     /// The passer (or the QB on a run).
     pub fn passer(&self) -> usize {
         self.qb
+    }
+
+    /// Whether defender `d` rushed the passer at the snap, and whether two
+    /// men blocked him at some point.
+    pub fn rushed(&self, d: usize) -> bool {
+        self.rushers & (1 << d) != 0
+    }
+
+    /// Whether a blocker has hold of defender `d` right now.
+    pub fn is_blocked(&self, d: usize) -> bool {
+        self.engaged[d].is_some()
+    }
+
+    pub fn was_doubled(&self, d: usize) -> bool {
+        self.doubled & (1 << d) != 0
     }
 
     /// Whether a back is blocking (stayed in, or picked up a rusher).
@@ -1079,7 +1121,49 @@ impl Play {
                 Assignment::Zone(z) => Job::Zone(z),
             };
         }
+        self.watch_quarterback();
         self.stunt();
+    }
+
+    /// Hands out the call's contain or spy (`QbWatch`). The spy is somebody
+    /// the coverage can spare: a linebacker (or defensive back) sent on the
+    /// rush, else whoever has the middle, else the hook zone nearest the
+    /// ball. With nobody to spare, the ends contain instead.
+    fn watch_quarterback(&mut self) {
+        let mut watch = self.setup.defense.watch;
+        if watch == QbWatch::Spy {
+            let off = |d: usize| (self.players.pos[d].y - self.ball_y()).abs();
+            let spare = DEFENSE
+                .filter_map(|d| {
+                    let rank = match &self.job[d] {
+                        Job::Rush { .. } if !self.roles[d].is_d_line() => 0,
+                        Job::Zone(z) if z.kind == ZoneKind::Middle => 1,
+                        Job::Zone(z) if z.kind == ZoneKind::Hook => 2,
+                        _ => return None,
+                    };
+                    Some((rank, off(d), d))
+                })
+                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            match spare {
+                Some((_, _, d)) => self.job[d] = Job::Spy,
+                None => watch = QbWatch::Contain,
+            }
+        }
+        if watch == QbWatch::Contain {
+            for side in [-1.0, 1.0] {
+                let edge = DEFENSE
+                    .filter(|&d| matches!(self.job[d], Job::Rush { .. }))
+                    .map(|d| ((self.players.pos[d].y - self.ball_y()) * side, d))
+                    .filter(|(out, _)| *out > 0.0)
+                    .max_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((_, d)) = edge {
+                    self.contain |= 1 << d;
+                    if let Job::Rush { lane, .. } = &mut self.job[d] {
+                        *lane = side;
+                    }
+                }
+            }
+        }
     }
 
     /// Sometimes an end and tackle on one side trade lanes: the tackle
@@ -1089,7 +1173,7 @@ impl Play {
         let line: Vec<usize> = DEFENSE
             .filter(|&d| self.roles[d].is_d_line() && matches!(self.job[d], Job::Rush { .. }))
             .collect();
-        if line.len() != 4 || !self.is_pass() || !self.rng.chance(STUNT) {
+        if line.len() != 4 || self.contain != 0 || !self.is_pass() || !self.rng.chance(STUNT) {
             return;
         }
         let (end, tackle, out) = if self.rng.chance(0.5) {
@@ -1153,15 +1237,19 @@ impl Play {
                     self.setup_run(sweep, side, rb, under_center);
                     self.pocket = self.qb_mesh;
                 }
+                let mut split_out = Vec::new();
                 for (side, list) in read.sides.iter().enumerate() {
                     let routes = if side == strong { &c.strong } else { &c.weak };
                     let outside = if side == 1 { 1.0 } else { -1.0 };
                     for (n, &r) in list.iter().enumerate() {
-                        self.give_route(
-                            r,
-                            routes.get(n).copied().unwrap_or(RouteKind::Hitch),
-                            outside,
-                        );
+                        let mut kind = routes.get(n).copied().unwrap_or(RouteKind::Hitch);
+                        // Kept in to block, but split out where there's
+                        // nobody to block: he runs a route instead.
+                        if kind == RouteKind::Block && !self.on_the_line(r) {
+                            kind = SPLIT_OUT[(n - 1).min(SPLIT_OUT.len() - 1)];
+                            split_out.push(r);
+                        }
+                        self.give_route(r, kind, outside);
                     }
                 }
                 let edge = self.worst_edge();
@@ -1250,10 +1338,12 @@ impl Play {
                         }
                     })
                     .filter(|&r| matches!(self.job[r], Job::Route { .. }))
+                    .chain(split_out)
                     .collect();
                 if c.trick == PassTrick::None
                     && let Some((d, x)) = edge
                     && x >= EDGE_TE
+                    && self.rng.chance(EDGE_TE_ODDS)
                 {
                     let (at, ball) = (self.players.pos[d].y, self.ball_y());
                     let te = OFFENSE
@@ -1495,6 +1585,15 @@ impl Play {
         };
     }
 
+    /// Whether receiver `r` is lined up beside the line, close enough to
+    /// block a rusher.
+    fn on_the_line(&self, r: usize) -> bool {
+        let at = self.players.pos[r].y;
+        OFFENSE
+            .filter(|&o| self.roles[o].is_lineman())
+            .any(|o| (self.players.pos[o].y - at).abs() < BESIDE)
+    }
+
     /// The end with the most on the tackle across from him, and how much
     /// (his best rush skill less the tackle's pass blocking).
     fn worst_edge(&self) -> Option<(usize, f32)> {
@@ -1543,10 +1642,14 @@ impl Play {
             } else {
                 (SLIDE_RANGE, SLIDE_COST)
             };
-            self.slide[b] = threat
+            let seen: Vec<(usize, f32)> = threat
                 .iter()
-                .filter(|&&(d, _)| (self.players.pos[d].y - y).abs() <= range)
-                .map(|&(d, t)| (d, t - cost * (self.players.pos[d].y - y).abs()))
+                .map(|&(d, t)| (d, t + self.rng.range(0.0, SLIDE_NOISE)))
+                .collect();
+            self.slide[b] = seen
+                .into_iter()
+                .filter(|&(d, _)| (self.players.pos[d].y - y).abs() <= range)
+                .map(|(d, t)| (d, t - cost * (self.players.pos[d].y - y).abs()))
                 .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
                 .map(|(d, _)| d);
         }
@@ -2215,13 +2318,32 @@ impl Play {
         }
     }
 
+    /// Seconds defender `d` takes to see the passer take off: his
+    /// `diagnose`, or in a contain call, which has everyone watching for it,
+    /// `CONTAIN_EYES` of that.
+    pub(crate) fn sees_run(&self, d: usize) -> f32 {
+        let r = self.players.skills[d].diagnose;
+        if self.contain == 0 {
+            return r;
+        }
+        r * match &self.job[d] {
+            Job::Zone(z) if !z.kind.is_deep() => CONTAIN_EYES.0,
+            Job::Zone(_) => CONTAIN_EYES.1,
+            _ => CONTAIN_EYES.2,
+        }
+    }
+
     /// The QB tucks it to run: the underneath defenders see it and come up.
     /// (Deep ones, and those on a man, wait until he crosses the line.)
     pub(crate) fn tuck(&mut self) {
         self.tucked = true;
         for d in DEFENSE {
-            if matches!(&self.job[d], Job::Zone(z) if !z.kind.is_deep()) {
-                let r = self.players.skills[d].diagnose;
+            let looking = match &self.job[d] {
+                Job::Zone(z) => !z.kind.is_deep(),
+                job => matches!(job, Job::Spy),
+            };
+            if looking {
+                let r = self.sees_run(d);
                 self.schedule(d, (r * 0.6, r), Job::Pursue);
             }
         }
@@ -2236,7 +2358,7 @@ impl Play {
             if matches!(self.job[d], Job::Pursue) {
                 continue;
             }
-            let r = self.players.skills[d].diagnose;
+            let r = self.sees_run(d);
             self.schedule(d, (r * 0.5, r), Job::Pursue);
         }
         let qb = self.qb;
@@ -2350,7 +2472,13 @@ impl Play {
         if pile.x * forward > -1.0 {
             let sk = self.players.skills[h];
             let drive = mc / 215.0 * (0.7 + 0.6 * sk.truck);
-            pile.x += forward * sk.fall_lean * drive;
+            // Met behind the line, he's going into men coming forward.
+            let met = if h < 11 && self.players.pos[h].x < self.los_x() {
+                STOOD_UP
+            } else {
+                1.0
+            };
+            pile.x += forward * sk.fall_lean * drive * met;
         }
         if self.sneaking(h) {
             pile.x = pile.x.max(SNEAK_PUSH);
@@ -2366,9 +2494,15 @@ impl Play {
         self.falling = Some((h, d, self.tick + seconds_to_ticks(FALL_TIME)));
     }
 
+    /// `h` is on his way down, credited to `d`, and lands in `seconds`.
+    pub(crate) fn fall(&mut self, h: usize, d: usize, seconds: f32) {
+        self.falling = Some((h, d, self.tick + seconds_to_ticks(seconds)));
+    }
+
     /// The tackle lands: spot the ball.
     fn down(&mut self, h: usize, d: usize) {
-        let mut spot = self.players.pos[h];
+        // A runner who slid is down where he started to.
+        let mut spot = self.slid.unwrap_or(self.players.pos[h]);
         spot.y = spot.y.clamp(0.0, FIELD_WIDTH);
         let offense_carrier = Side::of(h) == Side::Offense;
         let dropback =
@@ -3004,7 +3138,7 @@ impl Play {
             let (pos, vel) = (self.players.pos[d], self.players.vel[d]);
             let facing = vel.length() < 1.5 || vel.dot(qb_at - pos) >= 0.0;
             match self.job[d] {
-                Job::Man { .. } | Job::Zone(_) => {
+                Job::Man { .. } | Job::Zone(_) | Job::Spy => {
                     let r =
                         self.players.skills[d].reaction + if facing { 0.0 } else { BACK_TURNED };
                     self.schedule(d, (r, r + 0.1), Job::PlayBall);
@@ -3174,6 +3308,7 @@ impl Play {
             }
             Job::Man { man, .. } => format!("man on {man}"),
             Job::Zone(z) => format!("zone {:?}", z.kind),
+            Job::Spy => "spy".to_string(),
             Job::PlayBall => "play ball".to_string(),
             Job::Pursue => "pursue".to_string(),
             Job::Escort => "escort".to_string(),
@@ -3249,6 +3384,7 @@ impl Play {
                     Outcome::Touchdown => ", touchdown".to_string(),
                     Outcome::OutOfBounds if fumbled => ", fumbled out of bounds".to_string(),
                     Outcome::OutOfBounds => ", out of bounds".to_string(),
+                    _ if self.slid.is_some() => ", and slides".to_string(),
                     _ => String::new(),
                 };
                 // The last man to have it.
@@ -3571,7 +3707,8 @@ mod tests {
         let to_back = count(&plays, |p| {
             p.pass.is_some_and(|x| x.target == Some(rb_of(p)))
         });
-        assert_eq!(to_back, 0, "the back is blocking");
+        // He slips out late when there's nobody to block.
+        assert!(to_back <= 6, "{to_back}: the back is blocking");
         let thrown = count(&plays, |p| p.pass.is_some());
         assert!(thrown >= 40, "{thrown} of 60 thrown");
     }
@@ -3706,6 +3843,68 @@ mod tests {
                 .any(|e| matches!(e.kind, EventKind::Throw { passer, .. } if passer == rb))
         });
         assert!(by_back >= 20, "the back threw {by_back} of 40");
+    }
+
+    /// 400 dropbacks by a mobile passer against the same calls with this
+    /// `watch`: (yards on his runs, runs for 8 or more, sacks).
+    fn mobile_dropbacks(watch: QbWatch) -> (f32, usize, usize) {
+        let (mut yards, mut long, mut sacks) = (0.0, 0, 0);
+        for seed in 0..1200 {
+            let (mut s, rng) = setup(seed);
+            if !matches!(s.offense.play, OffensePlay::Pass { concept } if PASS_CONCEPTS[concept].trick == PassTrick::None)
+            {
+                continue;
+            }
+            s.defense.watch = watch;
+            for (k, role) in s.offense.formation().roles().iter().enumerate() {
+                if *role == Role::Qb {
+                    s.profiles[k].phys.speed = 9.6;
+                    s.profiles[k].skills.scramble = 0.8;
+                }
+            }
+            let mut p = Play::new(s, rng);
+            if watch == QbWatch::Spy {
+                assert!(
+                    p.contain != 0 || p.job.iter().any(|j| matches!(j, Job::Spy)),
+                    "somebody watches him"
+                );
+            }
+            let r = p.run().clone();
+            sacks += usize::from(r.outcome == Outcome::Sack);
+            if r.scramble && !r.is_attempt() && r.outcome != Outcome::Sack {
+                yards += r.yards;
+                long += usize::from(r.yards >= 8.0);
+            }
+        }
+        (yards, long, sacks)
+    }
+
+    #[test]
+    fn a_spy_or_contain_takes_away_a_quarterbacks_legs() {
+        let (free, free_long, _) = mobile_dropbacks(QbWatch::None);
+        let (spied, spied_long, _) = mobile_dropbacks(QbWatch::Spy);
+        let (kept, ..) = mobile_dropbacks(QbWatch::Contain);
+        println!("yards {free} {spied} {kept}, long {free_long} {spied_long}");
+        assert!(spied < free * 0.85, "spy: {free} -> {spied}");
+        assert!(kept < free, "contain: {free} -> {kept}");
+        assert!(spied_long < free_long, "{free_long} -> {spied_long}");
+    }
+
+    #[test]
+    fn nobody_split_out_stays_in_to_block() {
+        for name in ["PA Yankee", "PA Deep Dig", "PA Shot", "Max Protect Shot"] {
+            for p in plays_of(name, 0..60) {
+                for o in OFFENSE {
+                    let blocking = p.players.position[o] == Position::Wr
+                        && matches!(p.job[o], Job::Block { .. });
+                    assert!(
+                        !blocking || p.on_the_line(o),
+                        "{name}: {} blocks nobody",
+                        p.roles[o].label()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

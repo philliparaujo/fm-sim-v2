@@ -251,6 +251,7 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 | Passing | **DAC** Deep accuracy | Accuracy on throws past 10 yards, fully at 30. | deep_spread ×1 ∓40% |
 | Passing | **TCH** Touch | Getting the distance right: fewer balls long or short. | touch 0.7 ∓50% |
 | Passing | **SCR** Scramble (style) | How readily he takes off when the pocket breaks down. | scramble: 0.55 × SPD × 2 × SCR |
+| Passing | **ESC** Escape outside (style) | Where he goes when he leaves the pocket: high for the sideline, low up the middle. | escape: −1 to 1 |
 | Receiving | **CTH** Catching | Securing a ball that reaches his hands. | hands: drops × 1.7–0.3 of the position base |
 | Receiving | **RTE** Route running | How sharply he breaks at speed. | route |
 | Receiving | **RLS** Release | Beating a press jam. | release: ±0.25 off the jam odds |
@@ -288,7 +289,7 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 | Pass rush and run defense | **DTA** Double-team anchor | Still winning against two blockers. | double 0.35 ±50% |
 | Pass rush and run defense | **HLD** Hold the point | Fighting back to his spot in a run block. | hold 0.6 yd/s ±50% |
 | Pass rush and run defense | **BAT** Batting passes | Getting his hands up at the throw. | bat ×1 ±80% |
-| Coverage | **AWR** Awareness | How fast he picks up a thrown ball. | reaction × 1.6–0.4 of the position base |
+| Coverage | **BRK** Break on ball (was AWR) | How fast a defender reacts to a throw and breaks on it. | reaction × 1.6–0.4 of the position base |
 | Coverage | **MCV** Man coverage | How closely he mirrors his man. | mirror × 1.6–0.4 |
 | Coverage | **ZCV** Zone coverage | Closing on the receiver in his zone. | squeeze 0.75 ±25% |
 | Coverage | **DSC** Discipline | Not biting on the QB's eyes or a draw. | eyes ×1 ∓60%; draw_read 2.0 ∓50% |
@@ -315,10 +316,10 @@ How to read the setting column:
 - A range (`7.0–10.6`) is the value at a rating of 0 and at 1.
 - The rest sit **around the old constant**: a rating of 0.5 gives exactly that constant (a test checks this to the bit), and the setting moves by the percentage at 1 and at 0. ± means a higher rating raises the value; ∓ means it lowers it (for times and odds where less is better). "×1" is a plain multiplier.
 - The spreads are first guesses, untuned (Phase 8).
-- Five are styles, best in the middle (ideal 0.5): GUN, PPT, SCR, PAT and RTA. Either end plays differently rather than worse.
+- Six are styles, best in the middle (ideal 0.5): GUN, PPT, SCR, ESC, PAT and RTA. Either end plays differently rather than worse.
 
 - Most attributes map onto the same sim setting line for every position (a fast lineman runs as fast as a fast receiver).
-- CTH, AWR, MCV and PRC are rated against the player's position: 0.5 is the position's average, because their sensible ranges differ by position (a safety's hands and a receiver's are different scales).
+- CTH, BRK, MCV and PRC are rated against the player's position: 0.5 is the position's average, because their sensible ranges differ by position (a safety's hands and a receiver's are different scales).
 - Generation means reproduce the placeholder profiles the sim was tuned on (a test checks this).
 - Ideals: 1, except ELU 0.9 and HIT 0.8 (a runner who always tries moves, or a hitter who always goes for the big one, is worse).
 - Move unlocks: the spin (SPM ≥ 0.55) and the hurdle (HRD ≥ 0.35 and JMP ≥ 0.65).
@@ -1118,5 +1119,19 @@ From a playtest and three reviews (style, clutter, UX). The look stays: felt, wo
 - **Draft results** mark who made the All-League teams once the season's over; by team, the best draft grade is first. Each team's draft has a letter grade (`draft::grades`): what its picks added to the team's OVR, as drafted, curved on the league. Over 6 runs each at 12 and 32 teams it's unrelated to the team's strength before the draft and tracks wins (correlation 0.33 and 0.55; A drafts won 58% and 64%, C drafts 45% and 42%).
 - **Title**: a team is its name and OVR; saved runs and the hall of fame show the league's size (read from the save for older ones).
 - **Less on each page**: explanations moved to tooltips, and detail that isn't needed weekly is folded away or a click further. Analytics opens on 7 passing and 7 rushing numbers ("Every number" for the other 20, the extra columns, the throw chart and the splits); Training scouting on the unusual tendencies ("Full report"); the week's other games and each team's best player are folded; leaders are three deep, top plays five. Gone: Next up on the Week page (it's in Schedule), and the rarer rows and columns of the box score, standings and team stats. Kept in sight: each position group's league rank on the roster, and a player's OVR by position on his card's Key view. The draft's clock says how many rounds there are ("Round 3 of 9"). Kick returners are scored on ball security in place of catching (which returns never used), and the fullback table shows pass blocking. The Week page lists the practice focus (what was practiced, once it's run: `PracticeReport::focus`). The title page has no tagline or debug viewer link (`?viewer=1` still opens it), and team stats' special teams view has no score column (the Summary view has it). The Week page has no "Sim + highlights" button; a game's highlight reel is still in its Stats panel, and the sim keeps the mode (`Watch::Highlights`). Analytics splits coverage into man and zone only (the filter, the table and a play's splits), not each coverage. It has no pass or run filter: passing and rushing are always both shown. The pass rush filter covers runs too: a run's snap now records how many the defense's call sent (`Play::sent`), kept apart from the players' pass-rush snaps. Runs in games from before that have no count, so the filter leaves them out. The players of the week (`PlayersOfWeek.svelte`) are on the Awards page, not Top plays. The playoff bracket is on the Schedule page, not Standings, with every team's record. The season-over page shows it too (`compact`: three letters a team when there are more than two rounds), with the last week's strip under it. Stat lines (`statLine`) go by position: his own job first, and passing, rushing or receiving worth under 15% of his best left out; the week page's leaders show only what they lead in.
+
+### Phase 8 playtest fixes, round 19
+
+How players win their matchups. The engine changed, so the exhibition hash did too, and top plays saved before the round no longer replay (they're left out of the list). Runs still load (`SAVE_VERSION` stays 2; ratings a save lacks are 0.5).
+
+- **Awareness is "Break on ball"** (BRK, `Attr::Brk`): it only ever sped up a defender's reaction to a throw. It's out of the QB's OVR and the pass-offense install. The QB's weights now follow what each rating is worth on the field (`harness passer`): THA 5, DAC, THP and PKT 2, TCH, TOR, BLD, QKR and SPD 1. Processing (PRO) measured at nothing and is out.
+- **Pass rush** (`play::SLIDE_*`, `BACK_COST`, `EDGE_*`, `trench::HELP_*`): every free blocker used to go to the best rusher, and a double all but erased him. Help now reads the rush with some error, costs more to travel, and leaves the rusher more of his gains (`harness rush`).
+- **Coverage** (`coverage::MAN_LEAD`): a sharper mirror sits on breaks instead of overrunning them, and contested catches are harder (`passing::RIVAL_OFFENSE`). See `harness cover`.
+- **Broken plays** (`coverage::plaster`): about 3 seconds in, or once the passer leaves the pocket, underneath zones take the nearest receiver man to man.
+- **Scrambles** (`agents::SCRAMBLE_BLOCKED`, `ESCAPE_LANE`, `qb::ESCAPE_STYLE`): a passer counts blocked rushers as near threats, and the new style ESC decides whether he breaks outside or climbs the middle.
+- **Contain and spy** (`QbWatch`, `Play::watch_quarterback`): called by how much of a runner the QB is and what he has run for, or by the "QB contain and spy" slider (`Tendencies::qb_watch`). `harness legs` measures both against a pocket and a mobile passer.
+- **Sliding** (`slide`): a QB at least 3 yards past the line gives himself up ahead of a hit; how often comes from his trucking, stiff arm and weight. Small receivers do now and then, past the line to gain. No hit, so no fumble or injury. He won't when the play needs the yards.
+- **Idle receivers** (`play::SPLIT_OUT`, `agents::leak_out`): a receiver split out on a max-protect call runs a route instead of standing there, and a back or tight end with nobody to block slips out as a checkdown.
+- **Stuffed runs** (`trench::RUN_PUNCH_SPREAD`, `RUN_SPREAD`, `RUN_PHYS`, `defense::CROWD`, `IN_THE_BOX`): run blocks are sometimes lost at the snap, size counts for more, and the 4-3 and 5-2 crowd the line, with a safety in the box when one is high. A back met behind the line falls forward less.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

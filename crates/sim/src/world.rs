@@ -499,9 +499,9 @@ fn play_info<'a>(p: &'a Play, b: &Board, index: u64, games: u64) -> PlayInfo<'a>
             p.setup.defense.package.label()
         },
         coverage: if kick.is_some() {
-            ""
+            String::new()
         } else {
-            p.setup.defense.coverage.label()
+            p.setup.defense.coverage_label()
         },
         players: (0..ON_FIELD)
             .map(|i| PlayerInfo {
@@ -702,7 +702,7 @@ pub struct PlayInfo<'a> {
     pub personnel: &'static str,
     pub play: String,
     pub package: &'static str,
-    pub coverage: &'static str,
+    pub coverage: String,
     pub players: Vec<PlayerInfo>,
     pub diagram: &'a crate::play::Diagram,
 }

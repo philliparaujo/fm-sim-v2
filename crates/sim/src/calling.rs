@@ -21,6 +21,12 @@
 //! recommendation: a coach who always takes it plays as the AI would
 //! (`harness coach`). The others are the alternatives to it.
 //!
+//! The defense also decides whether to watch the quarterback's legs
+//! ([`QbWatch`]): by how much of a runner he is (`WATCH`) and what he has
+//! run for so far (`HURT_FROM`, `HURT_BY`), or as often as the playbook
+//! says (`Tendencies::qb_watch`); a spy or a contain rush by coverage
+//! (`SPY`).
+//!
 //! Smart's knobs:
 //! - Pass share by situation (`pass_share`): long yardage throws, short
 //!   yardage and the goal line run, trailing late throws, leading late runs.
@@ -63,8 +69,8 @@ use crate::formation::FORMATIONS;
 use crate::math::exp;
 use crate::personnel::{DefPackage, OffPersonnel};
 use crate::playbook::{
-    Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, RUN_CONCEPTS,
-    RouteKind, RunCarrier, RunScheme,
+    Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, QbWatch,
+    RUN_CONCEPTS, RouteKind, RunCarrier, RunScheme,
 };
 use crate::rng::Pcg32;
 use crate::skills::Profile;
@@ -91,6 +97,15 @@ const SNEAK: f32 = 60.0;
 /// ([`runner`]).
 const QB_RUN: (f32, f32) = (0.1, 4.0);
 const QB_READ: (f32, f32) = (0.3, 2.2);
+/// Watching the quarterback ([`watch_level`]): (per unit of runner past,
+/// this much of one), and the most it's done unless a coach asks for more.
+const WATCH: (f32, f32) = (1.1, 0.25);
+const WATCH_MOST: f32 = 0.7;
+/// Every yard he has run for past `HURT_FROM` in this game adds this.
+const HURT_FROM: f32 = 25.0;
+const HURT_BY: f32 = 0.01;
+/// Of those, the share with a spy, in man and in zone; the rest contain.
+const SPY: (f32, f32) = (0.8, 0.6);
 const BLITZ_SHARE: f32 = 0.4;
 /// The fire zone's weight per unit of the blitz slider.
 const FIRE_ZONE: f32 = 3.8;
@@ -134,6 +149,11 @@ pub struct Tendencies {
     /// game (`CallSituation::qb`).
     #[serde(default)]
     pub qb_run: Option<f32>,
+    /// How often the defense keeps an eye on the quarterback's legs, with
+    /// a contain rush or a spy; `None` goes by the passer it faces and what
+    /// he has run for in the game ([`watch_level`]).
+    #[serde(default)]
+    pub qb_watch: Option<f32>,
 }
 
 impl Default for Tendencies {
@@ -147,6 +167,7 @@ impl Default for Tendencies {
             man: 0.4,
             two_high: 0.5,
             qb_run: None,
+            qb_watch: None,
         }
     }
 }
@@ -230,6 +251,8 @@ pub struct Memory {
     opp_passes: f32,
     /// As the defense: success allowed by each own coverage family.
     allowed: [Stat; 3],
+    /// As the defense: yards the opponent's quarterback has run for.
+    qb_yards: f32,
 }
 
 impl Default for Memory {
@@ -245,6 +268,7 @@ impl Default for Memory {
             opp_snaps: 0.0,
             opp_passes: 0.0,
             allowed: [Stat::default(); 3],
+            qb_yards: 0.0,
         }
     }
 }
@@ -290,6 +314,11 @@ impl Memory {
         self.allowed[family(call.coverage)].add(success);
     }
 
+    /// As the defense: the opponent's quarterback ran for `yards`.
+    pub fn quarterback_ran(&mut self, yards: f32) {
+        self.qb_yards += yards.max(0.0);
+    }
+
     /// Shares of the opponent's coverage families (a flat prior early on).
     fn family_mix(&self) -> [f32; 3] {
         let k = 3.0;
@@ -311,6 +340,42 @@ pub fn runner(qb: &Profile) -> f32 {
     let speed = ((qb.phys.speed - 8.4) / 1.1).clamp(0.0, 1.0);
     let urge = ((qb.skills.scramble - 0.12) / 0.5).clamp(0.0, 1.0);
     0.5 * (speed + urge)
+}
+
+/// How often (0–1) a defense watches a quarterback who is this much of a
+/// `runner` by its own judgment: a pocket passer never, a pure runner on
+/// most snaps.
+pub fn watch_level(runner: f32) -> f32 {
+    (WATCH.0 * (runner - WATCH.1)).clamp(0.0, WATCH_MOST)
+}
+
+/// The share of these calls that keep an eye on him.
+fn watch_share(tend: &Tendencies, memory: Option<&Memory>, sit: &CallSituation) -> f32 {
+    tend.qb_watch.unwrap_or_else(|| {
+        let hurt = memory.map_or(0.0, |m| (m.qb_yards - HURT_FROM).max(0.0) * HURT_BY);
+        (watch_level(sit.qb) + hurt).min(WATCH_MOST)
+    })
+}
+
+/// Contain or a spy (or neither) for this call. Man coverage turns backs
+/// to him, so it takes the spy; zone eyes see him, so the rush contains.
+/// With no quarterback to fear, or an all-out blitz, neither.
+fn watch(
+    tend: &Tendencies,
+    memory: Option<&Memory>,
+    sit: &CallSituation,
+    coverage: Coverage,
+    rng: &mut Pcg32,
+) -> QbWatch {
+    if !rng.chance(watch_share(tend, memory, sit)) {
+        return QbWatch::None;
+    }
+    let spy = if coverage.is_man() { SPY.0 } else { SPY.1 };
+    if rng.chance(spy) {
+        QbWatch::Spy
+    } else {
+        QbWatch::Contain
+    }
 }
 
 /// Whether a play "succeeded" by the usual standard: 40% of the distance
@@ -453,9 +518,11 @@ pub fn defense_call(
         personnel,
     );
     let package = DefPackage::ALL[pick(&packages, rng)];
+    let coverage = coverage_for(package, &coverages, rng);
     DefenseCall {
         package,
-        coverage: coverage_for(package, &coverages, rng),
+        coverage,
+        watch: watch(tend, smart.then_some(memory), sit, coverage, rng),
     }
 }
 
@@ -493,9 +560,11 @@ pub fn defense_options(
     let (packages, coverages) = defense_weights(tend, Some(memory), Some(sit), personnel);
     let groups: [fn(Coverage) -> bool; 3] = [pressure, |c| c == Coverage::Cover3, two_high];
     let package = DefPackage::ALL[pick(&packages, rng)];
+    let coverage = coverage_for(package, &coverages, rng);
     let own = DefenseCall {
         package,
-        coverage: coverage_for(package, &coverages, rng),
+        coverage,
+        watch: watch(tend, Some(memory), sit, coverage, rng),
     };
     let mut others = groups
         .into_iter()
@@ -516,6 +585,7 @@ pub fn defense_options(
             DefenseCall {
                 package: package_for(coverage, &packages, rng),
                 coverage,
+                watch: watch(tend, Some(memory), sit, coverage, rng),
             }
         });
     let second = others.next().expect("two other families");
@@ -876,6 +946,7 @@ mod tests {
         let d = DefenseCall {
             package: DefPackage::Nickel,
             coverage: Coverage::Cover3,
+            watch: QbWatch::None,
         };
         let before = OffenseWeights::new(&Tendencies::default(), Some(&m), None).concepts[3];
         for _ in 0..8 {

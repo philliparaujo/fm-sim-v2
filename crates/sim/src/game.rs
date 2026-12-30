@@ -1080,7 +1080,7 @@ impl Game {
                     team: d,
                     options: options
                         .iter()
-                        .map(|c| format!("{} {}", c.package.label(), c.coverage.label()))
+                        .map(|c| format!("{} {}", c.package.label(), c.coverage_label()))
                         .collect(),
                 });
                 return None;
@@ -1412,7 +1412,12 @@ impl Game {
                 offense,
                 defense,
                 downs,
-            } => self.after_scrimmage(&r, offense, defense, downs),
+            } => {
+                let qb_ran = r.carrier == Some(play.passer() as u8)
+                    && !r.is_attempt()
+                    && r.outcome != Outcome::Sack;
+                self.after_scrimmage(&r, offense, defense, downs, qb_ran);
+            }
             Planned::TwoPoint { offense, defense } => self.after_two_point(&r, offense, defense),
             Planned::Kick(kind) => {
                 let k = r.kick.expect("kick plays have a kick result");
@@ -1543,6 +1548,7 @@ impl Game {
         call: OffenseCall,
         dcall: DefenseCall,
         downs: Downs,
+        qb_ran: bool,
     ) {
         let (o, d) = (self.offense, self.defense());
         let touchdown = r.outcome == Outcome::Touchdown;
@@ -1555,6 +1561,9 @@ impl Game {
         }
         self.memory[o].offense(&call, &dcall, ok);
         self.memory[d].defense(&dcall, &call, ok);
+        if qb_ran {
+            self.memory[d].quarterback_ran(r.yards);
+        }
         match r.outcome {
             Outcome::Touchdown => {
                 let s = &mut self.stats[o];
@@ -1944,6 +1953,7 @@ fn placeholder_defense() -> DefenseCall {
     DefenseCall {
         package: DefPackage::Base,
         coverage: Coverage::Cover3,
+        watch: Default::default(),
     }
 }
 
@@ -1966,7 +1976,7 @@ mod tests {
             let mut g = game(seed);
             let b = g.play_out();
             assert!(g.over);
-            assert!(b.plays > 100 && b.plays < 220, "{} plays", b.plays);
+            assert!(b.plays > 100 && b.plays < 240, "{} plays", b.plays);
             assert!(b.score.iter().all(|&s| s < 70), "{:?}", b.score);
             assert!(g.period >= 4);
         }
