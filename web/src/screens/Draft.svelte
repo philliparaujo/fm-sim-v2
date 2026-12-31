@@ -320,7 +320,7 @@
 </div>
 
 {#if detail !== null}
-  <PlayerDetail league={session.league} id={detail} onclose={() => (detail = null)} list={filtered.map((p) => p.id)} onnav={(id) => (detail = id)}>
+  <PlayerDetail {session} id={detail} onclose={() => (detail = null)} list={filtered.map((p) => p.id)} onnav={(id) => (detail = id)}>
     {#snippet actions(p)}
       {#if myTurn && draft.pool.includes(p.id)}
         <button

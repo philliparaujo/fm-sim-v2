@@ -139,5 +139,44 @@ export const STAT_CATS: Cat[] = [
   },
 ];
 
+/** A player card's game log: the categories for each position group (else defense), and the columns of each that fit. */
+const LOG_CATS: Record<string, string[]> = {
+  QB: ["passing", "rushing"],
+  RB: ["rushing", "receiving"],
+  WR: ["receiving"],
+  TE: ["receiving", "blocking"],
+  OL: ["blocking"],
+  K: ["kicking"],
+  P: ["punting"],
+};
+const LOG_COLS: Record<string, string[]> = {
+  passing: ["completions", "pass_attempts", "pass_yards", "pass_tds", "interceptions_thrown", "sacked", "rate"],
+  rushing: ["rushes", "rush_yards", "ypc", "rush_tds", "fumbles"],
+  receiving: ["targets", "receptions", "receiving_yards", "receiving_tds", "receiving_long"],
+  blocking: ["pass_blocks", "pbw", "run_blocks", "rbw", "pressures_allowed", "sacks_allowed"],
+  defense: ["tackles", "tackles_for_loss", "sacks", "pressures", "interceptions", "passes_defended", "forced_fumbles", "fumble_recoveries", "defensive_tds"],
+};
+/** Special teams by job, which the season tables keep together. */
+const SPECIAL: Record<string, [string, string[]]> = {
+  kicking: ["Kicking", ["fg_made", "fg_attempts", "fg_long", "xp_made", "xp_attempts"]],
+  punting: ["Punting", ["punts", "pavg"]],
+  returns: ["Returns", ["kick_returns", "kick_return_yards", "punt_returns", "punt_return_yards", "return_tds"]],
+};
+/** The game log's columns for a player: his position's, then rushing, receiving and returns if he has any in `lines`. */
+export function logCats(group: string, lines: PlayerLine[]): { key: string; label: string; cols: Col[] }[] {
+  const his = LOG_CATS[group] ?? ["defense"];
+  const did = (keys: string[]) => lines.some((l) => keys.some((k) => v(l, k) > 0));
+  const also = [
+    ...(did(["rushes"]) ? ["rushing"] : []),
+    ...(did(["targets"]) ? ["receiving"] : []),
+    ...(did(["kick_returns", "punt_returns"]) ? ["returns"] : []),
+  ].filter((k) => !his.includes(k));
+  return [...his, ...also].map((key) => {
+    const cat = STAT_CATS.find((c) => c.key === (key in SPECIAL ? "special" : key)) as Cat;
+    const [label, keys] = SPECIAL[key] ?? [cat.label, LOG_COLS[key]];
+    return { key, label, cols: keys.map((k) => cat.cols.find((c) => c.key === k)).filter((c): c is Col => c !== undefined) };
+  });
+}
+
 /** A column's value as shown. */
 export const fmt = (x: number, digits = 0) => (Number.isNaN(x) ? "" : digits ? x.toFixed(digits) : String(Math.round(x)));

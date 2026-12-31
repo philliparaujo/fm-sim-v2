@@ -237,6 +237,9 @@ export type GameResult = {
   injuries: Injury[];
 };
 
+/** One of a player's team's games (`League.gameLog`): his line, null if he didn't play (`hurt`: an earlier game's injury kept him out). `game` is its index in the results. */
+export type LoggedGame = Omit<GameResult, "seed" | "stats" | "players" | "injuries"> & { game: number; line: PlayerLine | null; hurt: boolean };
+
 export type Schedule = { divisions: number[][]; games: { week: number; home: number; away: number }[] };
 
 export type Awards = {
@@ -820,6 +823,12 @@ export function starters(s: Session): Set<number> {
     for (const [pos, ids] of Object.entries(d.order)) for (const id of ids.slice(0, d.starters[pos] ?? 1)) out.add(id);
   }
   return out;
+}
+
+/** A playoff round for a narrow week column: "Wild Card Round" → "WC", "Round 1" → "R1" (the names: `LeagueConfig::round_label`). */
+export function shortRound(label: string): string {
+  const known: Record<string, string> = { "Wild Card Round": "WC", "Divisional Round": "DIV", "Conference Championships": "CONF", Quarterfinals: "QF", Semifinals: "SF", Final: "Final" };
+  return known[label] ?? label.replace(/^Round /, "R");
 }
 
 /** "Jalen Hayes" → "J. Hayes". */

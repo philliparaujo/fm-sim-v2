@@ -112,6 +112,15 @@ const mvp = check(league.player(awards.mvp));
 const secs = (performance.now() - start) / 1000;
 if (state.champion === null || state.champion === undefined) fail("no champion");
 
+// Every game log adds up to the season's lines.
+for (const post of [false, true]) {
+  for (const l of check(league.seasonLines(post))) {
+    const lines = check(league.gameLog(l.id)).filter((g) => (g.round !== null) === post && g.line).map((g) => g.line);
+    const sum = (k) => lines.reduce((a, x) => a + (x[k] ?? 0), 0);
+    if (["games", "pass_yards", "rush_yards", "tackles", "punts"].some((k) => Math.abs(sum(k) - (l[k] ?? 0)) > 0.5)) fail(`${l.id}'s game log doesn't add up to his season`);
+  }
+}
+
 // The analytics tab's data: every game logs its snaps, and every concept can be drawn.
 const book = check(playbookInfo());
 const width = 4 + book.fields.length;

@@ -1,15 +1,18 @@
 <script lang="ts" module>
   // How much a card shows: remembered, and the same from player to player.
-  type View = "key" | "groups" | "all";
+  type View = "key" | "groups" | "all" | "games";
   const VIEWS: [View, string, string][] = [
     ["key", "Key", "The ratings his OVR uses, his season and his OVR by position (1)"],
     ["groups", "Groups", "And every group's grade, his strengths and practice (2)"],
     ["all", "All", "And every rating (3)"],
+    ["games", "Games", "His line in every game this season (4)"],
   ];
+  /** About the tallest card in each view: its top edge is pinned for that, so the arrows stay put from player to player. */
+  const TALLEST: Record<View, string> = { key: "33rem", groups: "45rem", all: "120rem", games: "45rem" };
   const SAVED = "fm-sim-card";
   const start = (): View => {
     const v = localStorage.getItem(SAVED);
-    return v === "groups" || v === "all" ? v : "key";
+    return v === "groups" || v === "all" || v === "games" ? v : "key";
   };
 </script>
 
@@ -27,20 +30,23 @@
   // positions (with `onposition`, on your own team, a click moves him
   // there). A switch (or 1, 2, 3) sets how much shows: the key ratings, every
   // group's grade and percentile too, or every rating under its group, the
-  // groups his OVR uses first. It's remembered, so it stays put from player
+  // groups his OVR uses first; or (4) his game log instead, once there are
+  // games, each opening its box score. It's remembered, so it stays put from player
   // to player. With a `list`, arrows (and the arrow keys) step through it
   // without closing.
   import Jersey from "./Jersey.svelte";
   import type { Pattern } from "../lib/kit";
   import type { Snippet } from "svelte";
-  import { gradeColor, gradeInk, heightLabel, ink, ITS_STATS, parse, pctClass, ratings, type League, type PlayerView, type Rating, type StatKind } from "../lib/league";
+  import { gradeColor, gradeInk, heightLabel, ink, ITS_STATS, parse, pctClass, ratings, type LoggedGame, type PlayerView, type Rating, type Session, type StatKind } from "../lib/league";
   import { onMount } from "svelte";
   import { sound } from "../lib/audio";
+  import BoxSheet from "./BoxSheet.svelte";
   import Dialog from "./Dialog.svelte";
+  import GameLog from "./GameLog.svelte";
   import Ovr from "./Ovr.svelte";
 
   type Props = {
-    league: League;
+    session: Session;
     id: number;
     colors?: [string, string];
     pattern?: Pattern;
@@ -56,18 +62,22 @@
     /** Given, the position chips move him (your team), then this runs. */
     onposition?: () => void;
   };
-  let { league, id, colors = ["#3b4a40", "#d8d2bd"], pattern = "solid", teamName = "", onclose, list = [], onnav, place = "", actions, onposition }: Props = $props();
+  let { session, id, colors = ["#3b4a40", "#d8d2bd"], pattern = "solid", teamName = "", onclose, list = [], onnav, place = "", actions, onposition }: Props = $props();
 
   onMount(() => sound.ui("open"));
 
+  const league = $derived(session.league);
   let moved = $state(0);
   const p = $derived.by(() => {
     void moved;
     return parse<PlayerView>(league.player(id));
   });
+  const log = $derived(parse<LoggedGame[]>(league.gameLog(id)));
+  /** The game whose box score is open over the card. */
+  let box = $state<number | null>(null);
   const about = new Map(ratings().map((r) => [r.abbr, r.about]));
   const pct = $derived(new Map((p.percentiles?.ratings ?? []).map((r) => [r.attr, r.pct])));
-  /** A percentile as shown: only outside the middle half. */
+  /** A single rating's percentile as shown: only outside the middle half (his OVR's and the groups' always show). */
   const pctText = (pc: number | undefined) => (pctClass(pc) ? `${Math.round(pc ?? 0)}%` : "");
   const gain = $derived(new Map((p.gains?.ratings ?? []).map((r) => [r.attr, r.gain])));
   /** Gains big enough to show (a tenth of a point rounds away). */
@@ -171,9 +181,12 @@
     const next = list[at + by];
     if (next !== undefined) onnav(next);
   };
-  let view = $state(start());
+  let chosen = $state(start());
+  /** No games yet, no game log. */
+  const views = $derived(VIEWS.filter(([v]) => v !== "games" || log.length > 0));
+  const view = $derived(chosen === "games" && !log.length ? "key" : chosen);
   function setView(v: View) {
-    view = v;
+    chosen = v;
     try {
       localStorage.setItem(SAVED, v);
     } catch {
@@ -181,9 +194,9 @@
     }
   }
   function onkey(e: KeyboardEvent) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const k = ["1", "2", "3"].indexOf(e.key);
-    if (k >= 0) return setView(VIEWS[k][0]);
+    if (e.ctrlKey || e.metaKey || e.altKey || box !== null) return;
+    const picked = views[["1", "2", "3", "4"].indexOf(e.key)];
+    if (picked) return setView(picked[0]);
     if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
   }
@@ -244,7 +257,7 @@
 
 <svelte:window onkeydown={onkey} />
 
-<Dialog card label={p.name} {onclose}>
+<Dialog card label={p.name} pin={TALLEST[view]} {onclose}>
     <header style:background={colors[0]} style:color={ink(colors[0])}>
       {#if list.length > 1 && at >= 0}
         <button class="nav" disabled={at === 0} onclick={() => step(-1)} aria-label="Previous player" title="Previous (←)">‹</button>
@@ -261,6 +274,7 @@
       </div>
       <div class="ovr bc">
         <Ovr ovr={p.ovr} pct={p.pct} size="2rem" />
+        <small title="Better than {p.pct}% of the league at his position">{ord(p.pct)} pct</small>
       </div>
       {#if list.length > 1 && at >= 0}
         <span class="count">{#if place}<b>{place}</b>{/if}{at + 1} / {list.length}</span>
@@ -272,11 +286,14 @@
       <div class="actions">
         {#if actions}{@render actions(p)}{/if}
         <div class="views" role="group" aria-label="How much to show">
-          {#each VIEWS as [v, label, what] (v)}
+          {#each views as [v, label, what] (v)}
             <button class:on={view === v} aria-pressed={view === v} title={what} onclick={() => setView(v)}>{label}</button>
           {/each}
         </div>
       </div>
+      {#if view === "games"}
+        <GameLog {session} player={p} {log} onopen={(g) => (box = g)} />
+      {:else}
       <div class="top">
         {#if spokes.length >= 3}
           <svg class="radar" viewBox="0 0 200 200" role="img" aria-label="Key ratings against his position's average (the middle ring)">
@@ -327,7 +344,7 @@
                 <span>{group}</span>
                 {#if sec}
                   <span class="sec {pctClass(sec.pct)}" title={sec.key ? "Graded on the ratings his OVR uses here" : "Graded on all of this group's ratings"}>
-                    <b>{sec.grade}</b>{#if pctClass(sec.pct)}<small>{ord(sec.pct)} pct</small>{/if}
+                    <b>{sec.grade}</b> <small>{ord(sec.pct)} pct</small>
                   </span>
                 {/if}
               </h3>
@@ -403,8 +420,10 @@
           {#if moveError}<span class="hurt">{moveError}</span>{/if}
         </div>
       {/if}
+      {/if}
     </div>
 </Dialog>
+{#if box !== null}<BoxSheet {session} game={box} onclose={() => (box = null)} />{/if}
 
 <style>
   :global(.jersey) {
@@ -558,6 +577,9 @@
     display: flex;
     align-items: center;
     gap: 0.9rem;
+    flex: none;
+    box-sizing: border-box;
+    min-height: 6rem;
     padding: 0.7rem 1rem;
   }
   .number {
@@ -614,6 +636,7 @@
     border: none;
   }
   .body {
+    min-height: 0;
     overflow: auto;
     padding: 0.8rem 1rem 1rem;
   }
@@ -779,9 +802,25 @@
     color: #fff;
   }
   @media (max-width: 640px) {
+    /* The arrows and the close button get their own row, so a long name can't move them. */
     header {
       flex-wrap: wrap;
       gap: 0.5rem;
+    }
+    header::before {
+      content: "";
+      order: -1;
+      flex-basis: 100%;
+    }
+    header .nav,
+    header .close {
+      order: -2;
+    }
+    header .close {
+      margin-left: auto;
+    }
+    .who {
+      flex: 1 1 0;
     }
     .count {
       display: none;

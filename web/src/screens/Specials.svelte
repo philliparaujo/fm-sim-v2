@@ -4,14 +4,15 @@
   // tires him and risks an injury). Returners rank by the score automatic
   // goes by (`depth::return_score`), sent from Rust; the first returner
   // also returns punts. Fullbacks are your backs and tight ends, by lead
-  // blocking. Any name opens the player.
+  // blocking. Each list is the best few healthy ones until "Show all".
+  // Any name opens the player.
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import { after, gradeColor, parse, slotOf, type DepthView, type PlayerView, type Session } from "../lib/league";
 
   let { session, rev, changed }: { session: Session; rev: number; changed: () => Promise<void> } = $props();
 
-  /** Candidates listed, plus anyone already in the job. */
+  /** Healthy candidates listed until "Show all", plus anyone already in the job. */
   const TOP = 6;
   const FULLBACK = ["LBK", "RBK", "PBK", "STR", "SPD"];
   const RETURNER = ["SPD", "ACC", "JKM", "BSC", "FLD"];
@@ -26,12 +27,19 @@
   const nextTe = $derived((chart.order.TE ?? []).filter((id) => !players.find((p) => p.id === id)?.out)[1] ?? null);
   const fullback = $derived(chart.fullback ?? nextTe);
 
-  const listed = (all: PlayerView[], by: (p: PlayerView) => number, keep: (number | null)[]) => {
-    const sorted = [...all].sort((a, b) => by(b) - by(a));
-    return sorted.filter((p, k) => k < TOP || keep.includes(p.id));
+  let allReturners = $state(false);
+  let allBacks = $state(false);
+  const ranked = (all: PlayerView[], by: (p: PlayerView) => number) => [...all].sort((a, b) => by(b) - by(a));
+  const short = (sorted: PlayerView[], keep: (number | null)[]) => {
+    const top = sorted.filter((p) => p.out === 0).slice(0, TOP);
+    return sorted.filter((p) => top.includes(p) || keep.includes(p.id));
   };
-  const backs = $derived(listed(players.filter((p) => p.group === "RB" || p.group === "TE"), (p) => get(p, "LBK")?.rating ?? 0, [fullback]));
-  const returners = $derived(listed(players.filter((p) => !["QB", "OL", "DL", "K", "P"].includes(p.group)), score, chart.returners));
+  const everyBack = $derived(ranked(players.filter((p) => p.group === "RB" || p.group === "TE"), (p) => get(p, "LBK")?.rating ?? 0));
+  const everyReturner = $derived(ranked(players.filter((p) => !["QB", "OL", "DL", "K", "P"].includes(p.group)), score));
+  const fewBacks = $derived(short(everyBack, [fullback]));
+  const fewReturners = $derived(short(everyReturner, chart.returners));
+  const backs = $derived(allBacks ? everyBack : fewBacks);
+  const returners = $derived(allReturners ? everyReturner : fewReturners);
 
   let error = $state("");
   let detail = $state<{ id: number; list: number[] } | null>(null);
@@ -105,6 +113,9 @@
       </table>
     </div>
     <div class="auto">
+      {#if everyReturner.length > fewReturners.length}
+        <button aria-expanded={allReturners} onclick={() => (allReturners = !allReturners)}>{allReturners ? "Show fewer" : `Show all ${everyReturner.length}`}</button>
+      {/if}
       {#each JOBS as [job], slot (job)}
         {#if chart.namedReturners[slot] !== null}
           <button onclick={() => setReturner(slot, null)}>Set {job} to automatic</button>
@@ -140,6 +151,9 @@
       </table>
     </div>
     <div class="auto">
+      {#if everyBack.length > fewBacks.length}
+        <button aria-expanded={allBacks} onclick={() => (allBacks = !allBacks)}>{allBacks ? "Show fewer" : `Show all ${everyBack.length}`}</button>
+      {/if}
       {#if chart.fullback !== null}
         <button onclick={() => setFullback(null)}>Set to automatic</button>
       {/if}
@@ -150,7 +164,7 @@
 {#if detail}
   {@const d = detail}
   <PlayerDetail
-    league={session.league}
+    {session}
     id={d.id}
     colors={session.team?.colors}
     pattern={session.team?.pattern}

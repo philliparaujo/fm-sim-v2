@@ -10,7 +10,7 @@
   import Ovr from "../components/Ovr.svelte";
   import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { after, parse, record, upcoming, type Schedule, type Score, type Session } from "../lib/league";
+  import { after, parse, record, shortRound, upcoming, type Schedule, type Score, type Session } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
@@ -38,7 +38,7 @@
     st.roundLabels.forEach((label, round) => {
       let games: Game[] = scores.flatMap((s, i) => (s[1] === round ? [{ home: s[2], away: s[3], result: i }] : []));
       if (!games.length && round === st.playoffRound) games = upcoming(session).map(([home, away]) => ({ home, away, result: null }));
-      if (games.length) out.push({ key: `r${round}`, label, short: label, games, playoff: true });
+      if (games.length) out.push({ key: `r${round}`, label, short: shortRound(label), games, playoff: true });
     });
     return out;
   });
@@ -79,7 +79,7 @@
         {#each season as { w, g } (w.key)}
           {@const opp = g ? session.teams[g.home === team ? g.away : g.home] : null}
           <tr class:on={w.key === week?.key} onclick={() => (picked = w.key)}>
-            <td><button class="link" aria-label="Show {w.label}'s games" aria-pressed={w.key === week?.key}>{w.short}</button></td>
+            <td><button class="link" title={w.playoff ? w.label : undefined} aria-label="Show {w.label}'s games" aria-pressed={w.key === week?.key}>{w.short}</button></td>
             {#if g && opp}
               {@const [how, text] = result(g)}
               <td class="left">

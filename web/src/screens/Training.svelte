@@ -360,7 +360,7 @@
 {#if detail !== null && scouting}
   {@const opp = session.teams[scouting.team]}
   <PlayerDetail
-    league={session.league}
+    {session}
     id={detail}
     colors={opp.colors}
     pattern={opp.pattern}

@@ -1224,6 +1224,46 @@ impl League {
         }
     }
 
+    /// JSON: every game a player's team has played, in order, with his line:
+    /// [{game, week, round, home, away, score, periods, line, hurt}]. `game`
+    /// is its index (`game`), `line` is `null` if he didn't play, and `hurt`
+    /// then says whether an injury from an earlier game kept him out (one
+    /// from practice isn't in the results).
+    #[wasm_bindgen(js_name = gameLog)]
+    pub fn game_log(&self, id: u32) -> String {
+        let Some(team) = self.run.player(id).and_then(|p| p.team) else {
+            return "[]".into();
+        };
+        // The last week he's out through.
+        let mut out_through = None;
+        let mut log = Vec::new();
+        for (k, g) in self.run.results.iter().enumerate() {
+            let side = match (g.home == team, g.away == team) {
+                (true, _) => 0,
+                (_, true) => 1,
+                _ => continue,
+            };
+            // Every playoff round is saved under the week after the season.
+            let week = g.week + g.round.map_or(0, usize::from);
+            let line = g.players[side].iter().find(|l| l.id == id && l.games > 0);
+            log.push(json!({
+                "game": k,
+                "week": g.week,
+                "round": g.round,
+                "home": g.home,
+                "away": g.away,
+                "score": g.score,
+                "periods": g.periods,
+                "line": line,
+                "hurt": line.is_none() && out_through.is_some_and(|w| week <= w),
+            }));
+            if let Some(i) = g.injuries.iter().find(|i| i.id == id) {
+                out_through = out_through.max(Some(week + usize::from(i.weeks)));
+            }
+        }
+        to_json(&log)
+    }
+
     /// JSON: every game's score: (week, round, home, away, score, periods).
     pub fn scores(&self) -> String {
         let s: Vec<Value> = self

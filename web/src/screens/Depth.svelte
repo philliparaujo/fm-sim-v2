@@ -87,7 +87,7 @@
 {#if detail}
   {@const d = detail}
   <PlayerDetail
-    league={session.league}
+    {session}
     id={d.id}
     colors={session.team?.colors}
     pattern={session.team?.pattern}

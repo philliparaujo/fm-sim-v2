@@ -1,7 +1,8 @@
 <script lang="ts">
   // The season's awards, once it ends: the MVP and the players of the year
   // with their runners-up, the All-League teams with their key stats, and how
-  // many each team had.
+  // many each team had. A card opened on an All-League player steps down the
+  // whole first team, then the second.
   // The players of the week are under them, and lead until then.
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
@@ -26,6 +27,10 @@
       return [slot, id, other] as const;
     });
   });
+  /** The first team down the table, then the second (each player once), for the card's arrows. */
+  const firstTeam = $derived(new Set(allLeague.map(([, id]) => id)));
+  const picks = $derived([...new Set([...firstTeam, ...allLeague.flatMap(([, , id]) => (id === null ? [] : [id]))])]);
+  const place = $derived(detail === null || !picks.includes(detail) ? "" : firstTeam.has(detail) ? "1st team" : "2nd team");
   /** Selections per team: [team, first team, second team], most first. */
   const byTeam = $derived.by(() => {
     if (!awards) return [];
@@ -135,7 +140,7 @@
 {/snippet}
 
 {#if detail !== null}
-  <PlayerDetail league={session.league} id={detail} colors={detailTeam?.colors} pattern={detailTeam?.pattern} teamName={detailTeam?.name ?? ""} onclose={() => (detail = null)} />
+  <PlayerDetail {session} id={detail} colors={detailTeam?.colors} pattern={detailTeam?.pattern} teamName={detailTeam?.name ?? ""} list={picks} {place} onnav={(id) => (detail = id)} onclose={() => (detail = null)} />
 {/if}
 
 <style>

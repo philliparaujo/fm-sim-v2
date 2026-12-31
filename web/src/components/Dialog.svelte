@@ -13,11 +13,16 @@
     label?: string;
     /** Widest it gets. */
     width?: string;
+    /**
+     * Pins the top edge where a dialog this tall would sit centered, so it
+     * stays put when what's inside changes height. The content scrolls itself.
+     */
+    pin?: string;
     /** On cream, like a card, instead of felt. */
     card?: boolean;
     children: Snippet;
   };
-  let { onclose, title = "", label = title, width = "58rem", card = false, children }: Props = $props();
+  let { onclose, title = "", label = title, width = "58rem", pin, card = false, children }: Props = $props();
 
   let el: HTMLDialogElement;
   onMount(() => {
@@ -37,6 +42,8 @@
   tabindex="-1"
   aria-label={label}
   style:--width={width}
+  class:pinned={pin !== undefined}
+  style:--pin={pin}
   oncancel={(e) => {
     e.preventDefault();
     onclose();
@@ -82,6 +89,23 @@
     display: flex;
     flex-direction: column;
     max-height: calc(100dvh - 2rem);
+  }
+  .pinned {
+    --top: max(1rem, calc((100dvh - var(--pin)) / 2));
+    margin-top: var(--top);
+  }
+  .pinned,
+  .pinned .frame {
+    max-height: calc(100dvh - var(--top) - 1rem);
+  }
+  .pinned .content {
+    overflow: hidden;
+  }
+  /* On a phone everything stacks, so it starts at the top. */
+  @media (max-width: 640px) {
+    .pinned {
+      --top: 1rem;
+    }
   }
   header {
     display: flex;
