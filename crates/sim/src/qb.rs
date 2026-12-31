@@ -227,11 +227,11 @@ const LEAD_STEPS: usize = 40;
 /// high at first, lowering as he holds it; lower still when hot or about to
 /// be hit; whatever is catchable when it's time to get rid of it.
 /// The average player's; each has his own (`Skills::open_bar`).
-pub(crate) const OPEN_EARLY: f32 = 3.0;
+pub(crate) const OPEN_EARLY: f32 = 2.2;
 const OPEN_DECAY: f32 = 0.4;
 const OPEN_LATE: f32 = 0.2;
 const OPEN_PRESSURED: f32 = 0.05;
-const OPEN_DESPERATE: f32 = -0.2;
+const OPEN_DESPERATE: f32 = 0.7;
 /// A throw longer than `DEEP_FROM` yards needs more room: `DEEP_NEED` ×
 /// the square of the extra yards ÷ `DEEP_CURVE`.
 const DEEP_FROM: f32 = 28.0;
@@ -240,15 +240,15 @@ const DEEP_CURVE: f32 = 12.0;
 /// it comes open, whatever his read.
 const SHOT_LOOK: f32 = 0.35;
 /// The average player's; each has his own (`Skills::deep_need`).
-pub(crate) const DEEP_NEED: f32 = 0.06;
+pub(crate) const DEEP_NEED: f32 = 0.065;
 /// How much tighter a window (yards) he throws into per unit of the
 /// receiver's `route` skill above 0.5, and how much more room he wants
 /// below it.
 const TRUST: f32 = 0.6;
 /// Down and distance (see the module header).
-const STICKS: f32 = 0.1;
+const STICKS: f32 = 0.15;
 const STICKS_SHORT: f32 = 8.0;
-const STICKS_DOWN: [f32; 4] = [0.25, 0.5, 1.0, 1.0];
+const STICKS_DOWN: [f32; 4] = [0.4, 0.6, 1.0, 1.0];
 /// Seconds to hit that count as pressured.
 const UNDER_FIRE: f32 = 0.8;
 /// About to be hit: the rush this many seconds more than his throwing
@@ -271,13 +271,13 @@ const HOT_CHECK: f32 = 0.5;
 pub(crate) const LATE: f32 = 4.0;
 /// Seconds into his reads before he'll check it down to a back (see the
 /// module header).
-const BACK_WAIT: f32 = 0.6;
+const BACK_WAIT: f32 = 0.4;
 /// A scramble lane must be clear to this far past the line (yards, before
 /// anyone can get to him).
 const SCRAMBLE_GAIN: f32 = 3.5;
 /// The odds he takes off per decision (ten a second) with a lane open and
 /// the rush on him, and how much a pure runner's go up.
-const SCRAMBLE_BASE: f32 = 0.085;
+const SCRAMBLE_BASE: f32 = 0.125;
 const SCRAMBLE_LEGS: f32 = 0.5;
 /// The odds without the rush on him, as a share of those, and the seconds
 /// into his reads before he'll think of it.

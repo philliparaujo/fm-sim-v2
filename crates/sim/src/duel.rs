@@ -117,7 +117,7 @@ const SLIP: f32 = 1.2;
 const POCKET: f32 = 0.25;
 /// A passer wrapped up this close (seconds) to releasing still gets it
 /// off.
-const DELIVER: f32 = 0.05;
+const DELIVER: f32 = 0.11;
 /// Seconds before a defender who missed can try again.
 /// The average player's; each has his own (`Skills::retry`).
 pub(crate) const RETRY: f32 = 0.8;

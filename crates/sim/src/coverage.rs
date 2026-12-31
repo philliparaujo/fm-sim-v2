@@ -62,7 +62,7 @@ const MAN_LEAD: (f32, f32) = (0.03, 1.15);
 const EYES_ON_HIM: f32 = 0.45;
 /// Underneath zones: how far ahead they play the receiver in the zone, and
 /// how far toward the QB from there (yards), into the throwing lane.
-const ZONE_LEAD: f32 = 0.6;
+const ZONE_LEAD: f32 = 0.5;
 const UNDERCUT: f32 = 1.0;
 /// Deep zones split the difference between where the threats will be this
 /// far ahead (seconds).
@@ -77,8 +77,8 @@ const TURN: f32 = 4.0;
 /// The average player's; each has his own (`Skills::close`).
 pub(crate) const CATCH_UP: f32 = 3.5;
 /// Trail depth over the receiver: with no help, and with deep help.
-const TRAIL_NO_HELP: f32 = 0.9;
-const TRAIL_HELP: f32 = 0.3;
+const TRAIL_NO_HELP: f32 = 1.35;
+const TRAIL_HELP: f32 = 0.6;
 /// Inside leverage, yards.
 const LEVERAGE: f32 = 1.0;
 /// A defender this close to his man at the snap presses him.

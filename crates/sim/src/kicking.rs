@@ -46,6 +46,8 @@
 //! - On punts the receiving line holds up the cover men at the snap, then
 //!   peels back to set up the return (`PEEL`). A kick returner fields the
 //!   ball on the move, starting `RUN_UP` yards deep.
+//! - A kickoff's cover men, who stood still until the ball came down, take
+//!   `KICKOFF_REACT` to get after the returner.
 //! - Return blockers pair off with the cover men when the return starts,
 //!   nearest first (`pair_blocks`).
 
@@ -66,7 +68,7 @@ const MID: f32 = FIELD_WIDTH / 2.0;
 /// kicks through the end zone, hang times he aims for, and the line past
 /// which a kick lands short of the landing zone (the receiving 20, as x).
 const KICKOFF_APPROACH: f32 = 0.7;
-const KICKOFF_DEEP: f32 = 0.25;
+const KICKOFF_DEEP: f32 = 0.2;
 const KICKOFF_HANG: (f32, f32) = (3.8, 4.3);
 const LANDING_ZONE_END: f32 = GOAL_DEFENSE + 20.0;
 /// Touchback spots: kickoffs in the air into the end zone, and everything
@@ -95,8 +97,8 @@ const FG_HEADROOM: f32 = 1.05;
 /// Goal posts: half the width between the uprights, the crossbar height.
 const UPRIGHT_HALF: f32 = 18.5 / 3.0 / 2.0;
 const CROSSBAR: f32 = 10.0 / 3.0;
-const BASE_SPREAD: f32 = 0.6;
-const EFFORT_SPREAD: f32 = 0.6;
+const BASE_SPREAD: f32 = 0.5;
+const EFFORT_SPREAD: f32 = 1.0;
 const SPEED_SPREAD: f32 = 0.015;
 const FG_BLOCK: f32 = 0.008;
 const FG_BLOCK_LONG: f32 = 0.0005;
@@ -118,6 +120,9 @@ const DOWN_RANGE: f32 = 1.0;
 const DOWN_SPEED: f32 = 3.0;
 const REST_WHISTLE: f32 = 1.0;
 const PEEL: f32 = 0.8;
+/// Seconds before a kickoff's cover men, who stood still until the ball
+/// came down, are after him.
+const KICKOFF_REACT: (f32, f32) = (0.65, 1.1);
 /// A kick returner fields the ball coming forward, from this many yards deep.
 const RUN_UP: f32 = 3.0;
 
@@ -621,7 +626,7 @@ fn launch(p: &mut Play) {
             let x = if deep {
                 p.rng.range(1.0, 7.0)
             } else {
-                p.rng.range(GOAL_DEFENSE + 2.0, GOAL_DEFENSE + 12.0)
+                p.rng.range(GOAL_DEFENSE + 1.0, GOAL_DEFENSE + 6.0)
             };
             let to = Vec3::new(x, MID + p.rng.range(-8.0, 8.0), REST_HEIGHT);
             let hang = p
@@ -912,8 +917,12 @@ fn start_return(p: &mut Play, r: usize) {
             p.job[i] = Job::Escort;
         }
     }
+    let react = match p.kick {
+        Some(k) if k.kind == KickKind::Kickoff => KICKOFF_REACT,
+        _ => (0.05, 0.3),
+    };
     for d in DEFENSE {
-        p.schedule(d, (0.05, 0.3), Job::Pursue);
+        p.schedule(d, react, Job::Pursue);
     }
     pair_blocks(p);
 }

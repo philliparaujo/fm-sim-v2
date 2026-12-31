@@ -1164,4 +1164,41 @@ Measured over 172 leagues of 32 teams (about 47,000 games). The table is from th
 
 Still off: yards per attempt, 20–29 yard throws, throwaways (2% against 4%), punts high and 4th-down tries low, returns, and records bunched too close to .500.
 
+### Phase 8 playtest fixes, round 21
+
+The rest of the gaps to the NFL from the round 20 simulation, except how the CPU drafts. The engine changed again, so top plays saved before the round no longer replay. Runs still load.
+
+- **4th downs** (`ep`): the expected-points table is measured again (`harness ep`), a little more aggression, coaches take the points in range (`TAKE_POINTS`) and shy from long kicks (`LONG_FG_COST`).
+- **Kicking** (`kicking::EFFORT_SPREAD`): kicks near a kicker's limit miss more.
+- **Returns** (`trench::KICKOFF_DRIFT`, `PUNT_DRIFT`, `kicking::KICKOFF_REACT`): longer kick returns, shorter punt returns.
+- **Pace** (`game::RUNOFF_NORMAL`, `HURRY_YARD`): fewer drives, and more teams try to score before the half.
+- **Passing** (`qb::OPEN_EARLY`, `OPEN_DESPERATE`, `STICKS`, `BACK_WAIT`, `coverage::TRAIL_*`): tighter windows on the early reads, more balls thrown away, some deep routes break deeper, and more bubble and tunnel screens.
+- **Red zone** (`game::DIG_IN_*`, `calling::CLOSE_IN`): fewer touchdown passes and more runs close in.
+- **Ratings**: a rush counter now gains ground (`trench::COUNTER`), so Rush Plan does something; Gunslinger's effect is smaller and close to neutral; tight end OVR leans on speed and acceleration, which is what helped on the field.
+- **Top plays** (`saved`): smaller late-game factors, yards count up to 80, and more for a pick-six, a long field goal, and a winning kick or takeaway (`CLUTCH`).
+
+Measured over 24 leagues of 32 teams (6,528 games). NFL is 2023–25.
+
+| | Before | After | NFL |
+|---|---|---|---|
+| Spread of win rates (SD) | 0.160 | 0.155 | .194 |
+| Points per team | 22.3 | 21.6 | 22.6 |
+| Yards per attempt | 6.89 | 7.21 | 7.06 |
+| Interception % | 2.45 | 2.36 | 2.24 |
+| Sack % | 6.9 | 7.1 | 6.97 |
+| Yards per carry | 4.33 | 4.34 | 4.33 |
+| Yards after catch | 4.96 | 5.19 | 5.22 |
+| Targets behind the line % | 14.6 | 16.0 | 18.2 |
+| Targets 20+ yards % | 8.7 | 11.0 | 11.5 |
+| Red-zone TD % | 59.9 | 56.2 | 55.5 |
+| Drives | 11.7 | 10.9 | 10.8 |
+| Punts | 4.5 | 3.8 | 3.8 |
+| 4th-down tries | 1.2 | 1.5 | 1.5 |
+| Field goal tries | 2.0 | 1.9 | 2.0 |
+| Throwaway % | 2.0 | 3.1 | 4.0 |
+| Punt return yards | 13.6 | 10.5 | 9.9 |
+| Kick return yards | 21.6 | 23.4 | 25.9 |
+
+Still off: kick returns are short, throwaways and throws behind the line are low, deep balls complete a little too often, and the passer gets rid of it a little fast (2.44 s against 2.65). Records stay bunched closer to .500 than the NFL's on purpose: every team starts at equal strength (D9). Starting teams about 2.5 OVR apart (σ) gave 0.180, and was dropped. Tight end ratings now matter about as much as their OVR weight says.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

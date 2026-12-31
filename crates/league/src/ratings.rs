@@ -856,11 +856,14 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
             (Spc, 1.0),
         ],
         Position::Te => &[
+            // By what each is worth on the field: he gets open by running
+            // away from linebackers.
+            (Spd, 3.0),
+            (Acc, 2.0),
             (Cth, 2.0),
-            (Rte, 2.0),
             (Rbk, 2.0),
+            (Rte, 1.0),
             (Pbk, 1.0),
-            (Spd, 1.0),
             (Str, 1.0),
             (Cit, 1.0),
         ],
@@ -1328,8 +1331,8 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
         anticipate: near(avg.anticipate, Ant, 0.75),
         read_time: near(avg.read_time, Pro, -0.4),
         // A gunslinger throws into tighter windows, deep ones most.
-        open_bar: near(avg.open_bar, Gun, -0.4),
-        deep_need: near(avg.deep_need, Gun, -0.6),
+        open_bar: near(avg.open_bar, Gun, -0.2),
+        deep_need: near(avg.deep_need, Gun, -0.2),
         nerves: near(avg.nerves, Cmp, -0.8),
         extend: near(avg.extend, Imp, 0.5),
         late: near(avg.late, Ppt, 0.25),

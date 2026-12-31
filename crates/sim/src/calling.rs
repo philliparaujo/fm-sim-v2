@@ -75,6 +75,8 @@ use crate::playbook::{
 use crate::rng::Pcg32;
 use crate::skills::Profile;
 
+/// From here in (yards from its own goal line) the offense runs more.
+const CLOSE_IN: f32 = 88.0;
 const PRIOR: f32 = 0.45;
 const PRIOR_WEIGHT: f32 = 4.0;
 const MEMORY_PULL: f32 = 3.0;
@@ -770,7 +772,9 @@ fn pass_share(base: f32, s: &CallSituation) -> f32 {
         _ => 0.35,
     };
     if s.yard >= 97.0 {
-        p -= 0.2;
+        p -= 0.25;
+    } else if s.yard >= CLOSE_IN {
+        p -= 0.1;
     }
     let late = s.period >= 4 && s.clock <= 300.0;
     if s.hurry || (late && s.lead < 0) {

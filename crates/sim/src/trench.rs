@@ -20,7 +20,7 @@
 //! - Pass rush moves: speed rush, bull rush, rip, swim, spin. A rusher
 //!   starts with one that suits him and where he lines up, and switches to
 //!   a counter when it stalls (`edge` falls `STALL` below its best for the
-//!   move).
+//!   move), which gains him `COUNTER`.
 //! - The pocket collapses: every engaged rusher drives his blocker back
 //!   toward the QB at `ADVANCE` yards/s, a bull rusher faster by
 //!   `BULL_PUSH` × his power advantage. As `edge` grows the rusher works
@@ -41,7 +41,7 @@
 //!   the line than his set depth (`SET_TACKLE`, `SET_INSIDE`). In a draw's
 //!   set he takes the rusher's inside and rides him upfield instead.
 //! - Run blocks use the same contest with `shed` against `run_block`
-//!   (`RUN_DRIFT`, `KICK_DRIFT`, `RUN_SPREAD`). A defender sheds faster when the ball
+//!   (`RUN_DRIFT`, `KICKOFF_DRIFT`, `PUNT_DRIFT`, `RUN_SPREAD`). A defender sheds faster when the ball
 //!   carrier comes near him (`NEAR_BALL`). The run blocker comes off the
 //!   ball faster than the defender holds his spot (`FIRE` over `HOLD`), and
 //!   faster again while he's winning (`DRIVE`). A defender losing a run
@@ -53,6 +53,7 @@
 //! Tuning knobs are the constants below; player knobs are the trench skills
 //! in [`crate::skills::Skills`].
 
+use crate::kicking::KickKind;
 use crate::math::{Vec2, side_sign};
 use crate::personnel::Role;
 use crate::play::{BlockKind, Job, Phase, Play};
@@ -60,7 +61,7 @@ use crate::playbook::RunScheme;
 use crate::players::{DEFENSE, Goal, Position, Side};
 
 /// Mean `edge` gain per rep at even skill, and per unit of skill advantage.
-const DRIFT: f32 = 0.038;
+const DRIFT: f32 = 0.028;
 const SKILL: f32 = 0.12;
 /// How fast a pass rusher's advantage in skill flattens out ([`soft`]).
 const SOFT: f32 = 2.0;
@@ -93,6 +94,8 @@ pub(crate) const CHIP: f32 = 0.35;
 /// The average player's; each has his own (`Skills::counter`).
 pub(crate) const STALL: f32 = 0.2;
 const STALL_REPS: u8 = 5;
+/// What a counter gains him: the blocker is set for the first move.
+const COUNTER: f32 = 0.15;
 /// How fast an engaged rusher drives his blocker toward the QB (yards/s):
 /// everyone a little, a bull rusher more for each unit of advantage.
 /// The average player's; each has his own (`Skills::anchor`).
@@ -121,10 +124,12 @@ const SET_ABSORB: f32 = 0.9;
 /// The average player's; each has his own (`Skills::mirror_lead`).
 pub(crate) const MIRROR_LEAD: f32 = 0.25;
 /// Run blocks.
-const RUN_DRIFT: f32 = -0.068;
-/// Blocks on a kick, in the open field, are harder to hold.
-const KICK_DRIFT: f32 = -0.01;
-const RUN_SPREAD: f32 = 0.2;
+const RUN_DRIFT: f32 = -0.094;
+/// Blocks on a kick, in the open field, are harder to hold: on a punt,
+/// whose cover men have a running start, most of all.
+const KICKOFF_DRIFT: f32 = -0.07;
+const PUNT_DRIFT: f32 = 0.07;
+const RUN_SPREAD: f32 = 0.23;
 /// Per unit of the physical advantage in a run block (mass and strength):
 /// big bodies are hard to move.
 const RUN_PHYS: f32 = 0.32;
@@ -316,10 +321,10 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
             }
             mean + spread * p.rng.normal()
         } else {
-            let drift = if p.setup.kick.is_some() {
-                KICK_DRIFT
-            } else {
-                RUN_DRIFT
+            let drift = match p.setup.kick {
+                Some(KickKind::Punt) => PUNT_DRIFT,
+                Some(_) => KICKOFF_DRIFT,
+                None => RUN_DRIFT,
             };
             let mut mean = drift + SKILL * (sk_d.shed - sk_b.run_block) + RUN_PHYS * force;
             if let Some(h) = p.holder
@@ -341,6 +346,7 @@ pub(crate) fn reps(p: &mut Play) -> Vec<usize> {
         if c.pass && c.reps >= STALL_REPS && c.edge < c.best - sk_d.counter {
             let inside = p.players.position[d] == Position::Dl;
             c.mv = c.mv.counter(inside && p.rng.chance(0.5));
+            c.edge = (c.edge + COUNTER).min(0.95);
             c.best = c.edge;
             c.reps = 0;
         }

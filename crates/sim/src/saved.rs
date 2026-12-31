@@ -15,14 +15,16 @@
 //! both), the moves and broken tackles that beat a defender, and how long a
 //! scrimmage play stayed alive; all scaled up a little when the game is
 //! close late, and again for a play that ties it, takes the lead, or takes
-//! the ball from a team trying to. The screens show it as the play's points. A game keeps its
+//! the ball from a team trying to. In the last two minutes or overtime a
+//! kick or a takeaway that does it gets a bonus (`CLUTCH`), so a winning
+//! field goal can make the list. The screens show it as the play's points. A game keeps its
 //! best `KEEP` plays rated at least `MIN_RATING` (`Game::saved`, when the
 //! game's `highlights` config is on).
 //!
 //! Tuning knobs: the rating's weights (`PER_YARD`,
 //! `PER_BIG_YARD`, `BIG_GAIN`, `BIG_ENOUGH`, `RETURN`, `FOURTH_DOWN`, `TOUCHDOWN`, `SCORE`,
-//! `TAKEAWAY`, `POINTS_OFF`, `SACK`, `ESCAPE`, `BROKE_FREE`, `LONG_PLAY`, `PER_SECOND`,
-//! `MAX_SECONDS`), its late-game factors (`CLOSE`, `CLOSE_MARGIN`, `LEAD_CHANGE`, `TWO_MINUTE`), `MIN_RATING` and `KEEP`.
+//! `TAKEAWAY`, `POINTS_OFF`, `PICK_SIX`, `PER_KICK_YARD`, `LONG_KICK`, `SACK`, `ESCAPE`, `BROKE_FREE`, `LONG_PLAY`, `PER_SECOND`,
+//! `MAX_SECONDS`), its late-game factors (`CLOSE`, `CLOSE_MARGIN`, `LEAD_CHANGE`, `TWO_MINUTE`, `CLUTCH`), `MIN_RATING` and `KEEP`.
 
 use serde::{Deserialize, Serialize};
 
@@ -44,9 +46,9 @@ const PER_YARD: f32 = 0.5;
 /// behind.
 const PER_BIG_YARD: f32 = 0.5;
 const BIG_GAIN: f32 = 20.0;
-const BIG_ENOUGH: f32 = 55.0;
+const BIG_ENOUGH: f32 = 80.0;
 /// A kick returner's yards count this much (he starts with room to run).
-const RETURN: f32 = 0.5;
+const RETURN: f32 = 0.58;
 /// On top of its yards: enough that a touchdown of 20 yards or so beats a
 /// takeaway in the open field, and one from inside the 10 makes the list
 /// (a 1-yard plunge still doesn't, on its own).
@@ -70,22 +72,32 @@ const LONG_PLAY: f32 = 4.0;
 const MAX_SECONDS: f32 = 8.0;
 /// The 4th quarter or overtime with the margin at the snap within
 /// `CLOSE_MARGIN`.
-const CLOSE: f32 = 1.2;
+const CLOSE: f32 = 1.04;
 const CLOSE_MARGIN: i32 = 8;
 /// A play that ties the game or puts the team ahead, late and close.
-const LEAD_CHANGE: f32 = 1.15;
+const LEAD_CHANGE: f32 = 1.05;
 /// The last two minutes of the 4th quarter or overtime, close.
-const TWO_MINUTE: f32 = 1.05;
+const TWO_MINUTE: f32 = 1.03;
+/// A kick or a takeaway that ties it, wins it or saves it in the last two
+/// minutes or overtime (a touchdown has its points already), on top.
+const CLUTCH: f32 = 25.0;
+/// A takeaway run back for a touchdown, on top of both.
+const PICK_SIX: f32 = 22.0;
+/// Each yard of a field goal past `LONG_KICK`.
+const PER_KICK_YARD: f32 = 1.0;
+const LONG_KICK: f32 = 35.0;
 pub const MIN_RATING: f32 = 15.0;
 pub const KEEP: usize = 3;
 
 /// How good `r` was to watch (0 for kneels, spikes and tries).
-pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
+/// `kick` is a field goal's length.
+pub fn rating(r: &PlayRecord, events: &[Event], kick: f32) -> f32 {
     let try_play = r.situation == "Try" || r.situation == TWO_POINT_LABEL;
     if try_play || matches!(r.kind, PlayKind::Kneel | PlayKind::Spike) {
         return 0.0;
     }
     let points = |t: usize| i32::from(r.score[t]) - i32::from(r.before[t]);
+    let scored = points(0).max(points(1));
     let mut v = 0.0;
     let scrimmage = matches!(r.kind, PlayKind::Pass | PlayKind::Run);
     // A kick's yards are the run back.
@@ -104,6 +116,7 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
     for t in 0..2 {
         v += match points(t) {
             p if p >= 6 => TOUCHDOWN,
+            3 => SCORE + PER_KICK_YARD * (kick - LONG_KICK).max(0.0),
             p if p > 0 => SCORE,
             _ => 0.0,
         };
@@ -122,6 +135,9 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
         v += TAKEAWAY;
         if red_zone {
             v += POINTS_OFF;
+        }
+        if scored == 6 {
+            v += PICK_SIX;
         }
     }
     if r.outcome == Outcome::Sack || strip {
@@ -156,10 +172,14 @@ pub fn rating(r: &PlayRecord, events: &[Event]) -> f32 {
         // A takeaway from a team that was behind or tied: it kept the lead.
         let offense_margin = if r.team == 0 { margin } else { -margin };
         let saved = r.turnover && offense_margin <= 0;
+        let last = r.period > 4 || r.seconds <= TWO_MINUTES;
         if changed || saved {
             v *= LEAD_CHANGE;
+            if last && scored < 6 {
+                v += CLUTCH;
+            }
         }
-        if r.seconds <= TWO_MINUTES {
+        if last {
             v *= TWO_MINUTE;
         }
     }
@@ -508,10 +528,10 @@ mod tests {
         let events = [ev(EventKind::Fumble { carrier: 0, by: 12 })];
         let run = record(PlayKind::Run, Outcome::Tackle, 45.0, 30.0);
         assert!(
-            rating(&strip, &events) > rating(&run, &[]),
+            rating(&strip, &events, 0.0) > rating(&run, &[], 0.0),
             "{} vs {}",
-            rating(&strip, &events),
-            rating(&run, &[])
+            rating(&strip, &events, 0.0),
+            rating(&run, &[], 0.0)
         );
     }
 
@@ -522,14 +542,14 @@ mod tests {
         let mut pick = record(PlayKind::Pass, Outcome::Interception, 0.0, 50.0);
         pick.turnover = true;
         assert!(
-            rating(&td, &[]) > rating(&pick, &[]),
+            rating(&td, &[], 0.0) > rating(&pick, &[], 0.0),
             "{} vs {}",
-            rating(&td, &[]),
-            rating(&pick, &[])
+            rating(&td, &[], 0.0),
+            rating(&pick, &[], 0.0)
         );
         let mut short = record(PlayKind::Run, Outcome::Touchdown, 3.0, 97.0);
         short.score = [10, 13];
-        assert!(rating(&short, &[]) >= MIN_RATING);
+        assert!(rating(&short, &[], 0.0) >= MIN_RATING);
     }
 
     #[test]
@@ -539,13 +559,16 @@ mod tests {
             kind: EventKind::Fumble { carrier: 0, by: 12 },
         };
         let run = record(PlayKind::Run, Outcome::Tackle, 30.0, 30.0);
-        let long = rating(&run, &[ev(300)]);
+        let long = rating(&run, &[ev(300)], 0.0);
         let mut clutch = run.clone();
         clutch.period = 4;
         clutch.seconds = 60.0;
-        assert!(rating(&clutch, &[ev(90)]) > rating(&run, &[ev(90)]));
-        assert!(long > rating(&clutch, &[ev(90)]));
-        assert_eq!(rating(&run, &[ev(3000)]), 20.0 + PER_SECOND * MAX_SECONDS);
+        assert!(rating(&clutch, &[ev(90)], 0.0) > rating(&run, &[ev(90)], 0.0));
+        assert!(long > rating(&clutch, &[ev(90)], 0.0));
+        assert_eq!(
+            rating(&run, &[ev(3000)], 0.0),
+            20.0 + PER_SECOND * MAX_SECONDS
+        );
     }
 
     #[test]

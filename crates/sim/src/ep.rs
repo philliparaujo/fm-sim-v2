@@ -13,6 +13,8 @@
 //! - Field goal: 3 less the opponent's drive after the kickoff when it's
 //!   good; when it's not, the opponent's 1st down at the spot of the kick
 //!   or the 20.
+//!   Coaches like to come away with points (`TAKE_POINTS`) but not to try
+//!   long ones (`LONG_FG`, `LONG_FG_COST`).
 //! - The team's aggressiveness (0–1) adds `(aggression − ½) × AGGRESSION`
 //!   points to going for it.
 
@@ -28,7 +30,14 @@ const PUNT_NET: f32 = 41.0;
 const PUNT_FLOOR: f32 = 12.0;
 /// Where the opponent starts after a kickoff, on average.
 pub const AFTER_KICKOFF: f32 = 30.0;
-const AGGRESSION: f32 = 4.0;
+const AGGRESSION: f32 = 2.7;
+/// But they like to come away with points: a field goal is worth this much
+/// more to them than the table says.
+const TAKE_POINTS: f32 = 0.35;
+/// Coaches don't like long field goals: each yard past `LONG_FG` (from the
+/// kick) costs one this many points.
+const LONG_FG: f32 = 52.0;
+const LONG_FG_COST: f32 = 0.06;
 
 /// Expected points of a 1st down at `yard` (from the offense's own goal).
 pub fn first_down(yard: f32) -> f32 {
@@ -71,7 +80,9 @@ impl FourthDownValues {
         let go = p * made - (1.0 - p) * first_down(100.0 - yard) + (aggression - 0.5) * AGGRESSION;
         let punt = -first_down((100.0 - yard - PUNT_NET).clamp(PUNT_FLOOR, 99.0));
         let field_goal = (fg > 0.05).then(|| {
-            fg * (3.0 - after_kickoff) - (1.0 - fg) * first_down((107.0 - yard).max(20.0))
+            fg * (3.0 - after_kickoff + TAKE_POINTS)
+                - (1.0 - fg) * first_down((107.0 - yard).max(20.0))
+                - LONG_FG_COST * (117.0 - yard - LONG_FG).max(0.0)
         });
         Self {
             go,

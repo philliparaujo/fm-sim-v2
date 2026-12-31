@@ -91,9 +91,12 @@ const OOB_STOPS_Q2: f32 = 120.0;
 const OOB_STOPS_Q4: f32 = 300.0;
 const TIMEOUTS: u8 = 3;
 const OT_TIMEOUTS: u8 = 2;
-const RUNOFF_NORMAL: (f32, f32) = (35.0, 39.0);
+/// In the last two minutes of the half a team this far out from its own
+/// goal line hurries to score.
+const HURRY_YARD: f32 = 22.0;
+const RUNOFF_NORMAL: (f32, f32) = (37.0, 40.0);
 const RUNOFF_HURRY: (f32, f32) = (11.0, 17.0);
-const RUNOFF_MILK: (f32, f32) = (36.0, 40.0);
+const RUNOFF_MILK: (f32, f32) = (38.0, 40.0);
 const RUNOFF_SPIKE: (f32, f32) = (6.0, 10.0);
 const READY_DELAY: f32 = 8.0;
 /// Kneeling out the first half: this many seconds or less left after the
@@ -132,8 +135,8 @@ const VISIT_READ: f32 = 0.05;
 /// (from the offense's own goal line) the defense comes to read plays and
 /// breaks this share quicker, and sheds run blocks this much better.
 const SHORT_FIELD: (f32, f32) = (78.0, 94.0);
-const DIG_IN_READ: f32 = 0.4;
-const DIG_IN_SHED: f32 = 0.2;
+const DIG_IN_READ: f32 = 0.85;
+const DIG_IN_SHED: f32 = 0.1;
 const MID: f32 = FIELD_WIDTH / 2.0;
 /// The situation shown for a 2-point try.
 pub const TWO_POINT_LABEL: &str = "2-point try";
@@ -1171,7 +1174,7 @@ impl Game {
         if (self.period >= 4 && lead > 0) || kneeling_out {
             Pace::Milk
         } else if (late_game && lead <= 0)
-            || (self.period == 2 && self.clock <= TWO_MINUTES && self.downs.yard >= 30.0)
+            || (self.period == 2 && self.clock <= TWO_MINUTES && self.downs.yard >= HURRY_YARD)
         {
             Pace::Hurry
         } else {
@@ -1515,7 +1518,7 @@ impl Game {
         });
         if let (Some((index, setup)), Some(board)) = (self.snap.take(), board) {
             let record = self.log.last().expect("just logged").clone();
-            let rating = saved::rating(&record, &play.events);
+            let rating = saved::rating(&record, &play.events, r.kick.map_or(0.0, |k| k.distance));
             if rating >= saved::MIN_RATING {
                 let s = SavedPlay::new(self.seed, index, &setup, board, record, rating);
                 saved::keep(&mut self.saved, s);
