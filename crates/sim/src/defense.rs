@@ -45,13 +45,19 @@ const MUG: (f32, f32, f32) = (1.4, 0.7, 1.9);
 /// The 5-2: tackles' yards either side (over the guards), and how far
 /// outside the strong end the walked-up linebacker sets.
 const FIVE_TWO: (f32, f32) = (1.4, 2.0);
+/// The 4-3's linebackers: their depth (the others' is `BACKERS`), and the
+/// yards to the strong side of the strong, middle and weak ones, spread
+/// over the gaps. Any closer and blockers get to them before they've read
+/// the run; in this spot three of them hold runs to about 0.4 yards less
+/// than nickel does, and give up about that much more a dropback to three
+/// receivers (`harness fronts`).
+const BASE: (f32, [f32; 3]) = (5.0, [4.0, -0.5, -3.5]);
+const BACKERS: f32 = 4.5;
+/// The strong safety's depth and yards to the strong side in the run fronts
+/// (4-3, 5-2), when one safety is high and he's the eighth man in the box.
+const IN_THE_BOX: (f32, f32) = (7.0, 2.0);
 /// The 5-3 goal line: tackles' yards either side of the nose (the B
 /// gaps), and the linebackers' depth and spacing.
-/// The run fronts (4-3, 5-2) crowded up: the linebackers' depth, and their
-/// spacing as a share of the usual; and the strong safety's depth and yards
-/// to the strong side when he's the eighth man in the box.
-const CROWD: (f32, f32) = (3.9, 0.85);
-const IN_THE_BOX: (f32, f32) = (5.5, 5.5);
 const GOAL_LINE: (f32, f32, f32) = (2.2, 3.0, 3.5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -174,10 +180,8 @@ pub fn align(
     let mut slots = slot_targets.iter();
 
     let package = call.package;
-    // The run fronts crowd the line: linebackers closer and tighter, and
-    // with one safety high the other one down in the box.
-    let crowd = matches!(package, DefPackage::Base | DefPackage::FiveTwo);
-    let (backer, tight) = if crowd { CROWD } else { (4.5, 1.0) };
+    // The run fronts bring the other safety down when one is high.
+    let run_front = matches!(package, DefPackage::Base | DefPackage::FiveTwo);
     let mut spots = [Vec2::ZERO; 11];
     for (k, &role) in roles.iter().enumerate() {
         let jitter = rng.range(-0.3, 0.3);
@@ -206,27 +210,22 @@ pub fn align(
             (DefPackage::GoalLine, Role::Wlb) => at(GOAL_LINE.1, ball_y - s * GOAL_LINE.2 + jitter),
             (DefPackage::FiveTwo, Role::Mlb) => at(4.5, ball_y + s * 1.5 + jitter),
             (DefPackage::FiveTwo, Role::Wlb) => at(4.5, ball_y - s * 1.5 + jitter),
+            (DefPackage::Base, Role::Slb) => at(BASE.0, ball_y + s * BASE.1[0] + jitter),
+            (DefPackage::Base, Role::Mlb) => at(BASE.0, ball_y + s * BASE.1[1] + jitter),
+            (DefPackage::Base, Role::Wlb) => at(BASE.0, ball_y + s * BASE.1[2] + jitter),
             (_, Role::DeL) => at(1.0, read.line_ends[0] - 1.3),
             (_, Role::DeR) => at(1.0, read.line_ends[1] + 1.3),
             (_, Role::DtL) => at(1.0, ball_y - if s > 0.0 { 0.6 } else { 2.0 }),
             (_, Role::DtR) => at(1.0, ball_y + if s > 0.0 { 2.0 } else { 0.6 }),
-            (_, Role::Slb) => at(backer, ball_y + s * 4.0 * tight + jitter),
             (_, Role::Mlb) => {
                 let shade = if package == DefPackage::Nickel {
                     1.8
                 } else {
                     0.5
                 };
-                at(backer, ball_y + s * shade + jitter)
+                at(BACKERS, ball_y + s * shade + jitter)
             }
-            (_, Role::Wlb) => {
-                let shade = if package == DefPackage::Nickel {
-                    2.2
-                } else {
-                    3.5
-                };
-                at(backer, ball_y - s * shade * tight + jitter)
-            }
+            (_, Role::Wlb) => at(BACKERS, ball_y - s * 2.2 + jitter),
             (_, Role::Cb1 | Role::Cb2) => {
                 let side = usize::from(role == Role::Cb2);
                 let rec = read.sides[side].first().map_or_else(
@@ -243,7 +242,7 @@ pub fn align(
                 }
                 None => at(5.0, ball_y + s * 6.0),
             },
-            (_, Role::Ss) if crowd && !coverage.is_man() && !two_high(coverage) => {
+            (_, Role::Ss) if run_front && !coverage.is_man() && !two_high(coverage) => {
                 at(IN_THE_BOX.0, ball_y + s * IN_THE_BOX.1)
             }
             (_, Role::Fs | Role::Ss) => safety_spot(role, coverage, s, los_x, ball_y),

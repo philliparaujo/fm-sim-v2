@@ -1,14 +1,15 @@
 <script lang="ts">
   // The playoff bracket, a column for each round: games played (click one
-  // for its box score), each team with its seed and its season's record, this round's still to play with the seeds resting,
-  // and the champion under the final.
-  import { after, parse, record, upcoming, type Score, type Session } from "../lib/league";
+  // for its box score), each team with its seed and its season's record, this round's still to play (with the score of one
+  // already simmed or watched) and the seeds resting, and the champion under the final.
+  import { after, parse, record, upcoming, type GameResult, type PendingWeek, type Score, type Session } from "../lib/league";
   import TeamTag from "./TeamTag.svelte";
 
   type Props = {
     session: Session;
     rev: number;
-    onopen: (game: number) => void;
+    /** A game's box score: its place in the results, or one played ahead of its week. */
+    onopen: (game: number | GameResult) => void;
     /** Narrow columns: teams by their letters. */
     compact?: boolean;
     /** The champion under the final. */
@@ -21,39 +22,42 @@
   const bracket = $derived(st.roundLabels.map((_, round) => games.filter(([s]) => s[1] === round)));
   /** The round being played: its games [home, away], and the seeds resting. */
   const next = $derived(st.stage === "Playoffs" ? after(rev, () => upcoming(session)) : []);
+  /** Those already played, by home team. */
+  const ahead = $derived(after(rev, () => {
+    const p = parse<PendingWeek>(session.league.pendingWeek());
+    return new Map((p?.shown ?? []).map((g) => [p?.games[g.game][0], g]));
+  }));
   const resting = $derived(st.alive.filter((t) => st.stage === "Playoffs" && !next.some((g) => g.includes(t))));
 </script>
 
 {#snippet rec(team: number)}<span class="muted rec">{record(session.teams[team].record)}</span>{/snippet}
+
+{#snippet sides(home: number, away: number, score: [number, number] | null)}
+  {#each [[away, score?.[1], score?.[0]], [home, score?.[0], score?.[1]]] as const as [team, pts, other] (team)}
+    <span class="mside" class:won={score && (pts ?? 0) > (other ?? 0)} class:me={team === session.human}>
+      <span class="muted seed">{session.seedOf(team)}</span>
+      <TeamTag team={session.teams[team]} name={!compact} />
+      {@render rec(team)}
+      {#if score}<b>{pts}</b>{/if}
+    </span>
+  {/each}
+{/snippet}
 
 <div class="bracket" class:compact>
   {#each bracket as games, round (round)}
     <section class="felt-panel">
       <h3 class="bc">{st.roundLabels[round]}</h3>
       {#each games as [s, i] (i)}
-        {@const winner = s[4][0] > s[4][1] ? s[2] : s[3]}
-        <button class="matchup" onclick={() => onopen(i)} title="Box score">
-          {#each [[s[3], s[4][1]], [s[2], s[4][0]]] as [team, pts] (team)}
-            <span class="mside" class:won={team === winner} class:me={team === session.human}>
-              <span class="muted seed">{session.seedOf(team)}</span>
-              <TeamTag team={session.teams[team]} name={!compact} />
-              {@render rec(team)}
-              <b>{pts}</b>
-            </span>
-          {/each}
-        </button>
+        <button class="matchup" onclick={() => onopen(i)} title="Box score">{@render sides(s[2], s[3], s[4])}</button>
       {:else}
         {#if round === st.playoffRound}
           {#each next as [home, away] (home)}
-            <div class="matchup pending">
-              {#each [away, home] as team (team)}
-                <span class="mside" class:me={team === session.human}>
-                  <span class="muted seed">{session.seedOf(team)}</span>
-                  <TeamTag team={session.teams[team]} name={!compact} />
-                  {@render rec(team)}
-                </span>
-              {/each}
-            </div>
+            {@const g = ahead.get(home)}
+            {#if g}
+              <button class="matchup" onclick={() => onopen(parse<GameResult>(session.league.simGame(g.game)))} title="Box score">{@render sides(home, away, g.score)}</button>
+            {:else}
+              <div class="matchup pending">{@render sides(home, away, null)}</div>
+            {/if}
           {/each}
           {#each resting as team (team)}
             <p class="bye"><span class="muted seed">{session.seedOf(team)}</span> <TeamTag team={session.teams[team]} name={!compact} /> {@render rec(team)} <span class="muted">bye</span></p>

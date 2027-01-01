@@ -170,6 +170,11 @@ pub struct Run {
     /// and the season's (`SEASON_PLAYS`), best first.
     #[serde(default)]
     pub plays: Vec<WeekPlay>,
+    /// This week's games already played for [`Run::sim_game`], by their keys,
+    /// so that finishing the week needn't play them again (it would get the
+    /// same result): never saved.
+    #[serde(skip)]
+    pub played: Vec<(u64, BoxScore)>,
     /// CPU teams told to always or never game-plan, by team (the staff's
     /// rule for the rest): for `harness gameplan`, never saved.
     #[serde(skip)]
@@ -185,7 +190,7 @@ pub struct WeekPlay {
     pub label: String,
     pub home: usize,
     pub away: usize,
-    /// The team with the ball (on a kick, the kicking team).
+    /// The team that made the play (`PlayRecord::by`).
     pub team: usize,
     pub play: SavedPlay,
 }
@@ -208,6 +213,19 @@ pub struct Pending {
     /// The human team's practice.
     #[serde(default)]
     pub report: Option<PracticeReport>,
+    /// Other teams' games the user has simmed or watched already
+    /// ([`Run::sim_game`]). They count when the week is finished.
+    #[serde(default)]
+    pub shown: Vec<Shown>,
+}
+
+/// A game of the started week whose result the user has seen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shown {
+    /// Its place in [`Pending::games`].
+    pub game: usize,
+    pub score: [u16; 2],
+    pub periods: u8,
 }
 
 /// The human team's last week ([`Run::last_week`]).
@@ -301,6 +319,7 @@ impl Run {
             pending: None,
             practiced: None,
             plays: Vec::new(),
+            played: Vec::new(),
             game_plans: Vec::new(),
         }
     }
@@ -769,6 +788,7 @@ impl Run {
             blitz: c(tendencies.blitz),
             man: c(tendencies.man),
             two_high: c(tendencies.two_high),
+            base: c(tendencies.base),
             qb_run: tendencies.qb_run.map(|x| x.clamp(0.0, 1.0)),
             qb_watch: tendencies.qb_watch.map(|x| x.clamp(0.0, 1.0)),
         };
@@ -948,8 +968,39 @@ impl Run {
             label,
             sitting,
             report,
+            shown: Vec::new(),
         });
         Ok(())
+    }
+
+    /// Plays game `k` of the week now, and shows its box score: any game but
+    /// the human team's. The week records this same result when it's
+    /// finished. Starts the week if it hasn't been.
+    pub fn sim_game(&mut self, k: usize) -> Result<GameResult, String> {
+        self.start_week()?;
+        let pending = self.pending.as_ref().expect("just started");
+        let &(home, away) = pending.games.get(k).ok_or("no such game this week")?;
+        if self.human_game_index(&pending.games) == Some(k) {
+            return Err("that's your team's game".into());
+        }
+        let (round, key) = (pending.round, pending.key_base + k as u64);
+        let b = match self.played.iter().find(|p| p.0 == key) {
+            Some((_, b)) => b.clone(),
+            None => {
+                let b = self.box_score(home, away, round, key);
+                self.played.push((key, b.clone()));
+                b
+            }
+        };
+        let pending = self.pending.as_mut().expect("just started");
+        if pending.shown.iter().all(|s| s.game != k) {
+            pending.shown.push(Shown {
+                game: k,
+                score: b.score,
+                periods: b.periods,
+            });
+        }
+        Ok(self.result(home, away, round, self.game_seed(key), b))
     }
 
     /// The human team's starters hurt in this week's practice, each with
@@ -1019,17 +1070,22 @@ impl Run {
             label,
             sitting,
             report,
+            shown: _,
         } = self.pending.take().expect("started above");
         self.practiced = report;
         let human = self.human_game_index(&games);
         let mut watched = watched;
+        let mut played = std::mem::take(&mut self.played);
         let mut indices = Vec::new();
         let mut best: Vec<WeekPlay> = Vec::new();
         for (k, &(home, away)) in games.iter().enumerate() {
             let key = key_base + k as u64;
             let b = match watched.take_if(|_| Some(k) == human) {
                 Some(b) => b,
-                None => self.box_score(home, away, round, key),
+                None => match played.iter().position(|p| p.0 == key) {
+                    Some(i) => played.swap_remove(i).1,
+                    None => self.box_score(home, away, round, key),
+                },
             };
             let seed = self.game_seed(key);
             best.extend(b.saved.iter().map(|s| WeekPlay {
@@ -1038,7 +1094,7 @@ impl Run {
                 label: label.clone(),
                 home,
                 away,
-                team: [home, away][s.record.team.min(1)],
+                team: [home, away][s.record.by.unwrap_or(s.record.team).min(1)],
                 play: s.clone(),
             }));
             indices.push(self.results.len());
@@ -1279,6 +1335,8 @@ impl Run {
         let by_rating = |a: &WeekPlay, b: &WeekPlay| b.play.rating.total_cmp(&a.play.rating);
         week.sort_by(by_rating);
         week.truncate(WEEK_PLAYS);
+        // Plays an older engine saved can't be watched any more.
+        self.plays.retain(|p| p.play.engine == sim::saved::ENGINE);
         let mut all: Vec<WeekPlay> = self.plays.drain(..).chain(week.iter().cloned()).collect();
         all.sort_by(by_rating);
         let mut kept: Vec<WeekPlay> = all.iter().take(SEASON_PLAYS).cloned().collect();
@@ -2041,6 +2099,29 @@ mod tests {
         assert!(run.set_position(0, ot, "OL").is_err());
         let theirs = run.roster(1)[0].id;
         assert!(run.set_position(0, theirs, "QB").is_err());
+    }
+
+    #[test]
+    fn a_game_simmed_ahead_is_the_one_the_week_records() {
+        let mut run = Run::new(14, Some(2));
+        run.auto_draft();
+        let mut plain = run.clone();
+        let games = run.upcoming();
+        let mine = games.iter().position(|&(h, a)| h == 2 || a == 2).unwrap();
+        let k = (mine + 1) % games.len();
+        assert!(run.sim_game(mine).is_err(), "not the human team's");
+        let first = run.sim_game(k).unwrap();
+        assert_eq!(run.sim_game(k).unwrap(), first);
+        let shown = &run.pending.as_ref().unwrap().shown;
+        assert_eq!((shown.len(), shown[0].score), (1, first.score));
+        // Saved and loaded in between, it's still that game.
+        let mut loaded = Run::load(&run.save()).unwrap();
+        for r in [&mut run, &mut loaded, &mut plain] {
+            r.sim_week().unwrap();
+        }
+        assert_eq!(run.results[k], first);
+        assert_eq!(run.save(), plain.save());
+        assert_eq!(loaded.save(), plain.save());
     }
 
     #[test]

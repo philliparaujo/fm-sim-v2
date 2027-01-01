@@ -314,7 +314,7 @@ const INFO: [Row; ATTRS] = [
     (Attr::Pkt, "PKT", "Pocket presence", G::Passing, K, 1.0, 0.12, "How early he feels pressure and moves in the pocket."),
     (Attr::Bld, "BLD", "Blind-side feel", G::Passing, K, 1.0, 0.12, "How late a rusher from his blind side registers."),
     (Attr::Ant, "ANT", "Anticipation", G::Passing, K, 1.0, 0.12, "How early he throws before a route comes open."),
-    (Attr::Pro, "PRO", "Processing", G::Passing, K, 1.0, 0.12, "How fast he works through his reads."),
+    (Attr::Pro, "PRO", "Processing", G::Passing, K, 1.0, 0.12, "How fast he gets off a covered receiver and on to his next read."),
     (Attr::Gun, "GUN", "Gunslinger", G::Passing, Y, 0.5, 0.12, "How tight a window he'll throw into, deep most of all."),
     (Attr::Cmp, "CMP", "Composure", G::Passing, K, 1.0, 0.12, "Keeping his eyes downfield under pressure instead of forcing it."),
     (Attr::Imp, "IMP", "Improvisation", G::Passing, K, 1.0, 0.12, "How long he extends a play out of the pocket."),
@@ -352,13 +352,13 @@ const INFO: [Row; ATTRS] = [
     (Attr::Dsc, "DSC", "Discipline", G::Coverage, K, 1.0, 0.12, "Not biting on the QB's eyes or a draw."),
     (Attr::Prs, "PRS", "Press", G::Coverage, K, 1.0, 0.12, "Winning a jam at the line."),
     (Attr::Cls, "CLS", "Closing", G::Coverage, K, 1.0, 0.12, "Making up ground on his man in man coverage."),
-    (Attr::Bsk, "BSK", "Ball skills", G::Coverage, K, 1.0, 0.12, "Catching what he gets his hands on, even over his shoulder."),
+    (Attr::Bsk, "BSK", "Ball skills", G::Coverage, K, 1.0, 0.12, "Getting a hand on the ball, catching it, and fighting for it at the catch."),
     (Attr::Stp, "STP", "Strip", G::Tackling, K, 1.0, 0.12, "Punching the ball out at the catch and in a tackle."),
     (Attr::Dvr, "DVR", "Diving reach", G::Tackling, K, 1.0, 0.12, "How far a diving tackle reaches."),
     (Attr::Mtr, "MTR", "Motor", G::Tackling, K, 1.0, 0.12, "How fast he's back in the play after a miss."),
     (Attr::Sht, "SHT", "Shed tackle", G::Tackling, K, 1.0, 0.12, "Grabbing a runner while still blocked."),
-    (Attr::Hng, "HNG", "Hang time", G::SpecialTeams, K, 1.0, 0.12, "Kickoff hang time and punt height."),
-    (Attr::Pin, "PIN", "Coffin corner", G::SpecialTeams, K, 1.0, 0.12, "Pinning a short punt near the goal line."),
+    (Attr::Hng, "HNG", "Hang time", G::SpecialTeams, K, 1.0, 0.12, "How long his punts hang: shorter returns. Nothing on kickoffs."),
+    (Attr::Pin, "PIN", "Coffin corner", G::SpecialTeams, K, 1.0, 0.12, "Dropping a short punt near the goal line with the backspin to stay there."),
     (Attr::Fld, "FLD", "Fielding", G::SpecialTeams, K, 1.0, 0.12, "A returner's hands: fewer muffs."),
     (Attr::Rta, "RTA", "Return aggression", G::SpecialTeams, Y, 0.5, 0.12, "How rarely he fair-catches."),
     (Attr::Rcv, "RCV", "Recovery", G::Physical, K, 1.0, 0.12, "Getting his wind back on the sideline and at breaks."),
@@ -402,6 +402,18 @@ const KNOT_STEP: f32 = 0.25;
 /// − `RELATIVE.1` × rating) for times (lower is better), so 0.5 gives the
 /// base, 1 gives 0.4 of it and 0 gives 1.6 of it.
 const RELATIVE: (f32, f32) = (1.6, 1.2);
+/// How much further (yards) a defensive back's hands reach at the top of
+/// his coverage and ball skills (and how much less at the bottom). With
+/// [`mirror_time`] and `passing::CONTEST`, it's what makes an elite corner
+/// one (`harness cover`): a matched pair of elites goes like a matched
+/// pair of average ones.
+const DB_REACH: f32 = 0.3;
+/// Man coverage, as a share of the position's base mirror time: the usual
+/// relative setting, squared, so the best are well clear of the good.
+fn mirror_time(mcv: f32) -> f32 {
+    let x = RELATIVE.0 - RELATIVE.1 * mcv;
+    x * x
+}
 /// Catching: the chance to drop a clean ball is the position's base ×
 /// (`DROPS.0` − `DROPS.1` × CTH).
 const DROPS: (f32, f32) = (1.7, 1.4);
@@ -829,8 +841,8 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
             (Thp, 2.0),
             (Pkt, 2.0),
             (Tch, 1.0),
+            (Pro, 1.5),
             (Tor, 1.0),
-            (Bld, 1.0),
             (Qkr, 1.0),
             (Spd, 1.0),
         ],
@@ -917,8 +929,10 @@ pub fn weights(position: Position, style: Option<Style>) -> &'static [(Attr, f32
             (Bsk, 1.0),
             (Pur, 1.0),
         ],
-        Position::K => &[(Kac, 3.0), (Kpw, 2.0), (Hng, 1.0)],
-        Position::P => &[(Kpw, 3.0), (Kac, 2.0), (Hng, 2.0), (Pin, 1.0)],
+        // By what each is worth too (`harness kicks`): a kickoff's hang time
+        // is worth nothing (nobody moves until it's fielded).
+        Position::K => &[(Kac, 3.0), (Kpw, 1.5)],
+        Position::P => &[(Kpw, 3.0), (Pin, 1.5), (Hng, 0.5)],
     }
 }
 
@@ -1205,7 +1219,10 @@ fn base(position: Position) -> (f32, f32, f32, f32, f32, f32) {
         untrained(position)
             .iter()
             .find(|(b, _)| *b == a)
-            .map_or(1.0, |(_, x)| RELATIVE.0 - RELATIVE.1 * x)
+            .map_or(1.0, |(_, x)| match a {
+                Attr::Mcv => mirror_time(*x),
+                _ => RELATIVE.0 - RELATIVE.1 * x,
+            })
     };
     (
         hands,
@@ -1291,15 +1308,23 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
         strength: lerp(0.8, 1.2, at(Str)),
     };
     let has = |m: Move| moves.contains(&m);
+    // How well he plays the ball in coverage (±1), and a defensive back's
+    // hands get to more of them.
+    let contest = offset((at(Mcv) + at(Zcv) + 2.0 * at(Bsk)) / 4.0, 1.0);
+    let long_arms = if matches!(p, Position::Cb | Position::S) {
+        DB_REACH * contest
+    } else {
+        0.0
+    };
     let skills = Skills {
         arm: lerp(18.0, 32.0, at(Thp)),
         accuracy: lerp(0.0730, 0.0196, at(Tha)),
         hands: (1.0 - (1.0 - hands) * (DROPS.0 - DROPS.1 * at(Cth))).clamp(0.1, 0.995),
-        reach: reach + taller * 0.012,
+        reach: reach + taller * 0.012 + long_arms,
         height: hand_height + taller * 0.033,
         leap: lerp(2.4, 4.4, at(Jmp)),
         reaction: time(reaction, Brk).max(0.1),
-        mirror: time(mirror, Mcv).max(0.1),
+        mirror: (mirror * mirror_time(at(Mcv))).max(0.05),
         route: at(Rte),
         power: at(Pmv),
         finesse: at(Fmv),
@@ -1384,6 +1409,7 @@ pub fn profile(id: u32, body: &Body, r: &Ratings, moves: &[Move]) -> Profile {
         kick_hang: offset(at(Hng), 0.4),
         punt_loft: offset(at(Hng), 0.06),
         pin: offset(at(Pin), -4.0),
+        contest,
         escape: offset(at(Esc), 1.0),
     };
     Profile {

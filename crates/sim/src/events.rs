@@ -264,6 +264,10 @@ pub struct PlayResult {
     pub yac: Option<f32>,
     /// The intended receiver of a pass.
     pub target: Option<u8>,
+    /// The defender in coverage on the target when the ball got there, if
+    /// anyone was near, and the yards from the target to the nearest one.
+    pub cover: Option<u8>,
+    pub separation: Option<f32>,
     /// Whoever had the ball when the play ended.
     pub carrier: Option<u8>,
     pub throwaway: bool,

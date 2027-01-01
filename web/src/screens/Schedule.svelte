@@ -10,13 +10,15 @@
   import Ovr from "../components/Ovr.svelte";
   import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { after, parse, record, shortRound, upcoming, type Schedule, type Score, type Session } from "../lib/league";
+  import { keep } from "../lib/keep.svelte";
+  import { after, parse, record, shortRound, upcoming, type GameResult, type PendingWeek, type Schedule, type Score, type Session } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
   // svelte-ignore state_referenced_locally
-  let team = $state(Math.max(0, session.human));
-  let open = $state<number | null>(null);
+  const ui = keep("schedule", () => ({ team: Math.max(0, session.human), picked: null as string | null, at: "" }));
+  const team = $derived(ui.team);
+  let open = $state.raw<number | GameResult | null>(null);
 
   const st = $derived(after(rev, () => session.state));
   const schedule = $derived(after(rev, () => parse<Schedule>(session.league.schedule())));
@@ -45,7 +47,16 @@
 
   /** The week being played, or the last one. */
   const now = $derived(st.stage === "Playoffs" ? `r${st.playoffRound}` : st.stage === "Done" ? (weeks.at(-1)?.key ?? "") : `w${st.week}`);
-  let picked = $state<string | null>(null);
+  /** The week picked; the next one played goes back to showing it. */
+  const picked = $derived(ui.at === now ? ui.picked : null);
+  const pick = (key: string | null) => ((ui.picked = key), (ui.at = now));
+  /** This week's games already simmed or watched on their own: their scores, by home team. */
+  const ahead = $derived(
+    after(rev, () => {
+      const p = parse<PendingWeek>(session.league.pendingWeek());
+      return new Map((p?.shown ?? []).map((g) => [p?.games[g.game][0], g]));
+    }),
+  );
   const at = $derived(Math.max(0, weeks.findIndex((w) => w.key === (picked ?? now))));
   const week = $derived(weeks[at]);
 
@@ -70,7 +81,7 @@
   {/if}
   <section class="felt-panel">
     <div class="head">
-      <TeamPicker {session} bind:value={team} />
+      <TeamPicker {session} bind:value={ui.team} />
       <b class="bc rec">{record(session.teams[team].record)}</b>
     </div>
     <table class="stats">
@@ -78,7 +89,7 @@
       <tbody>
         {#each season as { w, g } (w.key)}
           {@const opp = g ? session.teams[g.home === team ? g.away : g.home] : null}
-          <tr class:on={w.key === week?.key} onclick={() => (picked = w.key)}>
+          <tr class:on={w.key === week?.key} onclick={() => pick(w.key)}>
             <td><button class="link" title={w.playoff ? w.label : undefined} aria-label="Show {w.label}'s games" aria-pressed={w.key === week?.key}>{w.short}</button></td>
             {#if g && opp}
               {@const [how, text] = result(g)}
@@ -101,22 +112,23 @@
   {#if week}
     <section class="felt-panel">
       <div class="head">
-        <button class="step" disabled={at === 0} onclick={() => (picked = weeks[at - 1].key)} aria-label="The week before">‹</button>
+        <button class="step" disabled={at === 0} onclick={() => pick(weeks[at - 1].key)} aria-label="The week before">‹</button>
         <h2 class="bc">{week.label}</h2>
-        <button class="step" disabled={at === weeks.length - 1} onclick={() => (picked = weeks[at + 1].key)} aria-label="The week after">›</button>
-        {#if week.key !== now}<button onclick={() => (picked = null)}>{st.stage === "Done" ? "Last game" : "This week"}</button>{/if}
+        <button class="step" disabled={at === weeks.length - 1} onclick={() => pick(weeks[at + 1].key)} aria-label="The week after">›</button>
+        {#if week.key !== now}<button onclick={() => pick(null)}>{st.stage === "Done" ? "Last game" : "This week"}</button>{/if}
       </div>
       {#each week.games as g (g.home)}
         {@const s = g.result === null ? null : scores[g.result]}
+        {@const early = g.result === null && week.key === now ? ahead.get(g.home) : undefined}
         <GameLine
           {session}
           home={g.home}
           away={g.away}
           records={null}
-          score={s ? s[4] : null}
-          ot={s !== null && s[5] > 4}
+          score={s ? s[4] : (early?.score ?? null)}
+          ot={(s ? s[5] : (early?.periods ?? 0)) > 4}
           division={!week.playoff}
-          onclick={g.result === null ? undefined : () => (open = g.result)}
+          onclick={early ? () => (open = parse<GameResult>(session.league.simGame(early.game))) : g.result === null ? undefined : () => (open = g.result)}
         />
       {/each}
     </section>

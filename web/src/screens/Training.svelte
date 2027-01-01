@@ -117,6 +117,7 @@
     ["deep", "Deep shots", ["they go deep often", "they rarely go deep"], [["PassDefense"], []]],
     ["outside", "Outside runs", ["they run wide", "they run inside"], [[], []]],
     ["heavy", "Heavy personnel", ["extra backs and tight ends", "spread out"], [[], []]],
+    ["base", "Base personnel", ["they stay big with three linebackers", "they go small with a nickel back"], [[], []]],
     ["blitz", "Blitz", ["they blitz often", "they rarely blitz"], [["PassOffense"], []]],
     ["man", "Man coverage", ["mostly man", "mostly zone"], [[], []]],
     ["two_high", "Two deep safeties", ["often two deep, so running pays", "usually one deep"], [["RunOffense"], []]],
@@ -149,6 +150,7 @@
     ["qb_run", "QB runs", "Pocket", "Runner", "How often designed QB runs and read options are called. On auto it follows the starting QB: his speed and his urge to run."],
   ];
   const DEFENSE_SLIDERS: Slider[] = [
+    ["base", "Personnel", "Nickel", "Base", "Three linebackers or a nickel back. The offense's personnel, the down and the distance still come first: this settles the looks that could go either way, two tight ends or two backs most of all. Base holds up better against the run, nickel against the pass."],
     ["blitz", "Pressure", "Rush four", "Blitz", "How often the defense brings pressure (Cover 0 and 1, the mug front)."],
     ["man", "Coverage", "Zone", "Man", "Man coverage rather than zone."],
     ["two_high", "Shell", "One high", "Two high", "Two deep safeties rather than one."],

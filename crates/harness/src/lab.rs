@@ -4,16 +4,19 @@
 use std::process::ExitCode;
 
 use league::ratings::{self, ATTRS, Attr, Body, Style};
+use sim::ep;
 use sim::events::{EventKind, Outcome};
-use sim::personnel::{Role, Squad};
+use sim::kicking::{KickKind, KickOutcome, fg_chance};
+use sim::personnel::{DefPackage, OffPersonnel, Role, Squad};
 use sim::play::{Phase, Play, PlaySetup};
 use sim::playbook::{
     Coverage, DefenseCall, OffenseCall, OffensePlay, PASS_CONCEPTS, PassTrick, QbWatch,
 };
+use sim::player_stats::PlayerLine;
 use sim::players::Position;
 use sim::rng::Pcg32;
 use sim::skills::Profile;
-use sim::units::{DT, FIELD_WIDTH, yard_line_to_x};
+use sim::units::{DT, ENDZONE_DEPTH, FIELD_WIDTH, yard_line_to_x};
 
 /// (name, OVR).
 const TIERS: [(&str, f32); 4] = [
@@ -265,6 +268,76 @@ pub fn cover(n: u64, seed: u64) -> ExitCode {
                     pct(t.0 as usize, cells.len())
                 );
             }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `fronts [n] [seed]`: the same plays and coverages against each defensive
+/// package, every player average: what runs gain (and how many succeed or
+/// are stuffed) and dropbacks net, by the offense's personnel. `n` of each.
+pub fn fronts(n: u64, seed: u64) -> ExitCode {
+    use DefPackage::*;
+    use OffPersonnel::*;
+    let team = squad(|_, _| None);
+    println!("yards a carry, success, stuffed | net yards a dropback, success, completions");
+    for groups in [&[P10, P11][..], &[P12], &[P13, P21]] {
+        for package in [Dime, Nickel, Odd, Base, FiveTwo] {
+            let line = [false, true].map(|pass| {
+                let plays = each(n, |k| {
+                    let mut rng = Pcg32::derive(seed, 2 * k + u64::from(pass));
+                    let offense = loop {
+                        let c = OffenseCall::uniform(&mut rng);
+                        let plain = match c.play {
+                            OffensePlay::Pass { concept } => {
+                                pass && PASS_CONCEPTS[concept].trick == PassTrick::None
+                            }
+                            OffensePlay::Run { .. } => !pass,
+                            _ => false,
+                        };
+                        if plain && groups.contains(&c.formation().personnel) {
+                            break c;
+                        }
+                    };
+                    let coverage = DefenseCall::uniform(P11, &mut rng).coverage;
+                    let defense = DefenseCall {
+                        package,
+                        coverage,
+                        watch: QbWatch::None,
+                    };
+                    let los = yard_line_to_x(rng.range(20.0, 75.0));
+                    let middle = FIELD_WIDTH / 2.0;
+                    let setup = PlaySetup::new(los, middle, offense, defense, &team, &team);
+                    let mut p = Play::new(setup, rng);
+                    while p.result.is_none() {
+                        p.step();
+                    }
+                    let r = p.result.as_ref().expect("over");
+                    (r.yards, r.is_completion())
+                });
+                let m = plays.len();
+                let share =
+                    |f: &dyn Fn(f32) -> bool| pct(plays.iter().filter(|p| f(p.0)).count(), m);
+                (
+                    plays.iter().map(|p| p.0).sum::<f32>() / m as f32,
+                    share(&|y| y >= 4.0),
+                    share(&|y| y < 0.5),
+                    pct(plays.iter().filter(|p| p.1).count(), m),
+                )
+            });
+            let who: Vec<_> = groups.iter().map(|g| g.label()).collect();
+            let [r, p] = line;
+            println!(
+                "  {:<6} v {:<13} {:5.2} {:5.1}% {:5.1}% | {:5.2} {:5.1}% {:5.1}%",
+                who.join("/"),
+                package.label(),
+                r.0,
+                r.1,
+                r.2,
+                p.0,
+                p.1,
+                p.3
+            );
         }
     }
     ExitCode::SUCCESS
@@ -561,5 +634,254 @@ pub fn passer(n: u64, seed: u64) -> ExitCode {
         let per = (value(&[(a, d)]) - value(&[(a, -d)])) / 4.0;
         println!("  {} {:<22} {:+.2}", a.abbr(), a.label(), per * 36.0 / 13.0);
     }
+    ExitCode::SUCCESS
+}
+
+/// A typical player at `position` with these ratings on top of his own.
+fn changed(position: Position, id: u32, change: &[(Attr, f32)]) -> Profile {
+    let (height, weight) = ratings::body_mean(position, None);
+    let body = Body {
+        position,
+        style: None,
+        height,
+        weight,
+    };
+    let mut r = ratings::mean(position, None);
+    for &(a, x) in change {
+        r[a as usize] = (r[a as usize] + x).clamp(0.0, 1.0);
+    }
+    ratings::profile(id, &body, &r, &[])
+}
+
+/// What the receiving team came out of a kick with, in expected points.
+fn kick_worth(p: &Play) -> f32 {
+    let r = p.result.as_ref().expect("over");
+    let yard = (r.spot_x - ENDZONE_DEPTH).clamp(1.0, 99.0);
+    match (r.outcome, r.kick.and_then(|k| k.next_yard)) {
+        (Outcome::Touchdown, _) => 7.0,
+        _ if r.defensive_td => -7.0,
+        (Outcome::FumbleLost, _) => -ep::first_down(100.0 - yard),
+        (_, Some(y)) => ep::first_down(y),
+        _ => ep::first_down(yard),
+    }
+}
+
+/// `kicks [n] [seed]`: what a σ of each rating that matters on a kick is
+/// worth, in points a game: the punter's and the kicker's (a game's 4 punts
+/// and 5 kickoffs, and its field goals), and the returner's.
+pub fn kicks(n: u64, seed: u64) -> ExitCode {
+    use Attr::*;
+    const PUNTS: f32 = 4.0;
+    const KICKOFFS: f32 = 5.0;
+    const FIELD_GOALS: f32 = 1.9;
+    let average = squad(|_, _| None);
+    let played = |kind: KickKind, off: &Squad, def: &Squad| {
+        each(n, |k| {
+            let mut rng = Pcg32::derive(seed, k);
+            // The kicking team's yard line, as the receiving team sees it.
+            let yard = match kind {
+                KickKind::Punt => rng.range(20.0, 58.0),
+                _ => 35.0,
+            };
+            let offense = OffenseCall::uniform(&mut rng);
+            let defense = DefenseCall::uniform(offense.formation().personnel, &mut rng);
+            let setup = PlaySetup::kick(
+                kind,
+                yard_line_to_x(100.0 - yard),
+                FIELD_WIDTH / 2.0,
+                offense,
+                defense,
+                off,
+                def,
+            );
+            let mut p = Play::new(setup, rng);
+            p.run();
+            let r = p.result.as_ref().expect("over");
+            let back = r.kick.map_or(0.0, |k| k.return_yards);
+            let ran = r.kick.is_some_and(|k| k.outcome == KickOutcome::Returned);
+            let dropped = p
+                .events
+                .iter()
+                .any(|e| e.kind.dropped(Some(kind)).is_some());
+            let lost = dropped && r.outcome == Outcome::FumbleLost;
+            (kick_worth(&p), ran, back, dropped, lost)
+        })
+    };
+    let value = |kind: KickKind, off: &Squad, def: &Squad| {
+        let v: Vec<f32> = played(kind, off, def).iter().map(|x| x.0).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    let team = |position: Position, change: &[(Attr, f32)]| {
+        let mut s = average.clone();
+        for (at, p) in &mut s.players {
+            if *at == position {
+                *p = changed(position, p.id, change);
+            }
+        }
+        s
+    };
+    let returner = |change: &[(Attr, f32)]| {
+        let mut s = average.clone();
+        s.returner = Some(changed(Position::Wr, 90, change));
+        s.returner2 = Some(changed(Position::Wr, 91, change));
+        s
+    };
+    let fgs = |change: &[(Attr, f32)]| {
+        let k = changed(Position::K, 1, change).skills;
+        // Tries from 22 to 57 yards, more of them in the middle.
+        let tries: Vec<f32> = (0..36)
+            .map(|i| 22.0 + i as f32)
+            .flat_map(|d| vec![d; if (30.0..52.0).contains(&d) { 2 } else { 1 }])
+            .collect();
+        3.0 * tries.iter().map(|&d| fg_chance(&k, d)).sum::<f32>() / tries.len() as f32
+    };
+    type Points<'a> = &'a dyn Fn(&[(Attr, f32)]) -> f32;
+    // Two σ up against two down.
+    let per = |a: Attr, f: Points| {
+        let d = 2.0 * a.spread();
+        (f(&[(a, d)]) - f(&[(a, -d)])) / 4.0
+    };
+    for (who, x) in [("average", 0.0), ("BSC +2σ", 2.0), ("BSC -2σ", -2.0)] {
+        for kind in [KickKind::Kickoff, KickKind::Punt] {
+            let all = played(kind, &returner(&[(Bsc, x * Bsc.spread())]), &average);
+            let ran: Vec<_> = all.iter().filter(|a| a.1 || a.4).collect();
+            let share = |f: &dyn Fn(f32, bool, bool) -> bool| {
+                pct(ran.iter().filter(|a| f(a.2, a.3, a.4)).count(), ran.len())
+            };
+            println!(
+                "{who:>8} {:<8} run back {:4.1}%  {:4.1} yds  40+ {:.1}%  fumbled {:.1}%  lost {:.1}%  EP {:+.2}",
+                kind.label(),
+                pct(ran.len(), all.len()),
+                ran.iter().map(|a| a.2).sum::<f32>() / ran.len().max(1) as f32,
+                share(&|y, _, _| y >= 40.0),
+                share(&|_, d, _| d),
+                share(&|_, _, l| l),
+                all.iter().map(|a| a.0).sum::<f32>() / all.len() as f32,
+            );
+        }
+    }
+    println!("punter (punts only)");
+    for a in [Kpw, Kac, Hng, Pin] {
+        let v = per(a, &|c| {
+            -value(KickKind::Punt, &average, &team(Position::P, c))
+        });
+        println!("  {} {:<22} {:+.3}", a.abbr(), a.label(), PUNTS * v);
+    }
+    println!("kicker (kickoffs, then field goals)");
+    for a in [Kpw, Kac, Hng] {
+        let v = per(a, &|c| {
+            -value(KickKind::Kickoff, &average, &team(Position::K, c))
+        });
+        println!(
+            "  {} {:<22} {:+.3}  {:+.3}",
+            a.abbr(),
+            a.label(),
+            KICKOFFS * v,
+            FIELD_GOALS * per(a, &fgs)
+        );
+    }
+    println!("returner (kickoffs, then punts)");
+    for a in [
+        Spd, Acc, Agi, Jkm, Elu, Sfa, Trk, Str, Vis, Bsc, Fld, Cth, Rta,
+    ] {
+        let of = |kind: KickKind| per(a, &|c| value(kind, &returner(c), &average));
+        println!(
+            "  {} {:<22} {:+.3}  {:+.3}",
+            a.abbr(),
+            a.label(),
+            KICKOFFS * of(KickKind::Kickoff),
+            PUNTS * of(KickKind::Punt)
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// `corners [n] [seed]`: over `n` leagues' regular seasons, what starting
+/// corners and safeties gave up in coverage by their OVR, and how each
+/// ranks in defensive points.
+pub fn corners(n: u64, seed: u64) -> ExitCode {
+    use league::season::Run;
+    use league::stats;
+    let runs = each(n, |k| {
+        let mut run = Run::new(seed + k, None);
+        run.sim_to_playoffs().expect("an all-CPU season finishes");
+        run
+    });
+    for position in [Position::Cb, Position::S, Position::Lb] {
+        println!(
+            "{} (snaps | targets a game  comp%  yds/target  TD  INT  rating | yds/cover snap | points/game: without coverage, with)",
+            position.label()
+        );
+        let mut rows = Vec::new();
+        for run in &runs {
+            for l in run.season.values().filter(|l| l.coverage_snaps >= 200) {
+                let p = run.player(l.id).expect("a player");
+                if p.position == position {
+                    rows.push((p.ovr(), *l));
+                }
+            }
+        }
+        for (lo, hi) in [(0, 60), (60, 68), (68, 75), (75, 82), (82, 100)] {
+            let mut t = PlayerLine::default();
+            let mut old = 0.0;
+            let mut count = 0;
+            for (_, l) in rows.iter().filter(|(o, _)| (lo..hi).contains(o)) {
+                t.add(l);
+                count += 1;
+                old += stats::defense_score(&PlayerLine {
+                    cover_saved: 0.0,
+                    cover_tds: 0,
+                    ..*l
+                });
+            }
+            let games = t.games.max(1) as f32;
+            let targets = t.cover_targets.max(1) as f32;
+            println!(
+                "  {lo:>3}-{hi:<3} {count:>4} men {:5.1} | {:4.1}  {:4.1}  {:5.2}  {:.2}  {:.2}  {:5.1} | {:.2} | {:.2} {:.2}",
+                t.coverage_snaps as f32 / games,
+                targets / games,
+                100.0 * t.cover_catches as f32 / targets,
+                t.cover_yards / targets,
+                t.cover_tds as f32 / games,
+                t.cover_interceptions as f32 / games,
+                t.rating_against().unwrap_or(0.0),
+                t.cover_yards / t.coverage_snaps.max(1) as f32,
+                old / games,
+                stats::defense_score(&t) / games,
+            );
+        }
+    }
+    // Each season's best at each position, and who the awards go to.
+    for position in [Position::Dl, Position::Lb, Position::Cb, Position::S] {
+        let best: f32 = runs
+            .iter()
+            .map(|run| {
+                run.season
+                    .values()
+                    .filter(|l| l.position == Some(position))
+                    .map(stats::defense_score)
+                    .fold(0.0, f32::max)
+            })
+            .sum();
+        println!(
+            "best {:<2} {:.0} points a season",
+            position.label(),
+            best / runs.len() as f32
+        );
+    }
+    let mut winners = std::collections::BTreeMap::<&str, (u32, u32)>::new();
+    for run in &runs {
+        let wins = vec![0.0; run.teams.len()];
+        let snaps = vec![(1, 1); run.teams.len()];
+        let a = stats::awards(&run.season, &run.players, &wins, &snaps);
+        let label = |id: u32| run.player(id).expect("a player").position.label();
+        if let Some(id) = a.defensive_player {
+            winners.entry(label(id)).or_default().0 += 1;
+        }
+        for &id in &a.defensive_runners_up {
+            winners.entry(label(id)).or_default().1 += 1;
+        }
+    }
+    println!("defensive player of the year, and runners-up: {winners:?}");
     ExitCode::SUCCESS
 }

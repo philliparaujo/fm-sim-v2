@@ -80,6 +80,21 @@ function watchToEnd(b) {
 
 const MODES = { 1: "full", 2: "key", 3: "highlights", 4: "key" };
 let weeks = 0;
+/** Games simmed ahead of their week must be the ones it records, and leave everything else alone. */
+function simAhead() {
+  const plain = League.load(league.save());
+  const week = check(plain.simWeek());
+  plain.free();
+  const games = check(league.upcoming());
+  const k = games.findIndex(([h, a]) => h !== 0 && a !== 0);
+  if (k < 0) return check(league.simWeek());
+  const ahead = check(league.simGame(k));
+  const shown = check(league.pendingWeek()).shown;
+  if (shown.length !== 1 || shown[0].game !== k || shown[0].score.join() !== ahead.score.join()) fail("a simmed game isn't shown");
+  const done = check(league.finishWeek());
+  if (JSON.stringify(done) !== JSON.stringify(week)) fail("simming a game ahead changed the week");
+  if (!done.some((g) => g.home === ahead.home && g.score.join() === ahead.score.join())) fail("the week played another game");
+}
 while (check(league.state()).stage !== "Done") {
   const mode = MODES[weeks];
   if (mode && check(league.upcoming()).some(([h, a]) => h === 0 || a === 0)) {
@@ -95,6 +110,8 @@ while (check(league.state()).stage !== "Done") {
     b.free();
     if (!coached && league.save() !== headless.save()) fail(`watching (${mode}) changed the result`);
     headless.free();
+  } else if (weeks === 5) {
+    simAhead();
   } else {
     check(league.simWeek());
   }
@@ -130,6 +147,13 @@ if (snaps.length % width || perGame < 90 || perGame > 170) fail(`${perGame.toFix
 for (let k = 0; k < book.passes.length; k++) check(drawPlay(true, k, 0));
 for (let k = 0; k < book.runs.length; k++) {
   if (!book.formations.some((_, f) => !JSON.parse(drawPlay(false, k, f)).error)) fail(`${book.runs[k].name} can't be drawn`);
+}
+// What happened names the players, by id, and credits a team.
+for (const p of check(league.plays())) {
+  const r = p.record;
+  const names = check(league.names());
+  for (const [, id] of r.text.matchAll(/\{(\d+)\}/g)) if (!names[id]) fail(`no player ${id} in "${r.text}"`);
+  if (![p.home, p.away].includes(p.team)) fail(`"${r.summary}" is credited to a team that wasn't playing`);
 }
 // The week and stats pages' data.
 const last = check(league.lastWeek());

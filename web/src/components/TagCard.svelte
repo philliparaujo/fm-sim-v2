@@ -1,9 +1,11 @@
 <script lang="ts">
   // The card that comes up at once by a team's tag (`TeamTag`) when it's
   // pointed at, or when the keyboard reaches the button it's in: logo, full
-  // name, record. One for the whole app; a popover, so it shows over
+  // name, record, and where its unit scores rank (`lib/units`: how good it
+  // has been, as its record may not say). One for the whole app; a popover, so it shows over
   // dialogs too.
-  import { record, type Session } from "../lib/league";
+  import { after, ordinal, record, type Session } from "../lib/league";
+  import { place, readUnits, type Unit } from "../lib/units";
   import TeamLogo from "./TeamLogo.svelte";
 
   let { session, rev }: { session: Session; rev: number } = $props();
@@ -13,12 +15,18 @@
   let at = $state("");
   const t = $derived((void rev, team === null ? null : (session.teams[team] ?? null)));
 
+  /** Read only once a card shows it. */
+  const units = $derived(after(rev, () => readUnits(session)));
+  const rank = (unit: Unit) => units.find((u) => u.unit === unit)?.ranks[team ?? 0] ?? 0;
+  const score = $derived(team === null ? 50 : (units.find((u) => u.unit === "Overall")?.scores[team] ?? 50));
+  const played = $derived(t !== null && record(t.record) !== "0-0");
+
   function show(tag: Element | null) {
     if (!(tag instanceof HTMLElement) || tag.dataset.team === undefined) return hide();
     team = Number(tag.dataset.team);
     const r = tag.getBoundingClientRect();
-    const above = r.top > 70;
-    at = `left:${Math.max(8, Math.min(r.left, innerWidth - 270))}px; ${above ? `bottom:${innerHeight - r.top + 5}px` : `top:${r.bottom + 5}px`}`;
+    const above = r.top > 90;
+    at = `left:${Math.max(8, Math.min(r.left, innerWidth - 320))}px; ${above ? `bottom:${innerHeight - r.top + 5}px` : `top:${r.bottom + 5}px`}`;
     // Shown again, it goes over whatever dialog opened since.
     if (el.matches(":popover-open")) el.hidePopover();
     el.showPopover();
@@ -49,7 +57,10 @@
 <div class="card" bind:this={el} popover="manual" style={at} role="tooltip">
   {#if t}
     <TeamLogo team={t} size="2.2rem" />
-    <span><b>{t.name}</b><small>{record(t.record)} · {session.divisionName(t.division)}</small></span>
+    <span>
+      <b>{t.name}</b><small>{record(t.record)} · {session.divisionName(t.division)}</small>
+      {#if played}<small class="rank"><b>Analytics {place(rank("Overall"), session.teams.length)}</b> ({score.toFixed(0)}) · OFF {ordinal(rank("Offense"))} · DEF {ordinal(rank("Defense"))}</small>{/if}
+    </span>
   {/if}
 </div>
 
@@ -76,5 +87,8 @@
   }
   small {
     color: #555;
+  }
+  .rank b {
+    color: #1c1c1c;
   }
 </style>

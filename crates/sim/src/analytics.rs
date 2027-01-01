@@ -3,7 +3,8 @@
 //!
 //! [`Snap::of`] reads one finished play; a game's snaps are packed into a
 //! base64 string of `BYTES` a snap ([`pack`], [`unpack`]), about 4 KB a
-//! game, which the league keeps with the box score. Kneels, spikes, tries
+//! game (after `VERSION`; logs from before it have `OLD_BYTES` a snap and
+//! nothing about the coverage), which the league keeps with the box score. Kneels, spikes, tries
 //! and kicks are left out. Yards are kept to a tenth, times to a twentieth
 //! of a second.
 //!
@@ -30,7 +31,10 @@ use crate::rng::Pcg32;
 use crate::units::{FIELD_WIDTH, TICK_HZ, yard_line_to_x};
 
 /// Bytes a packed snap takes (a multiple of three, so base64 doesn't pad).
-pub const BYTES: usize = 21;
+pub const BYTES: usize = 24;
+/// What a packed log starts with.
+const VERSION: &str = "2:";
+const OLD_BYTES: usize = 21;
 const TIME: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -80,6 +84,13 @@ pub struct Snap {
     /// the best of them was double-teamed.
     pub rushers: u8,
     pub doubled: bool,
+    /// Throws: a clean ball the target dropped.
+    pub dropped: bool,
+    /// Throws: who was covering the target (0: nobody, or not recorded),
+    /// and the yards to the nearest defender when the ball got there (0:
+    /// not recorded).
+    pub cover: u16,
+    pub separation: f32,
 }
 
 impl Snap {
@@ -179,11 +190,21 @@ impl Snap {
             doubled: play
                 .top_rusher
                 .is_some_and(|d| play.doubled & (1 << d) != 0),
+            dropped: thrown
+                && !complete
+                && play.events.iter().any(
+                    |e| matches!(e.kind, EventKind::Drop { player } if Some(player) == r.target),
+                ),
+            cover: r.cover.filter(|_| thrown).map_or(0, id),
+            separation: r
+                .separation
+                .filter(|_| thrown)
+                .map_or(0.0, |s| s.clamp(0.1, 25.0)),
         })
     }
 
     /// [`Snap::numbers`]' fields, in order.
-    pub const FIELDS: [&'static str; 30] = [
+    pub const FIELDS: [&'static str; 33] = [
         "team",
         "pass",
         "concept",
@@ -214,9 +235,12 @@ impl Snap {
         "player",
         "rushers",
         "doubled",
+        "dropped",
+        "cover",
+        "separation",
     ];
 
-    pub fn numbers(&self) -> [f32; 30] {
+    pub fn numbers(&self) -> [f32; 33] {
         let b = |x: bool| f32::from(u8::from(x));
         [
             f32::from(self.team),
@@ -249,6 +273,9 @@ impl Snap {
             f32::from(self.player),
             f32::from(self.rushers),
             b(self.doubled),
+            b(self.dropped),
+            f32::from(self.cover),
+            self.separation,
         ]
     }
 
@@ -283,7 +310,7 @@ impl Snap {
         out.push(self.concept);
         out.push(self.formation);
         out.push(self.coverage | (self.package << 4));
-        out.push(self.down | (u8::from(self.doubled) << 3));
+        out.push(self.down | (u8::from(self.doubled) << 3) | (u8::from(self.dropped) << 4));
         out.push(self.distance);
         out.push(self.yard);
         out.extend(tenths(self.yards));
@@ -294,9 +321,13 @@ impl Snap {
         out.push(time(self.seconds));
         out.extend(self.passer.to_le_bytes());
         out.extend(self.player.to_le_bytes());
+        out.extend(self.cover.to_le_bytes());
+        out.push((self.separation * 10.0).round() as u8);
     }
 
+    /// A packed snap, of `BYTES` or `OLD_BYTES`.
     fn read(b: &[u8]) -> Self {
+        let more = |i: usize| b.get(i).copied().unwrap_or(0);
         let bit = |i: usize, k: u8| b[i] & (1 << k) != 0;
         let tenths = |i: usize| f32::from(i16::from_le_bytes([b[i], b[i + 1]])) / 10.0;
         Self {
@@ -319,6 +350,7 @@ impl Snap {
             package: b[4] >> 4,
             down: b[5] & 7,
             doubled: b[5] & 8 != 0,
+            dropped: b[5] & 16 != 0,
             rushers: b[1] >> 5,
             distance: b[6],
             yard: b[7],
@@ -330,6 +362,8 @@ impl Snap {
             seconds: f32::from(b[16]) / TIME,
             passer: u16::from_le_bytes([b[17], b[18]]),
             player: u16::from_le_bytes([b[19], b[20]]),
+            cover: u16::from_le_bytes([more(21), more(22)]),
+            separation: f32::from(more(23)) / 10.0,
         }
     }
 }
@@ -527,17 +561,19 @@ pub fn pack(snaps: &[Snap]) -> String {
     for s in snaps {
         s.write(&mut bytes);
     }
-    crate::saved::base64(&bytes)
+    VERSION.to_string() + &crate::saved::base64(&bytes)
 }
 
 /// The snaps in `log` (none if it doesn't decode).
 pub fn unpack(log: &str) -> Vec<Snap> {
+    let (log, size) = match log.strip_prefix(VERSION) {
+        Some(log) => (log, BYTES),
+        None => (log, OLD_BYTES),
+    };
     crate::saved::unbase64(log)
         .unwrap_or_default()
-        .as_chunks::<BYTES>()
-        .0
-        .iter()
-        .map(|b| Snap::read(b))
+        .chunks_exact(size)
+        .map(Snap::read)
         .collect()
 }
 
@@ -555,7 +591,7 @@ mod tests {
         let squads = [Squad::placeholder(&mut rng), Squad::placeholder(&mut rng)];
         let b = Game::new(7, squads, GameConfig::smart()).play_out();
         let log = pack(&b.snaps);
-        assert_eq!(log.len(), b.snaps.len() * BYTES / 3 * 4);
+        assert_eq!(log.len(), VERSION.len() + b.snaps.len() * BYTES / 3 * 4);
         let back = unpack(&log);
         assert_eq!(back.len(), b.snaps.len());
         for (x, y) in b.snaps.iter().zip(&back) {
@@ -569,9 +605,31 @@ mod tests {
                 (y.passer, y.player, y.package, y.down)
             );
             assert_eq!((x.rushers, x.doubled), (y.rushers, y.doubled));
+            assert_eq!((x.dropped, x.cover), (y.dropped, y.cover));
+            assert!((x.separation - y.separation).abs() < 0.051);
+            assert!(!x.thrown || x.separation > 0.0, "every throw has one");
             assert_eq!(x.numbers().len(), Snap::FIELDS.len());
             assert!((2..=7).contains(&x.rushers), "every snap has its rush");
         }
+        // A log from before coverage was kept still reads.
+        let mut old = Vec::new();
+        for s in &b.snaps {
+            let at = old.len();
+            s.write(&mut old);
+            old.truncate(at + OLD_BYTES);
+        }
+        let old = unpack(&crate::saved::base64(&old));
+        assert_eq!(old.len(), back.len());
+        assert!(old.iter().zip(&back).all(|(o, n)| *o
+            == Snap {
+                cover: 0,
+                separation: 0.0,
+                ..*n
+            }));
+        // What the coverage gave up is what its men were thrown.
+        let covered = back.iter().filter(|s| s.cover > 0).count() as u32;
+        let targets: u32 = b.players.iter().flatten().map(|l| l.cover_targets).sum();
+        assert_eq!(covered, targets);
         for (t, s) in b.stats.iter().enumerate() {
             let of = |f: &dyn Fn(&Snap) -> bool| {
                 back.iter()

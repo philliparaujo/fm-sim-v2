@@ -80,6 +80,16 @@
 //!   contain rush and a spy, and which way he leaves by his ESC.
 //! - `passer [n] [seed]`: what a σ of each passing rating is worth in
 //!   points a game, to set the QB's OVR weights by.
+//! - `kicks [n] [seed]`: what a σ of each kicker's, punter's and returner's
+//!   rating is worth on a kickoff, a punt and a field goal, in expected
+//!   points, and how often returners fumble.
+//! - `corners [n] [seed]`: what corners, safeties and linebackers allow by
+//!   their OVR over `n` league seasons (targets, yards, passer rating
+//!   against), the defensive points that gives them, and who wins the
+//!   defense's awards.
+//! - `fronts [n] [seed]`: the same plays against each defensive package
+//!   with every player average: runs and dropbacks, by the offense's
+//!   personnel.
 //! - `hash [seed] [ticks]`: prints the world's state hash after `ticks` ticks.
 //!   CI compares it with the WASM build's hash to prove cross-platform determinism.
 //!
@@ -137,6 +147,9 @@ fn main() -> ExitCode {
         Some("cover") => lab::cover(arg_u64(1, 3_000), arg_u64(2, 1)),
         Some("legs") => lab::legs(arg_u64(1, 12_000), arg_u64(2, 1)),
         Some("passer") => lab::passer(arg_u64(1, 30_000), arg_u64(2, 1)),
+        Some("corners") => lab::corners(arg_u64(1, 24), arg_u64(2, 1)),
+        Some("fronts") => lab::fronts(arg_u64(1, 12_000), arg_u64(2, 1)),
+        Some("kicks") => lab::kicks(arg_u64(1, 30_000), arg_u64(2, 1)),
         Some("late") => lab::late(arg_u64(1, 6), arg_u64(2, 1)),
         Some("nfl") => nfl(arg_u64(1, 4), arg_u64(2, 1)),
         Some("hash") => {
@@ -150,7 +163,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: harness <plays [n] [seed] | pocket [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
-                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | concepts [n] [seed] | targets [n] [seed] | rush, cover, late, legs, passer [n] [seed] | hash [seed] [ticks]>"
+                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | concepts [n] [seed] | targets [n] [seed] | rush, cover, late, legs, passer, kicks, corners [n] [seed] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
         }

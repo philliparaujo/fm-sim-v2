@@ -2,12 +2,11 @@
   // The strip at the top of the week page: how last week went. Your result
   // and record, your seed if the season ended today and how it moved, the
   // week's top play with a play button, who got hurt, and the box score,
-  // every play, every score and practice a click away. A spectator's
-  // has the play and the scores.
-  import { after, namedSummary, parse, record, shortName, type GameResult, type LastWeek, type SavedPlay, type Score, type Session } from "../lib/league";
+  // every play and practice a click away (every score is in `Around`). A
+  // spectator's has the play.
+  import { after, named, parse, record, shortName, type GameResult, type LastWeek, type SavedPlay, type Session } from "../lib/league";
   import BoxSheet from "./BoxSheet.svelte";
   import Dialog from "./Dialog.svelte";
-  import GameLine from "./GameLine.svelte";
   import PlayItem from "./PlayItem.svelte";
   import Practice from "./Practice.svelte";
   import TeamTag from "./TeamTag.svelte";
@@ -29,9 +28,6 @@
     const [us, them] = [game.score[side], game.score[1 - side]];
     return us > them ? "Won" : us < them ? "Lost" : "Tied";
   });
-  const scores = $derived(
-    after(rev, () => parse<Score[]>(session.league.scores()).map((s, i) => [s, i] as const).filter(([s]) => s[0] === last?.week && s[1] === last?.round)),
-  );
   const top = $derived(after(rev, () => parse<SavedPlay[]>(session.league.plays()).find((p) => p.latest) ?? null));
 
   /** Your seed today and which way it moved (nothing while you're out): [text, "up", "down" or ""]. */
@@ -52,7 +48,7 @@
     return [...inGame, ...atPractice].join(", ");
   });
 
-  let sheet = $state<"scores" | "practice" | null>(null);
+  let sheet = $state(false);
   let box = $state<number | null>(null);
 </script>
 
@@ -70,8 +66,7 @@
       <span class="links">
         {#if last.game !== null}<button onclick={() => (box = last.game)}>Box score</button>{/if}
         {#if top}<button onclick={onallplays}>All plays</button>{/if}
-        <button onclick={() => (sheet = "scores")}>Every score</button>
-        {#if last.report}<button onclick={() => (sheet = "practice")}>Practice</button>{/if}
+        {#if last.report}<button onclick={() => (sheet = true)}>Practice</button>{/if}
       </span>
     </div>
     {#if top}
@@ -80,7 +75,7 @@
         points={top.rating}
         reason="Top play: {top.reason}"
         when="Q{top.record.period} {top.record.clock}"
-        summary={namedSummary(session, top.record.summary, top.roles)}
+        summary={named(session, top.record)}
         onclick={() => onplays(top.i)}
       />
     {/if}
@@ -88,14 +83,8 @@
   </section>
 {/if}
 
-{#if sheet === "scores" && last}
-  <Dialog title="{last.label} scores" width="44rem" onclose={() => (sheet = null)}>
-    {#each scores as [s, i] (i)}
-      <GameLine {session} home={s[2]} away={s[3]} score={s[4]} records={null} ot={s[5] > 4} division={s[1] === null} onclick={() => (box = i)} />
-    {/each}
-  </Dialog>
-{:else if sheet === "practice" && last?.report}
-  <Dialog title="{last.label} practice" width="42rem" onclose={() => (sheet = null)}>
+{#if sheet && last?.report}
+  <Dialog title="{last.label} practice" width="42rem" onclose={() => (sheet = false)}>
     <Practice {session} report={last.report} {onplayer} />
   </Dialog>
 {/if}

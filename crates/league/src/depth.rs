@@ -131,16 +131,18 @@ fn arrange(players: &[&Player], pattern: &[Style]) -> Vec<u32> {
         .collect()
 }
 
-/// What a returner's danger is made of, and each rating's share.
+/// What makes a good returner, and each rating's share, by what each is
+/// worth (`harness kicks`) with ball security leaned on: a return is more
+/// often fumbled than run back 40 yards.
 pub const RETURN_WEIGHTS: [(Attr, f32); 5] = [
-    (Attr::Spd, 0.4),
-    (Attr::Acc, 0.2),
-    (Attr::Jkm, 0.2),
-    (Attr::Bsc, 0.1),
-    (Attr::Fld, 0.1),
+    (Attr::Spd, 0.35),
+    (Attr::Bsc, 0.25),
+    (Attr::Jkm, 0.25),
+    (Attr::Elu, 0.1),
+    (Attr::Fld, 0.05),
 ];
 
-/// How dangerous a returner is (0–1).
+/// How good a returner he'd be (0–1).
 pub fn return_score(p: &Player) -> f32 {
     RETURN_WEIGHTS.iter().map(|&(a, w)| w * p.rating(a)).sum()
 }

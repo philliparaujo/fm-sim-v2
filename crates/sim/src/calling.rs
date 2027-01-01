@@ -27,6 +27,10 @@
 //! says (`Tendencies::qb_watch`); a spy or a contain rush by coverage
 //! (`SPY`).
 //!
+//! The package follows the offense's personnel and the down; the base
+//! slider (`Tendencies::base`) settles the looks in between (`BASE_PULL`).
+//! What each package is worth: `harness fronts`.
+//!
 //! Smart's knobs:
 //! - Pass share by situation (`pass_share`): long yardage throws, short
 //!   yardage and the goal line run, trailing late throws, leading late runs.
@@ -129,6 +133,14 @@ pub enum CallMode {
     Uniform,
 }
 
+/// How far the base slider moves the package: at either end, the heavy
+/// packages' weights change by e^±`BASE_PULL` and the light ones' by the
+/// opposite. Three receivers still bring mostly nickel, and two backs mostly
+/// base: it settles the ones in between.
+const BASE_PULL: f32 = 0.9;
+/// Base against four receivers, for a team that only plays base.
+const BASE_10: f32 = 0.1;
+
 /// A team's play-calling sliders, each 0–1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tendencies {
@@ -146,6 +158,11 @@ pub struct Tendencies {
     pub man: f32,
     /// Two deep safeties rather than one.
     pub two_high: f32,
+    /// Base personnel (four linemen and three linebackers, or a 5-2)
+    /// rather than nickel and dime, against whatever the offense has out
+    /// there; ½ follows the offense's personnel alone (`BASE_PULL`).
+    #[serde(default = "half")]
+    pub base: f32,
     /// How much the quarterback's designed runs and read options are
     /// called, on the scale of [`runner`]; `None` goes by the passer in the
     /// game (`CallSituation::qb`).
@@ -158,6 +175,10 @@ pub struct Tendencies {
     pub qb_watch: Option<f32>,
 }
 
+fn half() -> f32 {
+    0.5
+}
+
 impl Default for Tendencies {
     fn default() -> Self {
         Self {
@@ -168,6 +189,7 @@ impl Default for Tendencies {
             blitz: 0.35,
             man: 0.4,
             two_high: 0.5,
+            base: 0.5,
             qb_run: None,
             qb_watch: None,
         }
@@ -801,6 +823,19 @@ fn defense_weights(
         OffPersonnel::P12 => [0.45, 0.4, 0.0, 0.05, 0.1, 0.0, 0.0],
         OffPersonnel::P13 | OffPersonnel::P21 => [0.7, 0.1, 0.0, 0.0, 0.2, 0.0, 0.0],
     };
+    let pull = 2.0 * tend.base - 1.0;
+    if pull != 0.0 {
+        if personnel == OffPersonnel::P10 {
+            packages[0] += BASE_10 * pull.max(0.0);
+        }
+        let (heavy, light) = (exp(BASE_PULL * pull), exp(-BASE_PULL * pull));
+        for (w, x) in packages
+            .iter_mut()
+            .zip([heavy, light, light, light, heavy, light, 1.0])
+        {
+            *w *= x;
+        }
+    }
     let (b, m, t) = (tend.blitz, tend.man, tend.two_high);
     // The mug is a pressure look: blitzing teams show it more.
     packages[5] *= 0.5 + b;
@@ -905,6 +940,32 @@ mod tests {
             hurry: false,
             qb: 0.2,
         }
+    }
+
+    /// The share of base and 5-2 fronts a team with this slider plays.
+    fn base_rate(base: f32, personnel: OffPersonnel) -> f32 {
+        let t = Tendencies {
+            base,
+            ..Tendencies::default()
+        };
+        let (p, _) = defense_weights(&t, None, Some(&sit(1, 10.0, 40.0)), personnel);
+        (p[0] + p[4]) / p.iter().sum::<f32>()
+    }
+
+    #[test]
+    fn the_base_slider_settles_the_personnel_in_between() {
+        use OffPersonnel::*;
+        for personnel in OffPersonnel::ALL {
+            let [low, even, high] = [0.05, 0.5, 0.95].map(|b| base_rate(b, personnel));
+            assert!(low <= even && even < high, "{personnel:?}");
+        }
+        // One tight end or two it decides; four receivers or two backs it
+        // mostly doesn't.
+        for personnel in [P11, P12] {
+            assert!(base_rate(0.95, personnel) - base_rate(0.05, personnel) > 0.3);
+        }
+        assert!(base_rate(0.95, P10) < 0.45);
+        assert!(base_rate(0.05, P21) > 0.55);
     }
 
     fn pass_rate(s: &CallSituation) -> f32 {

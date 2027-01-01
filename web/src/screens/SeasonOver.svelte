@@ -7,7 +7,7 @@
   import Ovr from "../components/Ovr.svelte";
   import TeamLogo from "../components/TeamLogo.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { after, ink, overall, parse, record, statLine, type Awards, type PlayerAward, type PlayerLine, type Score, type Session, type Standing } from "../lib/league";
+  import { after, ink, overall, parse, record, statLine, type Awards, type GameResult, type PlayerAward, type PlayerLine, type Score, type Session, type Standing } from "../lib/league";
   import { addHall } from "../lib/store";
 
   type Props = { session: Session; rev: number; standings: Standing[]; onplayer: (id: number) => void; onroster: () => void; onexit: () => void };
@@ -62,7 +62,7 @@
     }
   });
 
-  let box = $state<number | null>(null);
+  let box = $state.raw<number | GameResult | null>(null);
   const champ = $derived(st.champion !== null ? session.teams[st.champion] : null);
   const place = $derived(overall(session, standings).findIndex((s) => s.team === session.human) + 1);
   const mine = $derived(standings.find((s) => s.team === session.human));

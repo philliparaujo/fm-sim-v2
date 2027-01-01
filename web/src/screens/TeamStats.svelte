@@ -1,25 +1,25 @@
-<script module lang="ts">
-  /** The view last looked at. */
-  let kept = $state("summary");
-</script>
-
 <script lang="ts">
   // Every team's regular season, yours marked: the unit scores with the
-  // points, then the numbers on offense, on defense (allowed), special
+  // points, whole games' averages for and against (points, yards, first
+  // downs), then the numbers on offense, on defense (allowed), special
   // teams, and the situations (3rd and 4th downs, 2-point tries, the red
-  // zone) for and against. Any column sorts; click a unit score for what
+  // zone) for and against, with the league's average on top. Any column sorts; click a unit score for what
   // it's made of.
   import Ovr from "../components/Ovr.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import UnitDetail from "../components/UnitDetail.svelte";
-  import { after, parse, record, type Session, type Standing, type TeamStats } from "../lib/league";
+  import { keep } from "../lib/keep.svelte";
+  import { after, parse, record, type Session } from "../lib/league";
   import { fmt } from "../lib/statcols";
+  import { leagueTotals, netPassing, perGame, total, turnovers as lost, type Side, type Totals } from "../lib/totals";
   import { ABOUT_SCORES, readUnits, type Unit } from "../lib/units";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
-  type Totals = { games: number; for: Partial<TeamStats>; against: Partial<TeamStats> };
-  type Side = "for" | "against";
+  const ui = keep("teams", () => ({ view: "summary", sort: { key: "Overall", desc: true } }));
+  const sort = $derived(ui.sort);
+  /** In a column's `get`: the league as one average team. */
+  const LEAGUE = -1;
   type Col = {
     key: string;
     label: string;
@@ -31,21 +31,25 @@
     /** Less is better. */
     low?: boolean;
     signed?: boolean;
+    show?: (x: number) => string;
     /** The count behind a rate, in its tooltip. */
     note?: (t: number) => string;
     unit?: Unit;
   };
 
   const totals = $derived(after(rev, () => parse<Totals[]>(session.league.teamTotals())));
-  const standings = $derived(after(rev, () => new Map(parse<Standing[]>(session.league.standings()).map((s) => [s.team, s]))));
+  const league = $derived(leagueTotals(totals));
   const units = $derived(after(rev, () => readUnits(session)));
 
-  const tv = (t: number, side: Side, k: string) => (totals[t]?.[side]?.[k] as number | undefined) ?? 0;
-  const games = (t: number) => totals[t]?.games || NaN;
-  const net = (t: number, side: Side) => tv(t, side, "pass_yards") - tv(t, side, "sack_yards");
+  const of = (t: number): Totals => (t === LEAGUE ? league : (totals[t] ?? { games: 0, for: {}, against: {} }));
+  const tv = (t: number, side: Side, k: string) => total(of(t), side, k);
+  const games = (t: number) => of(t).games || NaN;
+  /** A count, for the league a team's average. */
+  const sum = (t: number, x: number) => (t === LEAGUE ? x / totals.length : x);
+  const net = (t: number, side: Side) => netPassing(of(t), side);
   const yards = (t: number, side: Side) => net(t, side) + tv(t, side, "rush_yards");
-  const turnovers = (t: number, side: Side) => tv(t, side, "interceptions") + tv(t, side, "fumbles_lost");
-  const points = (t: number, side: Side) => standings.get(t)?.[side === "for" ? "points_for" : "points_against"] ?? 0;
+  const turnovers = (t: number, side: Side) => lost(of(t), side);
+  const points = (t: number, side: Side) => tv(t, side, "points");
   const other = (side: Side): Side => (side === "for" ? "against" : "for");
 
   const unitCol = (unit: Unit, label: string): Col => ({
@@ -82,15 +86,16 @@
     return [
       { key: "ppg", label: "Pts/G", get: (t) => points(t, side) / games(t), digits: 1, low, title: `Points ${what} a game` },
       { key: "ypg", label: "Yds/G", get: (t) => yards(t, side) / games(t), digits: 1, low, title: `Yards ${what} a game` },
+      { key: "fd", label: "1st/G", get: (t) => tv(t, side, "first_downs") / games(t), digits: 1, low, title: `First downs ${what} a game` },
       { key: "ypp", label: "Yds/Play", get: (t) => yards(t, side) / (tv(t, side, "plays") || NaN), digits: 2, low },
       { key: "pass", label: "Pass/G", get: (t) => net(t, side) / games(t), digits: 1, low, title: `Passing yards ${what} a game, net of sacks` },
-      { key: "ptd", label: "Pass TD", get: (t) => tv(t, side, "pass_tds"), low },
-      { key: "int", label: "INT", get: (t) => tv(t, side, "interceptions"), low: !low, title: low ? "Interceptions made" : "Interceptions thrown" },
-      { key: "sacks", label: low ? "Sacks" : "Sacked", get: (t) => tv(t, side, "sacks"), low: !low },
+      { key: "ptd", label: "Pass TD", get: (t) => sum(t, tv(t, side, "pass_tds")), low },
+      { key: "int", label: "INT", get: (t) => sum(t, tv(t, side, "interceptions")), low: !low, title: low ? "Interceptions made" : "Interceptions thrown" },
+      { key: "sacks", label: low ? "Sacks" : "Sacked", get: (t) => sum(t, tv(t, side, "sacks")), low: !low },
       { key: "rush", label: "Rush/G", get: (t) => tv(t, side, "rush_yards") / games(t), digits: 1, low, title: `Rushing yards ${what} a game` },
       { key: "ypc", label: "Yds/Carry", get: (t) => tv(t, side, "rush_yards") / (tv(t, side, "rushes") || NaN), digits: 1, low },
-      { key: "rtd", label: "Rush TD", get: (t) => tv(t, side, "rush_tds"), low },
-      { key: "fl", label: "Fum lost", get: (t) => tv(t, side, "fumbles_lost"), low: !low, title: low ? "Fumbles recovered" : "Fumbles lost" },
+      { key: "rtd", label: "Rush TD", get: (t) => sum(t, tv(t, side, "rush_tds")), low },
+      { key: "fl", label: "Fum lost", get: (t) => sum(t, tv(t, side, "fumbles_lost")), low: !low, title: low ? "Fumbles recovered" : "Fumbles lost" },
     ];
   };
   const kicks = (t: number, side: Side) => tv(t, side, "fg_attempts") + tv(t, side, "xp_attempts") + tv(t, side, "punts");
@@ -118,6 +123,10 @@
       ratio("rz", `${word}Red zone TD`, side, "red_zone_tds", "red_zone_trips", low, `Drives inside the 20 that ended in a touchdown ${what}`),
     ];
   };
+  /** Whole games, its own and its opponents'. */
+  const whole = (side: Side): Col[] =>
+    perGame(side).map((s) => ({ ...s, key: `${s.key}-${side}`, label: `${side === "against" && s.key !== "tog" ? "Opp " : ""}${SHORT[s.key] ?? s.label}`, digits: s.digits ?? 1, get: (t: number) => s.get(of(t)) }));
+  const SHORT: Record<string, string> = { ppg: "Pts", ypg: "Yards", fdg: "1st downs", pypg: "Pass yds", rypg: "Rush yds", ypp: "Yds/play", third: "3rd down", top: "Poss" };
   const diff = (key: string, label: string, get: (t: number, side: Side) => number, title: string, by: (t: number) => number = () => 1, digits = 0): Col => ({
     key,
     label,
@@ -132,7 +141,7 @@
       "summary",
       "Summary",
       [
-        { key: "ovr", label: "OVR", get: (t) => session.teams[t].ovr.overall },
+        { key: "ovr", label: "OVR", get: (t) => (t === LEAGUE ? session.teams.reduce((a, x) => a + x.ovr.overall, 0) / session.teams.length : session.teams[t].ovr.overall) },
         diff("pdiff", "Pts +/−", points, "Points scored minus allowed, a game", games, 1),
         unitCol("Overall", "Overall"),
         unitCol("Offense", "Offense"),
@@ -145,6 +154,7 @@
         diff("todiff", "TO +/−", (t, side) => turnovers(t, other(side)), "Takeaways minus giveaways"),
       ],
     ],
+    ["games", "Per game", [...whole("for").filter((c) => c.key !== "plays-for"), ...whole("against").filter((c) => !["plays-against", "top-against"].includes(c.key))]],
     ["offense", "Offense", play("for")],
     ["defense", "Defense", play("against")],
     [
@@ -164,16 +174,16 @@
     ],
     ["situations", "Situational", [...situations("for"), ...situations("against")]],
   ];
-  const cols = $derived((VIEWS.find(([k]) => k === kept) ?? VIEWS[0])[2]);
+  const cols = $derived((VIEWS.find(([k]) => k === ui.view) ?? VIEWS[0])[2]);
 
-  let sort = $state<{ key: string; desc: boolean }>({ key: "Overall", desc: true });
   function view(key: string) {
-    kept = key;
+    if (key === ui.view) return;
+    ui.view = key;
     const first = (VIEWS.find(([k]) => k === key) ?? VIEWS[0])[2][0];
-    sort = key === "summary" ? { key: "Overall", desc: true } : { key: first.key, desc: !first.low };
+    ui.sort = key === "summary" ? { key: "Overall", desc: true } : { key: first.key, desc: !first.low };
   }
   function sortBy(c: Col) {
-    sort = sort.key === c.key ? { key: c.key, desc: !sort.desc } : { key: c.key, desc: !c.low };
+    ui.sort = sort.key === c.key ? { key: c.key, desc: !sort.desc } : { key: c.key, desc: !c.low };
   }
   const rows = $derived.by(() => {
     void totals;
@@ -195,7 +205,7 @@
   /** A top rank worth coloring: not one half the league shares (every extra point made). */
   const top = (key: string, r: number | null) => r !== null && r <= 3 && (ranks.get(key) ?? []).filter((x) => x === r).length <= 3;
   const last = $derived(session.teams.length - 3);
-  const show = (c: Col, x: number) => (Number.isNaN(x) ? "" : `${c.signed && x > 0 ? "+" : ""}${fmt(x, c.digits)}${c.pct ? "%" : ""}`);
+  const show = (c: Col, x: number) => (Number.isNaN(x) ? "" : c.show ? c.show(x) : `${c.signed && x > 0 ? "+" : ""}${fmt(x, c.digits)}${c.pct ? "%" : ""}`);
 
   let open = $state<{ unit: Unit; team: number } | null>(null);
 </script>
@@ -203,7 +213,7 @@
 <div class="page table">
   <div class="bar">
     <span class="seg">
-      {#each VIEWS as [key, label] (key)}<button class:active={kept === key} onclick={() => view(key)}>{label}</button>{/each}
+      {#each VIEWS as [key, label] (key)}<button class:active={ui.view === key} onclick={() => view(key)}>{label}</button>{/each}
     </span>
   </div>
   <div class="wrap felt-panel">
@@ -221,6 +231,13 @@
         </tr>
       </thead>
       <tbody>
+        {#if totals.some((t) => t.games)}
+          <tr class="league">
+            <td></td>
+            <td class="left" colspan="2">League average</td>
+            {#each cols as c (c.key)}<td>{c.signed ? "" : c.unit ? "50" : show(c, c.get(LEAGUE))}</td>{/each}
+          </tr>
+        {/if}
         {#each rows as id, k (id)}
           <tr class:me={id === session.human}>
             <td class="rank muted">{k + 1}</td>
@@ -275,6 +292,10 @@
   tr.me td {
     background: rgba(232, 197, 71, 0.12);
     font-weight: 700;
+  }
+  tr.league td {
+    color: var(--gold);
+    border-bottom: 1px solid var(--line);
   }
   .top {
     color: #7fe0a0;

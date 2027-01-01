@@ -10,6 +10,10 @@
 //!   sack yards aren't charged to passing (as in the team line).
 //! - A tackle for loss is a tackle of an offensive ball carrier on a play
 //!   from scrimmage that lost yards; a sack counts as one too.
+//! - Coverage: a throw counts against the defender who was playing its
+//!   target man-to-man when it was thrown, or else the nearest to him when
+//!   it got there (within 10 yards; `Play::arrive`), whoever makes the
+//!   tackle. Every defender not rushing has a coverage snap.
 //! - Pass defenses are breakups, punch-outs and interceptions.
 //! - An offensive lineman has a pass block on every dropback and a run
 //!   block on every run; he loses it if a defender beats him within
@@ -24,7 +28,7 @@ use crate::events::{EventKind, Outcome, PlayKind, PlayResult};
 use crate::kicking::{KickKind, KickOutcome};
 use crate::personnel::Role;
 use crate::play::{Play, RUSH_WIN_WINDOW};
-use crate::players::{ON_FIELD, Position};
+use crate::players::{DEFENSE, ON_FIELD, Position};
 use crate::units::TICK_HZ;
 
 /// Zero fields are left out of the JSON (most of a line is zeros).
@@ -126,6 +130,25 @@ pub struct PlayerLine {
     pub interceptions: u32,
     #[serde(skip_serializing_if = "zero")]
     pub passes_defended: u32,
+    /// Pass plays he dropped into coverage on, and the throws at the man he
+    /// had (`PlayResult::cover`), with what came of them.
+    #[serde(skip_serializing_if = "zero")]
+    pub coverage_snaps: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub cover_targets: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub cover_catches: u32,
+    #[serde(skip_serializing_if = "zero")]
+    pub cover_yards: f32,
+    #[serde(skip_serializing_if = "zero")]
+    pub cover_tds: u32,
+    /// Throws at his man that were picked off, by him or anyone.
+    #[serde(skip_serializing_if = "zero")]
+    pub cover_interceptions: u32,
+    /// Yards he gave up fewer than an average defender at his position
+    /// would have on his coverage snaps (`EXPECTED`); negative for more.
+    #[serde(skip_serializing_if = "zero")]
+    pub cover_saved: f32,
     #[serde(skip_serializing_if = "zero")]
     pub forced_fumbles: u32,
     #[serde(skip_serializing_if = "zero")]
@@ -182,16 +205,25 @@ impl PlayerLine {
 
     /// NFL passer rating (0–158.3), or `None` without an attempt.
     pub fn passer_rating(&self) -> Option<f32> {
-        if self.pass_attempts == 0 {
-            return None;
-        }
-        let att = self.pass_attempts as f32;
-        let part = |x: f32| x.clamp(0.0, 2.375);
-        let a = part((self.completions as f32 / att - 0.3) * 5.0);
-        let b = part((self.pass_yards / att - 3.0) * 0.25);
-        let c = part(self.pass_tds as f32 / att * 20.0);
-        let d = part(2.375 - self.interceptions_thrown as f32 / att * 25.0);
-        Some((a + b + c + d) / 6.0 * 100.0)
+        rating(
+            self.pass_attempts,
+            self.completions,
+            self.pass_yards,
+            self.pass_tds,
+            self.interceptions_thrown,
+        )
+    }
+
+    /// The passer rating on throws at the man he was covering, or `None`
+    /// without one.
+    pub fn rating_against(&self) -> Option<f32> {
+        rating(
+            self.cover_targets,
+            self.cover_catches,
+            self.cover_yards,
+            self.cover_tds,
+            self.cover_interceptions,
+        )
     }
 
     /// Adds another line (a later game) into this one.
@@ -240,6 +272,13 @@ impl PlayerLine {
         self.doubled += o.doubled;
         self.interceptions += o.interceptions;
         self.passes_defended += o.passes_defended;
+        self.coverage_snaps += o.coverage_snaps;
+        self.cover_targets += o.cover_targets;
+        self.cover_catches += o.cover_catches;
+        self.cover_yards += o.cover_yards;
+        self.cover_tds += o.cover_tds;
+        self.cover_interceptions += o.cover_interceptions;
+        self.cover_saved += o.cover_saved;
         self.forced_fumbles += o.forced_fumbles;
         self.fumble_recoveries += o.fumble_recoveries;
         self.defensive_tds += o.defensive_tds;
@@ -256,6 +295,29 @@ impl PlayerLine {
         self.punt_return_yards += o.punt_return_yards;
         self.return_tds += o.return_tds;
     }
+}
+
+/// Yards an average regular at each position gives up per coverage snap
+/// (`harness corners`): corners are thrown at most.
+fn expected(position: Option<Position>) -> f32 {
+    match position {
+        Some(Position::Cb) => 0.94,
+        Some(Position::S) => 0.69,
+        _ => 0.83,
+    }
+}
+
+fn rating(attempts: u32, completions: u32, yards: f32, tds: u32, picks: u32) -> Option<f32> {
+    if attempts == 0 {
+        return None;
+    }
+    let att = attempts as f32;
+    let part = |x: f32| x.clamp(0.0, 2.375);
+    let a = part((completions as f32 / att - 0.3) * 5.0);
+    let b = part((yards / att - 3.0) * 0.25);
+    let c = part(tds as f32 / att * 20.0);
+    let d = part(2.375 - picks as f32 / att * 25.0);
+    Some((a + b + c + d) / 6.0 * 100.0)
 }
 
 fn zero<T: Default + PartialEq>(x: &T) -> bool {
@@ -374,6 +436,24 @@ pub fn credit(
         .position(|&role| role == Role::Qb)
         .map(|s| s as u8);
     let rush = matches!(r.kind, PlayKind::Run | PlayKind::Kneel) || (r.scramble && !r.is_attempt());
+    if r.kind == PlayKind::Pass {
+        for d in DEFENSE.filter(|&d| play.coverers & (1 << d) != 0) {
+            let l = at(lines, on, d as u8);
+            l.coverage_snaps += 1;
+            l.cover_saved += expected(l.position);
+        }
+    }
+    if let Some(d) = r.cover.filter(|_| r.is_attempt() && !r.throwaway) {
+        let d = at(lines, on, d);
+        d.cover_targets += 1;
+        d.cover_interceptions += u32::from(r.outcome == Outcome::Interception);
+        if r.is_completion() {
+            d.cover_catches += 1;
+            d.cover_yards += r.yards;
+            d.cover_saved -= r.yards;
+            d.cover_tds += u32::from(td);
+        }
+    }
     if r.is_attempt() {
         let Some(passer) = thrower.or(qb) else {
             return;

@@ -11,7 +11,7 @@
   import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import { downOf, sound } from "../lib/audio";
-  import { after, matchColors, matchKits, namedSummary, parse, tierColor, type Clip, type SavedPlay, type Session } from "../lib/league";
+  import { after, matchColors, matchKits, named, parse, tierColor, type Clip, type SavedPlay, type Session } from "../lib/league";
   import { H, loadSim, type PlayInfo, type PlayLog, type SimMeta } from "../lib/sim";
   import { FieldScene, type CameraMode } from "../render/scene";
 
@@ -236,7 +236,7 @@
             active={p.i === current}
             reason={p.reason}
             when="{title === 'Plays of the season' ? `${p.label} · ` : ''}Q{p.record.period} {p.record.clock}"
-            summary={namedSummary(session, p.record.summary, p.roles)}
+            summary={named(session, p.record)}
             onclick={() => load(p.i)}
           />
         {/each}
@@ -263,7 +263,7 @@
         {#if done}
           <div class="lower">
             <TeamTag team={session.teams[play.team]} />
-            <span>{namedSummary(session, play.record.summary, play.roles)}</span>
+            <span>{named(session, play.record)}</span>
           </div>
         {/if}
       {/if}

@@ -183,7 +183,13 @@ mod tests {
             past += usize::from(r.yards > PAST);
             if p.slid.is_some() {
                 slid += 1;
-                lost += usize::from(r.fumble);
+                // (Not one he had back before he slid.)
+                lost += p
+                    .events
+                    .iter()
+                    .skip_while(|e| !matches!(e.kind, EventKind::Slide { .. }))
+                    .filter(|e| matches!(e.kind, EventKind::Fumble { .. }))
+                    .count();
                 assert!(p.impacts.is_empty(), "a slide is no hit");
             }
         }

@@ -8,6 +8,7 @@
   // Any name opens the player.
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
+  import { keep } from "../lib/keep.svelte";
   import { after, gradeColor, parse, slotOf, type DepthView, type PlayerView, type Session } from "../lib/league";
 
   let { session, rev, changed }: { session: Session; rev: number; changed: () => Promise<void> } = $props();
@@ -27,8 +28,9 @@
   const nextTe = $derived((chart.order.TE ?? []).filter((id) => !players.find((p) => p.id === id)?.out)[1] ?? null);
   const fullback = $derived(chart.fullback ?? nextTe);
 
-  let allReturners = $state(false);
-  let allBacks = $state(false);
+  const ui = keep("specials", () => ({ returners: false, backs: false }));
+  const allReturners = $derived(ui.returners);
+  const allBacks = $derived(ui.backs);
   const ranked = (all: PlayerView[], by: (p: PlayerView) => number) => [...all].sort((a, b) => by(b) - by(a));
   const short = (sorted: PlayerView[], keep: (number | null)[]) => {
     const top = sorted.filter((p) => p.out === 0).slice(0, TOP);
@@ -114,7 +116,7 @@
     </div>
     <div class="auto">
       {#if everyReturner.length > fewReturners.length}
-        <button aria-expanded={allReturners} onclick={() => (allReturners = !allReturners)}>{allReturners ? "Show fewer" : `Show all ${everyReturner.length}`}</button>
+        <button aria-expanded={allReturners} onclick={() => (ui.returners = !allReturners)}>{allReturners ? "Show fewer" : `Show all ${everyReturner.length}`}</button>
       {/if}
       {#each JOBS as [job], slot (job)}
         {#if chart.namedReturners[slot] !== null}
@@ -152,7 +154,7 @@
     </div>
     <div class="auto">
       {#if everyBack.length > fewBacks.length}
-        <button aria-expanded={allBacks} onclick={() => (allBacks = !allBacks)}>{allBacks ? "Show fewer" : `Show all ${everyBack.length}`}</button>
+        <button aria-expanded={allBacks} onclick={() => (ui.backs = !allBacks)}>{allBacks ? "Show fewer" : `Show all ${everyBack.length}`}</button>
       {/if}
       {#if chart.fullback !== null}
         <button onclick={() => setFullback(null)}>Set to automatic</button>

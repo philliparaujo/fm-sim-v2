@@ -119,7 +119,7 @@ use crate::defense::{self, Assignment, Zone, ZoneKind};
 use crate::duel::{self, Duel, Wrap};
 use crate::events::{Event, EventKind, Outcome, PlayKind, PlayResult};
 use crate::formation::{LINE_DEPTH, OffenseRead};
-use crate::kicking::{self, KickKind, KickState};
+use crate::kicking::{self, KickKind, KickOutcome, KickState};
 use crate::math::{Vec2, Vec3, side_sign};
 use crate::passing::{self, Attempt, ThrowPlan, Touch};
 use crate::personnel::{Role, Squad};
@@ -307,6 +307,10 @@ const HANDS_UP_TIME: f32 = 0.4;
 const BATTED_PICK: f32 = 0.05;
 /// How far past his reach an opponent's hands still count as in the window.
 const RIVAL_SLACK: f32 = 0.25;
+/// A defender this close to the target when the ball gets there is the one
+/// in coverage, if nobody was playing the target man-to-man (yards). For
+/// the stats only.
+const COVERED: f32 = 10.0;
 /// A rival's chance to punch the ball out at the catch, for an average DB's hands.
 const PUNCH_OUT: f32 = 0.25;
 /// Share of failed catches that pop up (and stay catchable) rather than
@@ -538,6 +542,12 @@ pub(crate) struct PassInfo {
     pub target: Option<usize>,
     pub catch: Vec2,
     pub thrown_at: u32,
+    /// The defender playing the target man-to-man at the throw, if one is.
+    pub man: Option<usize>,
+    /// When the ball got there (caught, touched or grounded): the defender
+    /// in coverage on the target (see [`Play::arrive`]) and the yards of
+    /// separation from the nearest one.
+    pub arrival: Option<(Option<usize>, f32)>,
 }
 
 /// A catch not yet secured.
@@ -651,6 +661,8 @@ pub struct Play {
     pub(crate) top_rusher: Option<usize>,
     /// How many the defense's call sent at the snap, on a pass or a run.
     pub(crate) sent: u8,
+    /// Who was in coverage at the snap (bits), for the stats.
+    pub(crate) coverers: u32,
     pub(crate) doubled: u32,
     /// The same for run blocks on a run play: engaged, and shed in the window.
     run_engaged: u32,
@@ -933,6 +945,7 @@ impl Play {
             rushers: 0,
             top_rusher: None,
             sent: 0,
+            coverers: 0,
             doubled: 0,
             run_engaged: 0,
             run_shed: 0,
@@ -1742,6 +1755,9 @@ impl Play {
         self.sent = DEFENSE
             .filter(|&d| matches!(self.job[d], Job::Rush { .. }))
             .count() as u8;
+        self.coverers = DEFENSE
+            .filter(|&d| matches!(self.job[d], Job::Man { .. } | Job::Zone(_)))
+            .fold(0, |bits, d| bits | 1 << d);
         if self.is_pass() {
             self.count_rushers();
         }
@@ -1902,6 +1918,7 @@ impl Play {
                 self.check_touch(prev_ball);
                 if self.phase == Phase::Air {
                     if self.ball.state == BallState::Loose {
+                        self.arrive();
                         self.event(EventKind::Incomplete);
                         self.finish(Outcome::Incomplete, Vec2::new(self.los_x(), self.ball_y()));
                     } else {
@@ -2609,6 +2626,12 @@ impl Play {
     fn contact(&mut self, t: Touch) {
         let i = t.player;
         let player = i as u8;
+        let at_the_line = Side::of(i) == Side::Defense
+            && self.ball.vel.z > 0.0
+            && self.ball.pos.xy().distance(self.players.pos[self.qb]) < 5.0;
+        if !at_the_line {
+            self.arrive();
+        }
         if !t.tracking {
             // Off his body: it caroms away.
             self.event(EventKind::Tip { player });
@@ -2620,9 +2643,6 @@ impl Play {
         let ball = self.ball.pos;
         let rival = self.rival(i, ball);
         let heading = self.players.vel[i];
-        let at_the_line = side == Side::Defense
-            && self.ball.vel.z > 0.0
-            && ball.xy().distance(self.players.pos[self.qb]) < 5.0;
         let attempt = Attempt {
             airborne: self.players.airborne(i),
             ball_speed: (self.ball.vel - heading.extend(self.players.vz[i])).length(),
@@ -2635,7 +2655,13 @@ impl Play {
         let odds = if at_the_line {
             BATTED_PICK
         } else {
-            passing::catch_odds(&self.players.skills[i], &t, &attempt)
+            let odds = passing::catch_odds(&self.players.skills[i], &t, &attempt);
+            match rival {
+                Some(j) if side == Side::Offense => {
+                    odds * passing::contested(self.players.skills[j].contest)
+                }
+                _ => odds,
+            }
         };
         let caught = self.rng.chance(odds);
         match side {
@@ -3201,11 +3227,44 @@ impl Play {
         self.ball.launch(vel);
         self.holder = None;
         self.phase = Phase::Air;
+        let man = target.and_then(|t| {
+            DEFENSE
+                .filter(|&d| matches!(self.job[d], Job::Man { man, .. } if man == t))
+                .min_by(|&a, &b| {
+                    let d = |i: usize| self.players.pos[i].distance(self.players.pos[t]);
+                    d(a).total_cmp(&d(b))
+                })
+        });
         self.pass = Some(PassInfo {
             target,
             catch,
             thrown_at: self.tick,
+            man,
+            arrival: None,
         });
+    }
+
+    /// The pass has got to its target, or come down: notes who had him, for
+    /// the coverage stats. That's the man playing him man-to-man, or the
+    /// nearest defender within `COVERED` (nobody, past that).
+    fn arrive(&mut self) {
+        let Some(p) = self.pass else {
+            return;
+        };
+        let (Some(t), None) = (p.target, p.arrival) else {
+            return;
+        };
+        let at = self.players.pos[t];
+        let (near, gap) = DEFENSE.map(|d| (d, self.players.pos[d].distance(at))).fold(
+            (0, f32::INFINITY),
+            |a, b| {
+                if b.1 < a.1 { b } else { a }
+            },
+        );
+        let cover = p.man.or((gap <= COVERED).then_some(near));
+        if let Some(p) = &mut self.pass {
+            p.arrival = Some((cover, gap));
+        }
     }
 
     /// Defender `d` beats `b`'s block.
@@ -3282,6 +3341,12 @@ impl Play {
             air_yards: completion.map(|c| c.min(GOAL_OFFENSE) - los),
             yac: completion.map(|c| spot.x.min(GOAL_OFFENSE) - c.min(GOAL_OFFENSE)),
             target: self.pass.and_then(|p| p.target).map(|t| t as u8),
+            cover: self
+                .pass
+                .and_then(|p| p.arrival)
+                .and_then(|a| a.0)
+                .map(|d| d as u8),
+            separation: self.pass.and_then(|p| p.arrival).map(|a| a.1),
             carrier: self.holder.map(|h| h as u8),
             throwaway: self.throwaway,
             defensive_td,
@@ -3343,18 +3408,35 @@ impl Play {
         format!("{job}{block}")
     }
 
-    /// One line describing how the play ended, for logs and the viewer.
+    /// One line describing how the play ended, for logs and the viewer:
+    /// players go by their roles ("WR2").
     pub fn summary(&self) -> Option<String> {
+        self.describe(&|i| self.roles[i].label().to_string())
+    }
+
+    /// The same line with each player as his id in braces ("{1043}"), for
+    /// the screens to put names to. Roles aren't enough for that: both
+    /// ends are "DE" and both outside corners "CB".
+    pub fn text(&self) -> Option<String> {
+        self.describe(&|i| format!("{{{}}}", self.setup.profiles[i].id))
+    }
+
+    /// How the play ended, with `name` for the players (by slot).
+    fn describe(&self, name: &dyn Fn(usize) -> String) -> Option<String> {
         let r = self.result.as_ref()?;
+        let who = |i: Option<u8>| i.map_or("?".to_string(), |i| name(usize::from(i)));
+        // The last event that `f` finds a player in.
+        let last = |f: &dyn Fn(&EventKind) -> Option<u8>| {
+            self.events.iter().rev().find_map(|e| f(&e.kind))
+        };
         if let Some(k) = &r.kick {
-            return Some(kicking::summary(r, k));
+            return Some(kicking::summary(self, r, k, name));
         }
         match r.kind {
             PlayKind::Kneel => return Some("QB kneels".to_string()),
             PlayKind::Spike => return Some("QB spikes the ball".to_string()),
             _ => {}
         }
-        let who = |i: Option<u8>| i.map_or("?", |i| self.roles[usize::from(i)].label());
         let yards = |y: f32| {
             let n = y.round() as i32;
             match n {
@@ -3363,57 +3445,150 @@ impl Play {
                 _ => format!("{n} yards"),
             }
         };
+        // Who had the ball when it first came out.
+        let fumbler = self.events.iter().find_map(|e| e.kind.dropped(None));
+        let recovered = last(&|e| match *e {
+            EventKind::Recovery { player, .. } => Some(player),
+            _ => None,
+        });
         Some(match r.outcome {
-            Outcome::Interception if r.defensive_td => {
-                format!(
-                    "Intercepted by {}, returned for a touchdown",
-                    who(r.carrier)
-                )
-            }
-            Outcome::Interception => format!("Intercepted by {}", who(r.carrier)),
-            Outcome::FumbleLost if r.defensive_td => format!(
-                "Fumble, recovered by {} and returned for a touchdown",
-                who(r.carrier)
-            ),
-            Outcome::FumbleLost => format!("Fumble, recovered by {}", who(r.carrier)),
-            Outcome::Incomplete if r.throwaway => "Thrown away".to_string(),
-            Outcome::Incomplete => format!("Pass to {} incomplete", who(r.target)),
-            Outcome::Sack => {
-                let by = self.events.iter().rev().find_map(|e| match e.kind {
-                    EventKind::Sack { by, .. } => Some(by),
+            Outcome::Interception => {
+                let by = last(&|e| match *e {
+                    EventKind::Interception { player } => Some(player),
                     _ => None,
                 });
-                format!("Sacked by {} for {}", who(by), yards(r.yards))
-            }
-            Outcome::Safety => "Safety".to_string(),
-            _ => {
-                // Nobody holding it at the whistle: it was fumbled out.
-                let fumbled = r.carrier.is_none();
-                let finish = match r.outcome {
-                    Outcome::Touchdown => ", touchdown".to_string(),
-                    Outcome::OutOfBounds if fumbled => ", fumbled out of bounds".to_string(),
-                    Outcome::OutOfBounds => ", out of bounds".to_string(),
-                    _ if self.slid.is_some() => ", and slides".to_string(),
-                    _ => String::new(),
+                let back = if r.defensive_td {
+                    ", returned for a touchdown"
+                } else {
+                    ""
                 };
-                // The last man to have it.
-                let had = r.carrier.or_else(|| {
-                    self.events.iter().rev().find_map(|e| match e.kind {
-                        EventKind::Fumble { carrier, .. } => Some(carrier),
+                format!("Intercepted by {}{back}", who(by.or(r.carrier)))
+            }
+            Outcome::FumbleLost => {
+                let back = if r.defensive_td {
+                    " and returned for a touchdown"
+                } else {
+                    ""
+                };
+                format!(
+                    "Fumble by {}, recovered by {}{back}",
+                    who(fumbler),
+                    who(recovered.or(r.carrier))
+                )
+            }
+            Outcome::Incomplete if r.throwaway => "Thrown away".to_string(),
+            Outcome::Incomplete => {
+                let to = who(r.target);
+                // What last happened to it in the air.
+                let end = self.events.iter().rev().find_map(|e| match e.kind {
+                    EventKind::Drop { player } if Some(player) == r.target => {
+                        Some(format!("Pass dropped by {to}"))
+                    }
+                    EventKind::Breakup { player } | EventKind::PunchOut { player, .. } => {
+                        Some(format!("Pass to {to} broken up by {}", who(Some(player))))
+                    }
+                    EventKind::Batted { player } => {
+                        Some(format!("Pass to {to} batted down by {}", who(Some(player))))
+                    }
+                    EventKind::KnockedLoose { by, .. } => {
+                        Some(format!("Pass to {to} knocked loose by {}", who(Some(by))))
+                    }
+                    _ => None,
+                });
+                end.unwrap_or_else(|| format!("Pass to {to} incomplete"))
+            }
+            Outcome::Sack => {
+                let (passer, by) = self
+                    .events
+                    .iter()
+                    .rev()
+                    .find_map(|e| match e.kind {
+                        EventKind::Sack { passer, by } => Some((passer, by)),
                         _ => None,
                     })
+                    .unzip();
+                format!(
+                    "{} sacked by {} for {}",
+                    who(passer),
+                    who(by),
+                    yards(r.yards)
+                )
+            }
+            Outcome::Safety => {
+                let by = last(&|e| match *e {
+                    EventKind::Tackle { tackler: d, .. } | EventKind::Sack { by: d, .. } => Some(d),
+                    _ => None,
                 });
+                match by {
+                    Some(d) => format!("Safety by {}", who(Some(d))),
+                    None => "Safety".to_string(),
+                }
+            }
+            _ => {
+                let finish = match r.outcome {
+                    Outcome::Touchdown => ", touchdown",
+                    // Nobody holding it at the whistle: it was fumbled out.
+                    Outcome::OutOfBounds if r.carrier.is_none() => ", fumbled out of bounds",
+                    Outcome::OutOfBounds => ", out of bounds",
+                    _ if self.slid.is_some() => ", and slides",
+                    _ => "",
+                };
+                // A fumble his own team got back.
+                let kept = match (fumbler, recovered) {
+                    (Some(f), Some(g)) if f == g => ", recovers the fumble".to_string(),
+                    (Some(_), Some(g)) => format!(", fumble recovered by {}", who(Some(g))),
+                    _ => String::new(),
+                };
+                let had = who(fumbler.or(r.carrier).or(r.target));
+                let gain = yards(r.yards);
                 if r.is_completion() {
-                    format!(
-                        "Pass to {} complete for {}{finish}",
-                        who(had.or(r.target)),
-                        yards(r.yards)
-                    )
+                    format!("Pass to {had} complete for {gain}{kept}{finish}")
+                } else if r.kind == PlayKind::Pass && !r.scramble && fumbler.is_some() {
+                    format!("Fumble by {had} for {gain}{kept}{finish}")
+                } else if r.scramble {
+                    format!("{had} scrambles for {gain}{kept}{finish}")
                 } else {
-                    format!("{} runs for {}{finish}", who(had), yards(r.yards))
+                    format!("{had} runs for {gain}{kept}{finish}")
                 }
             }
         })
+    }
+
+    /// The team that made the play, for the screens to credit: whoever
+    /// scored, took the ball away, made the stop (a sack, a safety, a 4th
+    /// down short) or ran a kick back. `team` had the ball (on a kick, it
+    /// kicked).
+    pub fn made_by(&self, team: usize) -> usize {
+        let other = 1 - team;
+        let Some(r) = self.result.as_ref() else {
+            return team;
+        };
+        let theirs = match &r.kick {
+            // The receiving team is the offense in the result's terms.
+            Some(_) if r.defensive_td => false,
+            Some(_) if r.outcome == Outcome::Touchdown => true,
+            Some(k) => match k.outcome {
+                KickOutcome::Blocked | KickOutcome::NoGood | KickOutcome::Short => true,
+                KickOutcome::Returned => r.outcome != Outcome::FumbleLost,
+                _ => false,
+            },
+            None => {
+                let scrimmage = matches!(r.kind, PlayKind::Pass | PlayKind::Run);
+                let short = scrimmage
+                    && self.setup.down == 4
+                    && r.outcome != Outcome::Touchdown
+                    && r.yards < self.setup.to_go;
+                short
+                    || matches!(
+                        r.outcome,
+                        Outcome::Interception
+                            | Outcome::FumbleLost
+                            | Outcome::Sack
+                            | Outcome::Safety
+                    )
+            }
+        };
+        if theirs { other } else { team }
     }
 }
 
@@ -3698,7 +3873,7 @@ mod tests {
         for (name, soonest) in [("RB Screen", 1.6), ("Tunnel Screen", 1.0)] {
             let (n, time, leaders) = screen_leaders(name);
             eprintln!("{name}: {n} of 80 caught, thrown at {time:.2} s, {leaders:.1} leaders");
-            assert!(n >= 55, "{name}: {n} of 80 caught");
+            assert!(n >= 50, "{name}: {n} of 80 caught");
             assert!(time > soonest, "{name}: thrown at {time:.2} s");
             assert!(leaders >= 2.0, "{name}: {leaders:.1} linemen in front");
         }

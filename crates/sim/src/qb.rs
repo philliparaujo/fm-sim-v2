@@ -41,8 +41,10 @@
 //!   50-yard bomb needs him wide open. He trusts a good route runner into a tighter window:
 //!   the bar moves `TRUST` yards per unit of the receiver's `route` skill
 //!   away from 0.5 (so a back, a poor route runner, needs more room). A
-//!   receiver who is clearly covered gets a quick glance; others get
-//!   `READ_TIME`.
+//!   receiver who is clearly covered gets a quick glance (`GLANCE`); others
+//!   get `READ_TIME`. His processing (`read_time`) bends both, the glance
+//!   most (`GLANCE_PROCESS`, `READ_PROCESS`): a quick one is off a covered
+//!   man and on to the open one sooner.
 //! - The shot: a route straight up the field (`RouteKind::is_shot`) gets a
 //!   look as it comes open (`SHOT_LOOK`) wherever he is in his reads, unless
 //!   he's under fire; he throws it if it clears the same bar.
@@ -93,12 +95,12 @@
 use crate::agents;
 use crate::calling;
 use crate::events::EventKind;
-use crate::math::Vec2;
+use crate::math::{Vec2, exp};
 use crate::passing::{self, ThrowPlan};
 use crate::play::{GOAL_OFFENSE, Job, Play};
 use crate::playbook::{OffensePlay, PASS_CONCEPTS, PassTrick, RouteKind};
 use crate::players::{DEFENSE, OFFENSE};
-use crate::units::{DT, FIELD_WIDTH, seconds_to_ticks};
+use crate::units::{DECISION_INTERVAL, DT, FIELD_WIDTH, seconds_to_ticks};
 
 /// Seconds to hit at which the QB starts moving in the pocket.
 /// The average player's; each has his own (`Skills::feel`).
@@ -218,6 +220,10 @@ pub(crate) const ANTICIPATE: f32 = 0.2;
 /// The average player's; each has his own (`Skills::read_time`).
 pub(crate) const READ_TIME: f32 = 0.5;
 const GLANCE: f32 = 0.2;
+/// How his read time (processing) bends each: the glance and the read take
+/// e^(this × how far his read time is from average) as long.
+const GLANCE_PROCESS: f32 = 5.0;
+const READ_PROCESS: f32 = 2.0;
 const COVERED: f32 = -1.0;
 /// The QB leads a receiver along the path he'll really run (speeding up,
 /// braking for breaks), sampled this often and this far ahead.
@@ -463,9 +469,19 @@ pub(crate) fn think(p: &mut Play) {
         }
         let on = (p.tick - p.read_since) as f32 * DT;
         let covered = plan.is_none_or(|pl| pl.open < COVERED);
-        if on >= sk.read_time || (covered && on >= GLANCE) {
+        // A quick processor gets off a covered man much faster, and off one
+        // who might still come open a little faster.
+        let slow = sk.read_time / READ_TIME - 1.0;
+        let spent = if covered {
+            GLANCE * exp(GLANCE_PROCESS * slow)
+        } else {
+            READ_TIME * exp(READ_PROCESS * slow)
+        };
+        if on >= spent - 1e-4 {
             p.read_index = (p.read_index + 1) % p.progression.len();
-            p.read_since = p.tick;
+            // He moved on between decisions: the next read has the rest.
+            p.read_since = (p.read_since + (spent / DT) as u32)
+                .clamp(p.tick - (DECISION_INTERVAL - 1), p.tick);
         }
     }
 

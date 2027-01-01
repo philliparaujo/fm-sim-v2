@@ -3,10 +3,11 @@
   // the whole
   // regular season (`lib/units`), whatever the filters. Then what the snaps
   // of the season say (`lib/analytics`). One row of filters (the team, its offense or defense, down,
-  // man or zone, pass rush) scopes everything under it: the advanced numbers
+  // man or zone, pass rush, each side's personnel) scopes everything under
+  // it but the first panel, whole games' averages: the advanced numbers
   // with the league's average and the team's rank, the plays called and what
-  // they gained (or the same by type of play, man or zone, passer, runner or
-  // receiver), the play picked
+  // they gained (or the same by type of play, throw depth, personnel, man or
+  // zone, passer, runner, receiver or who was covering him), the play picked
   // from that table drawn up with how it has done, and charts of where the
   // throws and runs went. It opens on the few numbers that say the most;
   // "Every number" adds the rest.
@@ -14,10 +15,12 @@
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { commonest, conceptInfo, conceptKey, groupBy, inMan, playbook, playType, readSnaps, tally, type RunInfo, type Snap, type Tally } from "../lib/analytics";
+  import { commonest, conceptInfo, conceptKey, depthOf, DEPTHS, groupBy, heavy, inBase, inMan, isHeavy, personnel, personnelName, playbook, playType, readSnaps, tally, type RunInfo, type Snap, type Tally } from "../lib/analytics";
   import UnitDetail from "../components/UnitDetail.svelte";
   import UnitTiles from "../components/UnitTiles.svelte";
-  import { after, record, type Session } from "../lib/league";
+  import { keep } from "../lib/keep.svelte";
+  import { after, parse, record, type Session } from "../lib/league";
+  import { leagueTotals, perGame, type GameStat, type Totals } from "../lib/totals";
   import { readUnits, type Unit } from "../lib/units";
 
   let { session, rev }: { session: Session; rev: number } = $props();
@@ -33,19 +36,30 @@
   }
   /** What shows without it. */
   const MAIN: (keyof Tally | "share")[] = [
-    ...(["completion", "perDropback", "passSuccess", "passExplosive", "interception", "sack", "pressure"] as const),
-    ...(["perCarry", "beforeContact", "afterContact", "runSuccess", "stuffed", "runExplosive", "runFumble"] as const),
+    ...(["completion", "perDropback", "perShort", "perMedium", "perDeep", "perHeavyPass", "perLightPass", "passSuccess", "passExplosive", "interception", "sack", "pressure", "separation", "drop"] as const),
+    ...(["perCarry", "perHeavyRun", "perLightRun", "beforeContact", "afterContact", "runSuccess", "stuffed", "runExplosive", "runFumble"] as const),
   ];
-  const MAIN_COLS: (keyof Tally | "share")[] = ["plays", "share", "average", "success", "explosive", "completion", "perAttempt", "interception", "sack", "stuffed"];
+  const MAIN_COLS: (keyof Tally | "share")[] = ["plays", "share", "average", "success", "explosive", "completion", "perAttempt", "interception", "sack", "stuffed", "separation", "drop", "rating", "perShort", "perMedium", "perDeep", "passes", "perCarry", "perDropback"];
 
   // ---- Filters ----
-  // svelte-ignore state_referenced_locally
-  let team = $state(session.human);
-  let side = $state<"offense" | "defense">("offense");
-  let when = $state("");
-  let coverage = $state<"" | "man" | "zone">("");
-  let rush = $state<"" | "few" | "blitz">("");
-  let playoffs = $state(false);
+  type By = "plays" | "types" | "depths" | "personnel" | "packages" | "coverages" | "passers" | "runners" | "receivers" | "defenders";
+  const ui = keep("analytics", () => ({
+    team: session.human,
+    side: "offense" as "offense" | "defense",
+    when: "",
+    coverage: "" as "" | "man" | "zone",
+    rush: "" as "" | "few" | "blitz",
+    /** The offense's: heavy is two backs, or two tight ends or more. */
+    people: "" as "" | "light" | "heavy",
+    /** The defense's: base has no nickel back. */
+    package: "" as "" | "base" | "nickel",
+    playoffs: false,
+    by: "plays" as By,
+    atLeast: 5,
+    sort: { key: "plays", desc: true },
+    picked: null as string | null,
+  }));
+  const { team, side, when, coverage, rush, people, playoffs, by, atLeast, sort, picked } = $derived(ui);
 
   const SITUATIONS: [string, string, (s: Snap) => boolean][] = [
     ["", "Every down", () => true],
@@ -66,6 +80,8 @@
       (s) => !!s.playoff === playoffs && (!coverage || inMan(s) === (coverage === "man")) &&
         // (0 rushers: a run in a game from before they were counted on runs.)
         (!rush || (s.rushers > 0 && s.rushers >= 5 === (rush === "blitz"))) &&
+        (!people || heavy(s) === (people === "heavy")) &&
+        (!ui.package || inBase(s) === (ui.package === "base")) &&
         fits(s),
     );
   });
@@ -74,6 +90,20 @@
   // ---- Unit scores ----
   const units = $derived(after(rev, () => readUnits(session)));
   let unit = $state<Unit | null>(null);
+
+  // ---- Whole games ----
+  const totals = $derived(after(rev, () => parse<Totals[]>(session.league.teamTotals())));
+  const games = $derived.by(() => {
+    const at = side === "defense" && team >= 0 ? "against" : "for";
+    const every = leagueTotals(totals);
+    return perGame(at).map((s) => {
+      const value = team < 0 ? s.get(every) : s.get(totals[team]);
+      const all = totals.map((t) => s.get(t));
+      const up = s.low ? -1 : 1;
+      return { s, value, league: s.get(every), rank: 1 + all.filter((x) => up * x > up * value + 1e-9).length };
+    });
+  });
+  const showGame = (s: GameStat, x: number) => (Number.isNaN(x) ? "–" : s.show ? s.show(x) : `${x.toFixed(s.digits ?? 1)}${s.pct ? "%" : ""}`);
 
   // ---- The advanced numbers ----
   type Stat = {
@@ -89,12 +119,24 @@
     { key: "completion", label: "Completion %", title: "Completions per attempt", pct: true, good: 1 },
     { key: "perAttempt", label: "Yards per attempt", title: "Before sacks", digits: 2, good: 1 },
     { key: "perDropback", label: "Net yards per dropback", title: "Sacks and scrambles counted", digits: 2, good: 1 },
+    { key: "perBehind", label: "Yards per throw: behind the line", title: "Screens and swings: throws aimed behind the line", digits: 1, good: 1 },
+    { key: "perShort", label: "Yards per throw: short", title: "Throws aimed 0 to 9 yards downfield", digits: 1, good: 1 },
+    { key: "perMedium", label: "Yards per throw: medium", title: "Throws aimed 10 to 19 yards downfield", digits: 1, good: 1 },
+    { key: "perDeep", label: "Yards per throw: deep", title: "Throws aimed 20 yards downfield or more", digits: 1, good: 1 },
+    { key: "deepShare", label: "Deep throws %", title: "Throws aimed 20 yards downfield or more", pct: true, good: 0 },
+    { key: "perHeavyPass", label: "Net yards, heavy personnel", title: "Net yards per dropback with two backs, or two tight ends or more", digits: 2, good: 1 },
+    { key: "perLightPass", label: "Net yards, light personnel", title: "Net yards per dropback with three receivers or more", digits: 2, good: 1 },
+    { key: "perBasePass", label: "Net yards vs base", title: "Net yards per dropback against three linebackers (4-3, 5-2, goal line)", digits: 2, good: 1 },
+    { key: "perNickelPass", label: "Net yards vs nickel, dime", title: "Net yards per dropback against five or more defensive backs", digits: 2, good: 1 },
     { key: "passSuccess", label: "Success %", title: "Dropbacks gaining enough: 40% of the yards to go on 1st down, 60% on 2nd, all on 3rd and 4th", pct: true, good: 1 },
     { key: "passExplosive", label: "20+ yard %", title: "Dropbacks gaining 20 or more", pct: true, good: 1 },
     { key: "passTouchdown", label: "Touchdown %", title: "Per attempt", pct: true, good: 1 },
     { key: "interception", label: "Interception %", title: "Per attempt", pct: true, good: -1 },
     { key: "sack", label: "Sack %", title: "Per dropback", pct: true, good: -1 },
     { key: "pressure", label: "Pressure %", title: "Dropbacks with a rusher in the passer's face", pct: true, good: -1 },
+    { key: "separation", label: "Receiver separation", title: "Yards from the receiver to the nearest defender as the ball got to him", digits: 1, good: 1 },
+    { key: "drop", label: "Drop %", title: "Balls a receiver should have caught that he dropped", pct: true, good: -1 },
+    { key: "rating", label: "Passer rating", title: "NFL passer rating", digits: 1, good: 1 },
     { key: "time", label: "Time to throw", title: "Seconds from the snap to the throw", digits: 2, good: 0 },
     { key: "depth", label: "Depth of target", title: "How far past the line throws are aimed (aDOT)", digits: 1, good: 0 },
     { key: "airYards", label: "Air yards per catch", title: "Yards past the line where it's caught", digits: 1, good: 0 },
@@ -110,6 +152,10 @@
   ];
   const RUN_STATS: Stat[] = [
     { key: "perCarry", label: "Yards per carry", title: "Called runs; scrambles are with the passing", digits: 2, good: 1 },
+    { key: "perHeavyRun", label: "Yards a carry, heavy personnel", title: "With two backs, or two tight ends or more", digits: 2, good: 1 },
+    { key: "perLightRun", label: "Yards a carry, light personnel", title: "With three receivers or more", digits: 2, good: 1 },
+    { key: "perBaseRun", label: "Yards a carry vs base", title: "Against three linebackers (4-3, 5-2, goal line)", digits: 2, good: 1 },
+    { key: "perNickelRun", label: "Yards a carry vs nickel, dime", title: "Against five or more defensive backs", digits: 2, good: 1 },
     { key: "runMedian", label: "Median run", title: "Half the runs gain more", digits: 1, good: 1 },
     { key: "beforeContact", label: "Before contact", title: "Yards a carry before a defender touches him (YBC)", digits: 2, good: 1 },
     { key: "afterContact", label: "After contact", title: "Yards a carry after first contact", digits: 2, good: 1 },
@@ -143,9 +189,20 @@
   };
 
   // ---- The table ----
-  let by = $state<"plays" | "types" | "coverages" | "passers" | "runners" | "receivers">("plays");
-  let atLeast = $state(5);
-  let sort = $state<{ key: string; desc: boolean }>({ key: "plays", desc: true });
+  /** Each way to cut the snaps, and what a row is. */
+  const CUTS: [By, string, string, string?][] = [
+    ["plays", "Plays called", "Play"],
+    ["types", "Types of play", "Type"],
+    ["depths", "Throw depth", "Aimed", "Throws by how far downfield they were aimed"],
+    ["personnel", "Personnel", "Offense", "By the offense's backs, tight ends and receivers"],
+    ["packages", "Packages", "Defense", "By the defense's personnel: base, nickel, dime"],
+    ["coverages", "Man and zone", "Coverage"],
+    ["passers", "Passers", "Player"],
+    ["runners", "Runners", "Player"],
+    ["receivers", "Receivers", "Player"],
+    ["defenders", "Defenders", "Player", "The team's defenders, by the throws at the men they were covering"],
+  ];
+  const players = $derived(["passers", "runners", "receivers", "defenders"].includes(by));
   type Row = { key: string; name: string; note: string; team: number; t: Tally; share: number };
   type Col = { key: keyof Tally | "share"; label: string; title: string; digits?: number; pct?: boolean };
   const C: Record<string, Col> = {
@@ -171,12 +228,23 @@
     blz: { key: "blitz", label: "Blitz", title: "Dropbacks with five or more rushing", pct: true },
     ybc: { key: "beforeContact", label: "YBC", title: "Yards before contact, a run", digits: 1 },
     aco: { key: "afterContact", label: "YACO", title: "Yards after contact, a run", digits: 1 },
+    sep: { key: "separation", label: "Sep", title: "Separation: yards to the nearest defender as the ball got there", digits: 1 },
+    drp: { key: "drop", label: "Drop%", title: "Balls that should have been caught that were dropped", pct: true },
+    rate: { key: "rating", label: "Rate", title: "Passer rating", digits: 1 },
+    sht: { key: "perShort", label: "Short", title: "Yards per throw aimed 0 to 9 yards downfield", digits: 1 },
+    mid: { key: "perMedium", label: "Med", title: "Yards per throw aimed 10 to 19 yards downfield", digits: 1 },
+    dep: { key: "perDeep", label: "Deep", title: "Yards per throw aimed 20 yards downfield or more", digits: 1 },
+    pas: { key: "passes", label: "Pass%", title: "How many of them were passes", pct: true },
     stf: { key: "stuffed", label: "Stuff", title: "Runs for no gain or a loss", pct: true },
   };
   const every = $derived.by((): Col[] => {
-    if (by === "passers") return [{ ...C.calls, label: "Drop", title: "Dropbacks" }, C.cmp, C.ypa, C.suc, C.exp, C.int, C.sack, C.prs, C.blz, C.ttt, C.adot, C.yac, C.scr];
+    if (by === "passers") return [{ ...C.calls, label: "Dropbacks", title: "Dropbacks" }, C.cmp, C.ypa, C.sht, C.mid, C.dep, C.rate, C.suc, C.exp, C.int, C.sack, C.sep, C.drp, C.prs, C.blz, C.ttt, C.adot, C.yac, C.scr];
     if (by === "runners") return [{ ...C.calls, label: "Att", title: "Carries" }, { ...C.share, title: "Share of his team's carries" }, C.avg, C.med, C.suc, C.exp, C.stf, C.ybc, C.aco, C.td, C.to];
-    if (by === "receivers") return [{ ...C.calls, label: "Tgt", title: "Targets" }, { ...C.share, title: "Share of his team's targets" }, C.cmp, C.ypa, C.suc, C.exp, C.adot, C.yac, C.td, C.int];
+    if (by === "receivers") return [{ ...C.calls, label: "Tgt", title: "Targets" }, { ...C.share, title: "Share of his team's targets" }, { ...C.cmp, label: "Catch", title: "Catches a target" }, C.drp, C.sep, C.ypa, C.suc, C.exp, C.adot, C.yac, C.td, C.int];
+    if (by === "defenders")
+      return [{ ...C.calls, label: "Tgt", title: "Throws at the man he was covering" }, { ...C.cmp, title: "Completion percentage allowed" }, { ...C.ypa, title: "Yards allowed a target" }, { ...C.rate, title: "Passer rating against" }, C.sep, C.int, C.suc, C.exp, C.adot, C.yac, C.td];
+    if (by === "depths") return [{ ...C.calls, label: "Throws", title: "Throws" }, { ...C.share, title: "Share of the throws" }, C.cmp, C.ypa, C.rate, C.suc, C.exp, C.int, C.sep, C.drp, C.td, C.yac, C.ttt];
+    if (by === "personnel" || by === "packages") return [C.calls, C.share, C.avg, C.suc, C.exp, C.pas, C.net, C.ypc, C.cmp, C.sack, C.stf, C.int, C.td, C.to, C.ypa, C.prs, C.ybc];
     const passing = [C.cmp, C.sack, C.ttt, C.adot, C.yac];
     const running = [C.stf, C.ybc, C.aco];
     if (by === "coverages") {
@@ -205,6 +273,19 @@
         share: (100 * list.length) / mine.length,
       }));
     }
+    const cut = (list: Snap[], key: (s: Snap) => string, note: (key: string) => string = () => ""): Row[] =>
+      [...groupBy(list, key)].map(([name, l]) => ({ key: name, name, note: note(name), team: -1, t: tally(l), share: (100 * l.length) / list.length }));
+    if (by === "depths") return cut(mine.filter((s) => s.thrown), (s) => DEPTHS[depthOf(s)][0]);
+    if (by === "personnel") return cut(mine, personnel, (p) => `${personnelName(p)}${isHeavy(p) ? ", heavy" : ""}`);
+    if (by === "packages") return cut(mine, (s) => book.packages[s.package]);
+    if (by === "defenders") {
+      // The team's own, whichever side is picked.
+      const against = team < 0 ? pool : pool.filter((s) => s.defense === team);
+      return [...groupBy(against.filter((s) => s.thrown && s.cover), (s) => s.cover)].map(([id, g]) => {
+        const n = session.names[String(id)];
+        return { key: String(id), name: session.name(id), note: n?.[2] ?? "", team: n?.[3] ?? -1, t: tally(g), share: 0 };
+      });
+    }
     const list = by === "passers" ? mine.filter((s) => s.pass) : by === "runners" ? mine.filter((s) => !s.pass) : mine.filter((s) => s.thrown);
     // A runner's or receiver's share is of what his own offense did.
     const chances = groupBy(
@@ -232,12 +313,16 @@
     });
   });
   function sortBy(key: string) {
-    sort = sort.key === key ? { key, desc: !sort.desc } : { key, desc: key !== "name" };
+    ui.sort = sort.key === key ? { key, desc: !sort.desc } : { key, desc: key !== "name" };
+  }
+  /** A cut by another thing starts on its usual sort if it hasn't the old one's column. */
+  function cutBy(key: By) {
+    ui.by = key;
+    if (sort.key !== "name" && !cols.some((c) => c.key === sort.key)) ui.sort = { key: "plays", desc: true };
   }
   const arrow = (key: string) => (sort.key === key ? (sort.desc ? " ▼" : " ▲") : "");
 
   // ---- The play picked ----
-  let picked = $state<string | null>(null);
   let detail = $state<number | null>(null);
   /** The one picked, or the most called while it has no snaps under the filters. */
   const shown = $derived.by(() => {
@@ -288,16 +373,10 @@
     ["Middle", -8, 8],
     ["Right", 8, 60],
   ];
-  const DEPTHS: [string, number, number][] = [
-    ["20+ yards", 20, 99],
-    ["10–19", 10, 20],
-    ["0–9", 0, 10],
-    ["Behind the line", -30, 0],
-  ];
   const zones = $derived(
-    DEPTHS.map(([depth, lo, hi]) => ({
+    DEPTHS.map(([depth], k) => ({
       depth,
-      cells: SIDES.map(([name, l, r]) => ({ name, t: tally(throws.filter((s) => s.before >= lo && s.before < hi && s.lateral >= l && s.lateral < r)) })),
+      cells: SIDES.map(([name, l, r]) => ({ name, t: tally(throws.filter((s) => depthOf(s) === k && s.lateral >= l && s.lateral < r)) })),
     })),
   );
   // The pass chart, in yards: across −27…27, down from 45 to −8.
@@ -358,9 +437,36 @@
   </section>
 {/snippet}
 
+{#snippet whole()}
+  <section class="felt-panel">
+    <h3 class="bc" title="Whole regular-season games, whatever the filters">Per game <span class="muted">{team >= 0 && side === "defense" ? "allowed" : ""}</span></h3>
+    <table class="stats">
+      <thead>
+        <tr>
+          <th class="left"></th>
+          <th>{team < 0 ? "League" : session.teams[team].abbr}</th>
+          {#if team >= 0}<th>League</th><th title="1 is best">Rank</th>{/if}
+        </tr>
+      </thead>
+      <tbody>
+        {#each games as { s, value, league, rank } (s.key)}
+          <tr title={s.title}>
+            <td class="left">{s.label}</td>
+            <td><b>{showGame(s, value)}</b></td>
+            {#if team >= 0}
+              <td class="muted">{showGame(s, league)}</td>
+              <td class:top={rank <= 3} class:bottom={rank > totals.length - 3}>{rank}</td>
+            {/if}
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </section>
+{/snippet}
+
 <div class="table page">
   <div class="bar top">
-    <TeamPicker {session} bind:value={team} all="Whole league" />
+    <TeamPicker {session} bind:value={ui.team} all="Whole league" />
     {#if team >= 0}<b class="bc rec">{record(session.teams[team].record)}</b>{/if}
     <button class="every" aria-pressed={full} onclick={() => setFull(!full)}>{full ? "Main numbers" : "Every number"}</button>
   </div>
@@ -368,24 +474,34 @@
   <div class="bar">
     {#if team >= 0}
       <span class="seg">
-        <button class:active={side === "offense"} onclick={() => (side = "offense")}>Offense</button>
-        <button class:active={side === "defense"} onclick={() => (side = "defense")} title="What offenses did against it">Defense</button>
+        <button class:active={side === "offense"} onclick={() => (ui.side = "offense")}>Offense</button>
+        <button class:active={side === "defense"} onclick={() => (ui.side = "defense")} title="What offenses did against it">Defense</button>
       </span>
     {/if}
-    <select bind:value={when} aria-label="Situation">
+    <select bind:value={ui.when} aria-label="Situation">
       {#each SITUATIONS as [k, label] (k)}<option value={k}>{label}</option>{/each}
     </select>
-    <select bind:value={coverage} aria-label="Coverage">
+    <select bind:value={ui.coverage} aria-label="Coverage">
       <option value="">Any coverage</option>
       <option value="man">Man</option>
       <option value="zone">Zone</option>
     </select>
-    <select bind:value={rush} aria-label="Pass rush" title="How many the defense sent, on passes and runs. Runs in games played before this was counted are left out">
+    <select bind:value={ui.rush} aria-label="Pass rush" title="How many the defense sent, on passes and runs. Runs in games played before this was counted are left out">
       <option value="">Any rush</option>
       <option value="few">4 or fewer rushers</option>
       <option value="blitz">Blitz (5 or more)</option>
     </select>
-    <label class="small"><input type="checkbox" bind:checked={playoffs} /> Playoffs</label>
+    <select bind:value={ui.people} aria-label="The offense's personnel">
+      <option value="">Any offense</option>
+      <option value="light">Light (3+ receivers)</option>
+      <option value="heavy">Heavy (2 backs or 2+ tight ends)</option>
+    </select>
+    <select bind:value={ui.package} aria-label="The defense's personnel">
+      <option value="">Any defense</option>
+      <option value="base">Base (3 linebackers)</option>
+      <option value="nickel">Nickel or dime</option>
+    </select>
+    <label class="small"><input type="checkbox" bind:checked={ui.playoffs} /> Playoffs</label>
   </div>
 
   {#if mine.length === 0}
@@ -394,6 +510,7 @@
     </p>
   {:else}
     <div class="grid two">
+      {#if !playoffs && totals.some((t) => t.games)}{@render whole()}{/if}
       {@render numbers("Passing", PASS_STATS)}
       {@render numbers("Rushing", RUN_STATS)}
     </div>
@@ -403,14 +520,9 @@
         <section class="felt-panel">
           <div class="bar">
             <span class="seg">
-              <button class:active={by === "plays"} onclick={() => (by = "plays")}>Plays called</button>
-              <button class:active={by === "types"} onclick={() => (by = "types")}>Types of play</button>
-              <button class:active={by === "coverages"} onclick={() => (by = "coverages")}>Man and zone</button>
-              <button class:active={by === "passers"} onclick={() => (by = "passers")}>Passers</button>
-              <button class:active={by === "runners"} onclick={() => (by = "runners")}>Runners</button>
-              <button class:active={by === "receivers"} onclick={() => (by = "receivers")}>Receivers</button>
+              {#each CUTS as [key, label, , title] (key)}<button class:active={by === key} {title} onclick={() => cutBy(key)}>{label}</button>{/each}
             </span>
-            <select bind:value={atLeast} aria-label="At least">
+            <select bind:value={ui.atLeast} aria-label="At least">
               {#each [1, 5, 20, 50, 100] as n (n)}<option value={n}>{n === 1 ? "All" : `${n} or more`}</option>{/each}
             </select>
           </div>
@@ -418,7 +530,7 @@
             <table class="stats">
               <thead>
                 <tr>
-                  <th class="left"><button class="sort" onclick={() => sortBy("name")}>{by === "plays" ? "Play" : by === "types" ? "Type" : by === "coverages" ? "Coverage" : "Player"}{arrow("name")}</button></th>
+                  <th class="left"><button class="sort" onclick={() => sortBy("name")}>{CUTS.find(([k]) => k === by)?.[2]}{arrow("name")}</button></th>
                   {#each cols as c (c.key)}<th title={c.title}><button class="sort" onclick={() => sortBy(c.key)}>{c.label}{arrow(c.key)}</button></th>{/each}
                 </tr>
               </thead>
@@ -426,10 +538,10 @@
                 {#each rows as r (r.key)}
                   <tr class:me={by === "plays" ? r.key === shown?.key : r.team >= 0 && r.team === session.human && team < 0}>
                     <td class="left">
-                      {#if by === "types" || by === "coverages"}
+                      {#if by !== "plays" && !players}
                         <span class="kind">{#if by === "types"}<i class="key" style:background={r.key[0] === "p" ? PASS : RUN}></i>{/if}{r.name} <span class="muted">{r.note}</span></span>
                       {:else}
-                        <button class="link" onclick={() => (by === "plays" ? (picked = r.key) : (detail = Number(r.key)))}>
+                        <button class="link" onclick={() => (by === "plays" ? (ui.picked = r.key) : (detail = Number(r.key)))}>
                           {#if by === "plays"}<i class="key" style:background={r.key[0] === "p" ? PASS : RUN}></i>{:else if r.team >= 0}<TeamTag team={session.teams[r.team]} />{/if}
                           {r.name} <span class="muted">{r.note}</span>
                         </button>

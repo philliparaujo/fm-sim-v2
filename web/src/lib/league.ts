@@ -46,6 +46,8 @@ export type Tendencies = {
   deep: number;
   outside: number;
   heavy: number;
+  /** Base personnel rather than nickel, when the offense's leaves the choice. */
+  base: number;
   blitz: number;
   man: number;
   two_high: number;
@@ -271,6 +273,8 @@ export type PendingWeek = {
   round: number | null;
   label: string;
   report: PracticeReport | null;
+  /** Games played ahead of the rest (`League.simGame`), by their place in `games`. */
+  shown: { game: number; score: [number, number]; periods: number }[];
   /** Starters hurt in practice, each with who replaces him. */
   startersHurt: [number, number | null][];
 } | null;
@@ -301,7 +305,7 @@ export type SavedPlay = {
   label: string;
   home: number;
   away: number;
-  /** The team with the ball. */
+  /** The team that made the play. */
   team: number;
   /** One of the last week's best. */
   latest: boolean;
@@ -309,7 +313,6 @@ export type SavedPlay = {
   rating: number;
   reason: string;
   record: PlayRecord;
-  roles: [string, number][];
 };
 
 /** One line of the play-by-play (`sim::game::PlayRecord`). */
@@ -320,7 +323,11 @@ export type PlayRecord = {
   team: number;
   situation: string;
   play: string;
+  /** What happened, by role ("WR2"); `text` has the players' ids for them, "{123}" ("" in older saves). */
   summary: string;
+  text: string;
+  /** The side that made the play (0 home), if either did: not always `team`, the one with the ball (on a kick, the kicking team). */
+  by: number | null;
   score: [number, number];
   before: [number, number];
   kind: string;
@@ -718,7 +725,12 @@ export function statLine(l: PlayerLine, position: string, about?: StatKind): str
     block: () => [v("pass_blocks") + v("run_blocks") ? [`${won("pass_blocks")} pass win, ${won("run_blocks")} run win, ${v("sacks_allowed")} sk allowed`] : [], 0],
     defend: () => {
       const d = [...some(v("tackles"), "tkl"), ...some(v("sacks"), "sk"), ...some(v("interceptions"), "INT"), ...some(v("forced_fumbles"), "FF"), ...some(v("passes_defended"), "PD")];
-      return [d.length ? [d.join(", ")] : [], 0];
+      const his: string[] = d.length ? [d.join(", ")] : [];
+      // What a defensive back gave up: a game's throws, a season's rating.
+      if (v("cover_targets") && ["CB", "S"].includes(groupOf(position))) {
+        his.push(l.games > 1 ? `${ratingAgainst(l).toFixed(1)} rating against` : `${v("cover_catches")}/${v("cover_targets")}, ${r(v("cover_yards"))} yds allowed`);
+      }
+      return [his, 0];
     },
     kick: () => [v("fg_attempts") ? [`FG ${v("fg_made")}/${v("fg_attempts")}`] : [], 0],
     punt: () => [v("punts") ? [`${v("punts")} punts, ${(v("punt_yards") / v("punts")).toFixed(1)} avg`] : [], 0],
@@ -759,6 +771,16 @@ export function groupOf(label: string): string {
   return ({ OT: "OL", OG: "OL", C: "OL", DE: "DL", DT: "DL" } as Record<string, string>)[label] ?? label;
 }
 
+/** NFL passer rating, from attempts, completions, yards, touchdowns and interceptions (NaN without an attempt). */
+export function passerRating(att: number, cmp: number, yards: number, tds: number, ints: number): number {
+  if (!att) return NaN;
+  const c = (x: number) => Math.max(0, Math.min(2.375, x));
+  return ((c((cmp / att - 0.3) * 5) + c((yards / att - 3) * 0.25) + c((tds / att) * 20) + c(2.375 - (ints / att) * 25)) / 6) * 100;
+}
+/** What passers rated throwing at the man he covered. */
+export const ratingAgainst = (l: PlayerLine): number =>
+  passerRating(l.cover_targets ?? 0, l.cover_catches ?? 0, l.cover_yards ?? 0, l.cover_tds ?? 0, l.cover_interceptions ?? 0);
+
 type PointsInfo = { offense: [string, number][]; defense: [string, number][]; kicker: [string, number][]; blocking: [string, number][] };
 let pointsCache: PointsInfo | null = null;
 
@@ -789,6 +811,8 @@ const CATEGORY_STATS: Record<string, string[]> = {
   rushing: ["rush_yards", "rush_tds"],
   receiving: ["receptions", "receiving_yards", "receiving_tds"],
 };
+/** And the defense's that belong to coverage. */
+const COVERAGE_STATS = ["interceptions", "passes_defended", "cover_saved", "cover_tds"];
 /** Returns score like rushing: a tenth a yard, 6 a touchdown. */
 const RETURN_POINTS: [string, number][] = [
   ["kick_return_yards", 0.1],
@@ -807,6 +831,8 @@ export function categoryPoints(l: PlayerLine, category: string): number {
   const table =
     category === "defense"
       ? pointsCache.defense
+      : category === "coverage"
+        ? pointsCache.defense.filter(([k]) => COVERAGE_STATS.includes(k))
       : category === "special"
         ? [...pointsCache.kicker, ...RETURN_POINTS]
         : category === "blocking"
@@ -838,20 +864,11 @@ export function shortName(full: string): string {
 }
 
 /**
- * A summary with names for the roles ("WR2" → "J. Smith"), from [role, id]
- * pairs. All in one pass, so an initial ("A. Joyce") is never taken for a
- * role; one-letter roles ("A", "X") count only after "to" or "by".
- * `display` shapes each name (the initial and last name by default).
+ * What happened on a play with the players' names: `text` has each one's id
+ * in braces. `summary` (by role) stands in where there's none, from an older
+ * save. `display` shapes each name (the initial and last name by default).
  */
-export function namedSummary(s: Session, text: string, roles: [string, number][], display: (full: string) => string = shortName): string {
-  const names = new Map<string, string>();
-  for (const [label, id] of roles) {
-    const full = s.names[String(id)]?.[0];
-    if (full && !names.has(label)) names.set(label, display(full));
-  }
-  if (!names.size) return text;
-  const patterns = [...names.keys()]
-    .sort((a, z) => z.length - a.length)
-    .map((label) => (label.length < 2 ? `(?<=\\b(?:to|by) )${label}\\b` : `\\b${label}\\b`));
-  return text.replace(new RegExp(patterns.join("|"), "g"), (role) => names.get(role) ?? role);
+export function named(s: Session, play: { summary: string | null; text?: string }, display: (full: string) => string = shortName): string {
+  if (!play.text) return play.summary ?? "";
+  return play.text.replace(/\{(\d+)\}/g, (_, id: string) => display(s.names[id]?.[0] ?? "a player"));
 }

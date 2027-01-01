@@ -9,7 +9,9 @@
 //!     real award almost always goes to a passer), plus `MVP_WIN` per team
 //!     win.
 //!   - Offensive / Defensive Player of the Year: the best `offense_score`
-//!     (MVP excluded) and `defense_score`.
+//!     (MVP excluded) and `defense_score`, which counts what a defender
+//!     gave up in coverage against what's usual for his position
+//!     (`cover_saved`), so a corner nobody can throw at is in the running.
 //!   - No rookie awards: every run starts with a draft, so most of the
 //!     league's best players are rookies and the awards would repeat.
 //!   - Each award names `RUNNERS_UP` runners-up, the next best by the same
@@ -77,14 +79,17 @@ pub const OFFENSE_POINTS: [(&str, f32); 9] = [
     ("fumbles_lost", -2.0),
 ];
 
-/// A defender's points: splash plays over volume.
-pub const DEFENSE_POINTS: [(&str, f32); 9] = [
+/// A defender's points: splash plays over volume, and the yards he saved
+/// in coverage (a shutdown corner isn't thrown at, so he makes few plays).
+pub const DEFENSE_POINTS: [(&str, f32); 11] = [
     ("tackles", 1.0),
     ("tackles_for_loss", 1.0),
     ("sacks", 4.0),
     ("pressures", 0.5),
     ("interceptions", 5.0),
     ("passes_defended", 2.0),
+    ("cover_saved", 0.25),
+    ("cover_tds", -2.0),
     ("forced_fumbles", 3.0),
     ("fumble_recoveries", 2.0),
     ("defensive_tds", 6.0),
@@ -130,6 +135,8 @@ fn stat(l: &PlayerLine, name: &str) -> f32 {
         "pressures" => l.pressures as f32,
         "interceptions" => l.interceptions as f32,
         "passes_defended" => l.passes_defended as f32,
+        "cover_saved" => l.cover_saved,
+        "cover_tds" => l.cover_tds as f32,
         "forced_fumbles" => l.forced_fumbles as f32,
         "fumble_recoveries" => l.fumble_recoveries as f32,
         "defensive_tds" => l.defensive_tds as f32,

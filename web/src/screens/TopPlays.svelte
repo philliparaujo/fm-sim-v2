@@ -2,7 +2,7 @@
   // The best of the league: the plays of the last week and of the season,
   // each a click from being watched again.
   import PlayItem from "../components/PlayItem.svelte";
-  import { after, namedSummary, parse, type SavedPlay, type Session } from "../lib/league";
+  import { after, named, parse, type SavedPlay, type Session } from "../lib/league";
 
   let { session, rev, onplays }: { session: Session; rev: number; onplays: (i: number) => void } = $props();
 
@@ -18,7 +18,7 @@
       points={p.rating}
       reason={p.reason}
       when={when(p)}
-      summary={namedSummary(session, p.record.summary, p.roles)}
+      summary={named(session, p.record)}
       onclick={() => onplays(p.i)}
     />
   {/each}

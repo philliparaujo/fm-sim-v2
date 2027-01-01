@@ -3,14 +3,16 @@
   // and the playoffs to the champion and the hall of fame (plan §6, §9
   // Phase 7), with a team of your own or as a spectator (no depth chart or
   // training to run). Five tabs, some with pages of their own on a second
-  // row; each opens where it was left, except Stats, which opens on Teams.
+  // row; each opens on the page it was left on, scrolled as it was, and a
+  // page keeps its own tabs, filters and sorts (`lib/keep`).
   // This shell owns the run (`Session`) and which screen is up;
   // every change to the run goes through `changed`, which refreshes the
   // cached views and saves the run to its slot.
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import AudioControls from "./components/AudioControls.svelte";
   import TagCard from "./components/TagCard.svelte";
   import { sound } from "./lib/audio";
+  import { forget } from "./lib/keep.svelte";
   import { record, SPECTATOR_COLORS, type Session } from "./lib/league";
   import { loadSim } from "./lib/sim";
   import Analytics from "./screens/Analytics.svelte";
@@ -83,18 +85,29 @@
     }
   }
 
-  function go(next: Screen) {
+  /** Opens a screen, scrolled to where it was left. */
+  async function go(next: Screen) {
+    scrolled[screen] = main.scrollTop;
     screen = next;
     const tab = bar?.tabs.find(([, pages]) => pages.some(([s]) => s === next));
     if (tab) last[tab[0]] = next;
-    main.scrollTop = 0;
+    await tick();
+    main.scrollTop = scrolled[next] ?? 0;
   }
 
+  /** The run the pages' choices are from. */
+  let keptFor = "";
   function start(s: Session) {
     session?.league.free();
     session = s;
     rev++;
-    last = {};
+    const run = `${s.slot} ${s.seed}`;
+    if (run !== keptFor) {
+      forget();
+      last = {};
+      scrolled = {};
+      keptFor = run;
+    }
     go(s.state.stage === "Draft" ? "draft" : "hub");
   }
 
@@ -106,19 +119,26 @@
 
   function watch(spec: WatchSpec) {
     watchSpec = spec;
-    screen = "watch";
+    go("watch");
   }
 
   function plays(i: number) {
     playStart = i;
     playsFrom = screen;
-    screen = "plays";
+    go("plays");
   }
 
   /** A week finished: on to the next one, from the top of the page. */
   async function weekDone() {
     await changed();
+    await go("hub");
+    main.scrollTop = 0;
+  }
+
+  /** Back from a game that isn't the week's last: one watched to the end shows its score now. */
+  async function gameLeft() {
     go("hub");
+    await changed();
   }
 
   /** Menu sounds for every control: tabs, primary actions, toggles, closing, and a plain click for the rest. */
@@ -207,10 +227,12 @@
 
   /** The page each tab was last on. */
   let last = $state<Record<string, Screen>>({});
-  /** Opens a tab where it was left; Stats always on its first page. */
+  /** And how far down each page was. */
+  let scrolled: Partial<Record<Screen, number>> = {};
+  /** Opens a tab where it was left. */
   function openTab([label, pages]: Tab) {
     const was = last[label];
-    go(label !== "Stats" && pages.some(([s]) => s === was) ? was : pages[0][0]);
+    go(pages.some(([s]) => s === was) ? was : pages[0][0]);
   }
 </script>
 
@@ -254,7 +276,7 @@
     {:else if screen === "draft"}
       <Draft {session} {rev} {changed} ondone={() => go("hub")} />
     {:else if screen === "hub"}
-      <Hub {session} {rev} {changed} onwatch={watch} onweek={weekDone} onroster={() => go("roster")} ontraining={() => go("training")} onplays={plays} onallplays={() => go("top")} onstandings={() => go("standings")} onexit={exit} />
+      <Hub {session} {rev} {changed} onwatch={watch} onweek={weekDone} onroster={() => go("roster")} ontraining={() => go("training")} onplays={plays} onallplays={() => go("top")} onstandings={() => go("standings")} onschedule={() => go("schedule")} onexit={exit} />
     {:else if screen === "roster"}
       <Roster {session} {rev} {changed} />
     {:else if screen === "depth"}
@@ -280,7 +302,7 @@
     {:else if screen === "plays"}
       <Plays {session} {rev} start={playStart} onback={() => go(playsFrom)} />
     {:else if screen === "watch" && watchSpec}
-      <Watch {session} spec={watchSpec} ondone={weekDone} onquit={() => go("hub")} />
+      <Watch {session} spec={watchSpec} ondone={weekDone} onquit={gameLeft} />
     {/if}
   </main>
   {#if session}<TagCard {session} {rev} />{/if}

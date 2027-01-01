@@ -149,9 +149,10 @@
 //!
 //! Kickers and punters (`kicking`):
 //! - `kick_hang`: seconds added to a kickoff's hang time; `punt_loft`:
-//!   radians added to a punt's launch angle.
+//!   radians added to a punt's launch angle (it hangs longer and goes as
+//!   far).
 //! - `pin`: yards a pooch punt's target moves from the goal line (less is
-//!   closer).
+//!   closer, and bites more when it lands: `kicking::POOCH_CHECK_PIN`).
 
 use serde::Serialize;
 
@@ -253,6 +254,9 @@ pub struct Skills {
     pub kick_hang: f32,
     pub punt_loft: f32,
     pub pin: f32,
+    /// How well he plays the ball against a receiver in coverage: −1 to 1,
+    /// 0 the average defender (`passing::contested`).
+    pub contest: f32,
     // Added since.
     pub escape: f32,
 }
@@ -349,6 +353,7 @@ impl Default for Skills {
             kick_hang: 0.0,
             punt_loft: 0.0,
             pin: 0.0,
+            contest: 0.0,
             escape: 0.0,
         }
     }

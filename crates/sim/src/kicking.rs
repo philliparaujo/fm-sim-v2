@@ -18,7 +18,8 @@
 //! short of the landing zone (the receiving 20) or out of bounds: the
 //! receiving 40. Landing in the zone, it's live for both teams. The kicker
 //! aims for the landing zone, and drives it through the end zone
-//! `KICKOFF_DEEP` of the time. Onside kicks use the old alignment: a
+//! `KICKOFF_DEEP` of the time, more the less accurate he is. How long the
+//! ball hangs changes nothing there. Onside kicks use the old alignment: a
 //! bouncing kick the kicking team may recover once it has gone
 //! `ONSIDE_RESTRAINT` yards.
 //!
@@ -34,7 +35,8 @@
 //! - Punts: snapped `PUNT_DEPTH` deep, kicked `PUNT_TIME` after the snap at
 //!   `PUNT_ANGLE` and `PUNT_EFFORT` of his power. A punt that would carry
 //!   inside the opponent's 10 is kicked short and high for about the 10
-//!   instead (`POOCH_*`).
+//!   instead (`POOCH_*`), with backspin: its first bounce checks up
+//!   (`POOCH_CHECK`), more for a punter who can pin.
 //! - The returner decides `DECIDE` seconds before the ball comes down: he
 //!   lets a punt landing inside his 10 (`LET_GO_X`) go, and fair-catches when
 //!   the coverage would be on him within `FAIR_CATCH` seconds of the catch.
@@ -69,6 +71,8 @@ const MID: f32 = FIELD_WIDTH / 2.0;
 /// which a kick lands short of the landing zone (the receiving 20, as x).
 const KICKOFF_APPROACH: f32 = 0.7;
 const KICKOFF_DEEP: f32 = 0.2;
+/// The `kick_accuracy` that puts `KICKOFF_DEEP` of them through.
+const AVERAGE_ACCURACY: f32 = 0.055;
 const KICKOFF_HANG: (f32, f32) = (3.8, 4.3);
 const LANDING_ZONE_END: f32 = GOAL_DEFENSE + 20.0;
 /// Touchback spots: kickoffs in the air into the end zone, and everything
@@ -89,6 +93,12 @@ const PUNT_EFFORT: (f32, f32) = (0.94, 1.0);
 const POOCH_X: f32 = GOAL_DEFENSE + 10.0;
 const POOCH_TARGET: (f32, f32) = (GOAL_DEFENSE + 10.0, GOAL_DEFENSE + 16.0);
 const POOCH_ANGLE: f32 = 1.15;
+/// A punt at least this steep (up over out) is a pooch. Its first bounce
+/// keeps `POOCH_CHECK` of the speed it would have (backspin), and
+/// `POOCH_CHECK_PIN` more per yard of the punter's `pin` (less is better).
+const POOCH_STEEP: f32 = 2.1;
+const POOCH_CHECK: f32 = 0.55;
+const POOCH_CHECK_PIN: f32 = 0.22;
 const FG_HOLD: f32 = 7.0;
 const FG_TIME: f32 = 1.3;
 const FG_ANGLE: f32 = 0.68;
@@ -622,7 +632,9 @@ fn launch(p: &mut Play) {
     }
     let vel = match k.kind {
         KickKind::Kickoff => {
-            let deep = p.rng.chance(KICKOFF_DEEP);
+            let deep = p
+                .rng
+                .chance(KICKOFF_DEEP * sk.kick_accuracy / AVERAGE_ACCURACY);
             let x = if deep {
                 p.rng.range(1.0, 7.0)
             } else {
@@ -645,6 +657,8 @@ fn launch(p: &mut Play) {
         KickKind::Punt => punt_velocity(p, from, &sk),
         KickKind::FieldGoal | KickKind::ExtraPoint => fg_velocity(from, sk.kick_power),
     };
+    // A pooch punt comes down with backspin, and checks up.
+    let pooch = k.kind == KickKind::Punt && vel.z > vel.xy().length() * POOCH_STEEP;
     let vel = if k.kind == KickKind::Onside {
         vel
     } else {
@@ -655,6 +669,9 @@ fn launch(p: &mut Play) {
         vel.xy().rotated(turn).extend(vel.z) * speed
     };
     p.ball.launch(vel);
+    if pooch {
+        p.ball.check = (POOCH_CHECK + POOCH_CHECK_PIN * sk.pin).clamp(0.0, 1.0);
+    }
     p.event(EventKind::Kick {
         kicker: i as u8,
         kind: k.kind.label(),
@@ -734,7 +751,9 @@ fn punt_velocity(p: &mut Play, from: Vec3, sk: &crate::skills::Skills) -> Vec3 {
     let theta = p
         .rng
         .range(PUNT_ANGLE.0 + sk.punt_loft, PUNT_ANGLE.1 + sk.punt_loft);
-    let v = power * p.rng.range(PUNT_EFFORT.0, PUNT_EFFORT.1);
+    // A higher punt hangs longer without losing its distance.
+    let level = sin(2.0 * (theta - sk.punt_loft)) / sin(2.0 * theta);
+    let v = power * p.rng.range(PUNT_EFFORT.0, PUNT_EFFORT.1) * level.sqrt();
     let aim_y = MID + p.rng.range(-6.0, 6.0);
     let range = v * v * sin(2.0 * theta) / GRAVITY;
     let dir = (Vec2::new(from.x - range, aim_y) - from.xy()).normalized_or_zero();
@@ -1209,7 +1228,13 @@ pub(crate) fn finalize(p: &Play, r: &mut PlayResult) {
 }
 
 /// One line describing a kick play, in the receiving team's terms.
-pub(crate) fn summary(r: &PlayResult, kr: &KickResult) -> String {
+/// `name` puts a name to a slot.
+pub(crate) fn summary(
+    p: &Play,
+    r: &PlayResult,
+    kr: &KickResult,
+    name: &dyn Fn(usize) -> String,
+) -> String {
     let yards = |x: f32| (x - GOAL_DEFENSE).round() as i32;
     let spot = |x: f32| {
         let y = yards(x);
@@ -1221,6 +1246,29 @@ pub(crate) fn summary(r: &PlayResult, kr: &KickResult) -> String {
     };
     let kind = kr.kind.label();
     let d = kr.distance.round() as i32;
+    let who = |f: &dyn Fn(&EventKind) -> Option<u8>| {
+        p.events
+            .iter()
+            .find_map(|e| f(&e.kind))
+            .map(|i| name(usize::from(i)))
+    };
+    let by = |n: Option<String>| n.map_or(String::new(), |n| format!(" by {n}"));
+    let returner = by(who(&|e| match *e {
+        EventKind::KickCatch { player, .. } => Some(player),
+        EventKind::Recovery { player, .. } if player < 11 => Some(player),
+        _ => None,
+    }));
+    if kr.outcome != KickOutcome::Blocked && r.outcome == Outcome::FumbleLost {
+        let got = p.events.iter().rev().find_map(|e| match e.kind {
+            EventKind::Recovery { player, .. } => Some(name(usize::from(player))),
+            _ => None,
+        });
+        let back = if r.defensive_td { ", touchdown" } else { "" };
+        return match who(&|e| e.dropped(Some(kr.kind))) {
+            Some(f) => format!("{kind} fumbled by {f}, recovered{}{back}", by(got)),
+            None => format!("{kind}, recovered{}{back}", by(got)),
+        };
+    }
     match kr.outcome {
         KickOutcome::Good => format!("{kind} from {d} yards is good"),
         KickOutcome::NoGood => format!("{kind} from {d} yards is no good"),
@@ -1235,12 +1283,12 @@ pub(crate) fn summary(r: &PlayResult, kr: &KickResult) -> String {
         KickOutcome::Recovered => format!("{kind}, recovered by the kicking team"),
         KickOutcome::Returned if r.outcome == Outcome::Touchdown => {
             format!(
-                "{kind} returned {} yards for a touchdown",
+                "{kind} returned {} yards{returner} for a touchdown",
                 kr.return_yards.round() as i32
             )
         }
         KickOutcome::Returned => format!(
-            "{kind} {d} yards, returned {} to {}",
+            "{kind} {d} yards, returned {}{returner} to {}",
             kr.return_yards.round() as i32,
             spot(r.spot_x)
         ),

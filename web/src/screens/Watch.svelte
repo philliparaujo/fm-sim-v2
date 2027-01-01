@@ -100,7 +100,7 @@
     ink,
     matchColors,
     matchKits,
-    namedSummary,
+    named,
     shortName,
     parse,
     record,
@@ -124,7 +124,7 @@
   let { session, spec, ondone, onquit }: Props = $props();
 
   type Box = { score: [number, number]; stats: [TeamStats, TeamStats]; players: [PlayerLine[], PlayerLine[]] };
-  type Clip = { record: PlayRecord; reason: string; roles: [string, number][] };
+  type Clip = { record: PlayRecord; reason: string };
 
   let canvas = $state<HTMLCanvasElement>();
   let stage = $state<HTMLDivElement>();
@@ -314,12 +314,8 @@
     };
   }
 
-  /** A summary with names for the roles ("WR2" → "J. Smith"), from
-   * [role, id] pairs (the play on screen's by default). */
-  function named(text: string, roles?: [string, number][]): string {
-    const pairs = roles ?? info?.players.map((p) => [p.label, p.id] as [string, number]) ?? [];
-    return namedSummary(session, text, pairs, (full) => full);
-  }
+  /** What happened on a play, with full names. */
+  const told = (play: { summary: string | null; text: string }) => named(session, play, (full) => full);
 
   function showResult(playLog: PlayLog) {
     const r = playLog.result;
@@ -332,20 +328,10 @@
     else if (r.outcome === "Safety") banner = "Safety";
     else if (playLog.events.some((e) => e.type === "FieldGoal" && e.good) && info.kick === "Field Goal") banner = "Field goal";
     else if (has("Blocked")) banner = "Blocked";
-    // Whose banner: the scorer's team on a touchdown (a return TD is the
-    // receiving team's, not the kicking team's), the defense's on a takeaway
-    // or a safety.
-    const teamOf = (type: string) => {
-      const e = playLog.events.find((x) => x.type === type);
-      return typeof e?.carrier === "number" ? info?.players[e.carrier]?.team : undefined;
-    };
-    let team = banner === "Interception" || banner === "Fumble" ? 1 - info.possession : info.possession;
-    if (banner === "Touchdown") team = teamOf("Touchdown") ?? team;
-    if (banner === "Safety") {
-      const tackled = teamOf("Safety");
-      team = tackled === undefined ? 1 - info.offense_slots : 1 - tackled;
-    }
-    lower = { text: named(playLog.summary ?? ""), team };
+    // The team that made the play: the defense on a takeaway or a stop, the
+    // returner's on a return.
+    const team = playLog.by ?? info.possession;
+    lower = { text: told(playLog), team };
     window.clearTimeout(lowerTimer);
     lowerTimer = window.setTimeout(() => (lower = null), LOWER_MS);
     window.clearTimeout(bigTimer);
@@ -435,6 +421,8 @@
     if (!b) return;
     autoFinal = false;
     final = true;
+    // Another team's game, seen to its end: the week page has its score.
+    if (spec.game !== undefined) parse<GameResult>(session.league.simGame(spec.game));
     box = parse<Box>(b.boxScore());
     reel = parse<Clip[]>(b.reel());
     panel = "";
@@ -747,11 +735,11 @@
         {:else if panel === "reel"}
           {#each reel as c, k (k)}
             <PlayItem
-              team={t[c.record.team]}
-              color={colors[c.record.team]}
+              team={t[c.record.by ?? c.record.team]}
+              color={colors[c.record.by ?? c.record.team]}
               reason={c.reason}
               when="Q{c.record.period} {c.record.clock}"
-              summary={named(c.record.summary, c.roles)}
+              summary={told(c.record)}
               onclick={() => playClip(k)}
             />
           {:else}
@@ -762,7 +750,7 @@
             <div class="pbp">
               <span class="muted">Q{r.period} {r.clock}</span>
               <TeamTag team={t[r.team]} color={colors[r.team]} />
-              <span>{r.situation ? `${r.situation}: ` : ""}{r.play} — {r.summary}</span>
+              <span>{r.situation ? `${r.situation}: ` : ""}{r.play} — {told(r)}</span>
               <span class="num">{r.score[1]}-{r.score[0]}</span>
             </div>
           {/each}

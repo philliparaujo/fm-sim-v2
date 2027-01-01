@@ -87,6 +87,8 @@ const PICK_SIX: f32 = 22.0;
 const PER_KICK_YARD: f32 = 1.0;
 const LONG_KICK: f32 = 35.0;
 pub const MIN_RATING: f32 = 15.0;
+/// Goes up with any change to how a play plays out from the same setup.
+pub const ENGINE: u32 = 1;
 pub const KEEP: usize = 3;
 
 /// How good `r` was to watch (0 for kneels, spikes and tries).
@@ -189,6 +191,9 @@ pub fn rating(r: &PlayRecord, events: &[Event], kick: f32) -> f32 {
 /// A play to watch again: everything to rebuild it, and what happened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedPlay {
+    /// The engine it was played on (`ENGINE`; 0 before that was kept).
+    #[serde(default)]
+    pub engine: u32,
     pub seed: u64,
     pub index: u64,
     pub setup: SavedSetup,
@@ -213,6 +218,7 @@ impl SavedPlay {
             .unwrap_or("Big play")
             .to_string();
         Self {
+            engine: ENGINE,
             seed,
             index,
             setup: SavedSetup::new(setup),
@@ -224,8 +230,12 @@ impl SavedPlay {
     }
 
     /// The play from its snap, to watch (`None` if the saved setup doesn't
-    /// decode).
+    /// decode, or the engine has changed since and would play it out some
+    /// other way).
     pub fn replay(&self) -> Option<Replay> {
+        if self.engine != ENGINE {
+            return None;
+        }
         let setup = self.setup.restore()?;
         let play = Play::new(setup, Pcg32::derive(self.seed, self.index));
         Some(Replay::new(play, self.board.clone(), self.index))
@@ -419,6 +429,7 @@ flat!(Skills {
     kick_hang,
     punt_loft,
     pin,
+    contest,
     escape,
 });
 
@@ -505,6 +516,8 @@ mod tests {
             situation: "1st & 10".into(),
             play: String::new(),
             summary: String::new(),
+            text: String::new(),
+            by: None,
             score: [10, 7],
             downs: Some(crate::game::Downs::first(yard, 26.0)),
             converted: false,

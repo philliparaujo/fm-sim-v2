@@ -398,7 +398,7 @@ impl World {
 
     /// What has happened on the current play so far.
     pub fn play_log(&self) -> PlayLog<'_> {
-        play_log(&self.play, self.index)
+        play_log(&self.play, &self.board, self.index)
     }
 }
 
@@ -517,12 +517,14 @@ fn play_info<'a>(p: &'a Play, b: &Board, index: u64, games: u64) -> PlayInfo<'a>
     }
 }
 
-fn play_log(p: &Play, index: u64) -> PlayLog<'_> {
+fn play_log<'a>(p: &'a Play, b: &Board, index: u64) -> PlayLog<'a> {
     PlayLog {
         index,
         events: &p.events,
         result: p.result.as_ref(),
         summary: p.summary(),
+        text: p.text(),
+        by: p.made_by(b.possession),
         live: p.phase != Phase::Dead && p.phase != Phase::PreSnap,
     }
 }
@@ -616,7 +618,7 @@ impl Replay {
     }
 
     pub fn play_log(&self) -> PlayLog<'_> {
-        play_log(&self.play, self.index)
+        play_log(&self.play, &self.board, self.index)
     }
 }
 
@@ -726,6 +728,10 @@ pub struct PlayLog<'a> {
     pub events: &'a [Event],
     pub result: Option<&'a PlayResult>,
     pub summary: Option<String>,
+    /// The summary with players' ids, and the team that made the play
+    /// (`Play::text`, `Play::made_by`).
+    pub text: Option<String>,
+    pub by: usize,
     pub live: bool,
 }
 

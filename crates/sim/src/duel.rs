@@ -41,7 +41,8 @@
 //!   it doesn't (and a swipe that gets nothing isn't first contact, for the
 //!   yards before and after it).
 //! - Fumbles: every hit risks the ball, `FUMBLE` × the technique's force
-//!   (a big hit most, a pile-on strip some) × (1.4 − `ball_security`), more
+//!   (a big hit most, a pile-on strip some) × (1.4 − `ball_security`)² ÷
+//!   `LOOSE`, more
 //!   from behind, far less for a carrier protecting the ball, far more for a
 //!   passer in the pocket with the ball out (`FUMBLE_POCKET`). The loose ball
 //!   and its recovery are in `play`.
@@ -125,6 +126,9 @@ pub(crate) const RETRY: f32 = 0.8;
 /// force; more from behind, far less protecting the ball.
 const FUMBLE: f32 = 0.012;
 const FUMBLE_BEHIND: f32 = 1.8;
+/// 1.4 − `ball_security` for an ordinary carrier. The odds go with the
+/// square of it, so a loose carrier fumbles far more than a sure one.
+const LOOSE: f32 = 0.78;
 const FUMBLE_PROTECT: f32 = 0.25;
 /// A passer in the pocket has the ball out, ready to throw: far easier to
 /// strip.
@@ -852,7 +856,8 @@ fn hit(p: &mut Play, h: usize, d: usize, force: f32) -> bool {
     } else {
         1.0
     };
-    let security = 1.4 - p.players.skills[h].ball_security;
+    let loose = (1.4 - p.players.skills[h].ball_security) / LOOSE;
+    let security = loose * loose * LOOSE;
     let pocket = if in_pocket(p, h) { FUMBLE_POCKET } else { 1.0 };
     let odds = FUMBLE * force * behind * security * pocket * p.players.skills[d].strip;
     if p.rng.chance(odds) {

@@ -13,13 +13,15 @@
   import Ovr from "../components/Ovr.svelte";
   import TeamPicker from "../components/TeamPicker.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
+  import { keep } from "../lib/keep.svelte";
   import { after, ordinal, parse, record, type DepthView, type Need, type PlayerView, type Session, type Team } from "../lib/league";
 
   let { session, rev, changed }: { session: Session; rev: number; changed: () => Promise<void> } = $props();
 
   /** Your team, or a spectator's first. */
   const first = () => Math.max(0, session.human);
-  let team = $state(first());
+  const ui = keep("roster", () => ({ team: first() }));
+  const team = $derived(ui.team);
   let detail = $state<number | null>(null);
 
   const t = $derived(after(rev, () => session.teams[team]));
@@ -110,7 +112,7 @@
 
 <div class="roster table">
   <div class="head felt-panel">
-    <TeamPicker {session} bind:value={team} />
+    <TeamPicker {session} bind:value={ui.team} />
     <span class="bc rec">{record(t.record)}</span>
     {#if hurt}<span class="hurt-count">{hurt} injured</span>{/if}
     {#each BIG as [label, get, gained] (label)}

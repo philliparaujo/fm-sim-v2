@@ -43,6 +43,9 @@ pub struct Ball {
     pub pos: Vec3,
     pub vel: Vec3,
     pub state: BallState,
+    /// How much of its speed the first bounce keeps, on top of the usual
+    /// loss: under 1 for a kick with backspin. A launch clears it.
+    pub check: f32,
 }
 
 impl Ball {
@@ -51,6 +54,7 @@ impl Ball {
             pos,
             vel: Vec3::ZERO,
             state: BallState::Held,
+            check: 1.0,
         }
     }
 
@@ -58,6 +62,7 @@ impl Ball {
     pub fn launch(&mut self, vel: Vec3) {
         self.vel = vel;
         self.state = BallState::InFlight;
+        self.check = 1.0;
     }
 
     pub fn is_at_rest(&self) -> bool {
@@ -99,8 +104,9 @@ impl Ball {
         if rng.chance(WILD_HOP_CHANCE) {
             deflect = rng.range(-WILD_HOP_MAX, WILD_HOP_MAX);
         }
-        let horizontal =
-            self.vel.xy().rotated(deflect) * rng.range(BOUNCE_SPEED_KEEP.0, BOUNCE_SPEED_KEEP.1);
+        let horizontal = self.vel.xy().rotated(deflect)
+            * rng.range(BOUNCE_SPEED_KEEP.0, BOUNCE_SPEED_KEEP.1)
+            * core::mem::replace(&mut self.check, 1.0);
         let vz = -self.vel.z * rng.range(BOUNCE_RESTITUTION.0, BOUNCE_RESTITUTION.1);
 
         self.vel = horizontal.extend(if vz < MIN_BOUNCE_VZ { 0.0 } else { vz });

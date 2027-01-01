@@ -21,13 +21,15 @@
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
+  import { keep } from "../lib/keep.svelte";
   import { after, gradeColor, ordinal, POSITIONS, parse, type Awards, type DraftView, type Need, type Pick, type PlayerView, type Session } from "../lib/league";
 
   type Props = { session: Session; rev: number; changed: () => Promise<void>; ondone: () => void };
   let { session, rev, changed, ondone }: Props = $props();
 
-  let filter = $state<string>("All");
-  let shown = $state(60);
+  const ui = keep("draft", () => ({ filter: "All", shown: 60 }));
+  const filter = $derived(ui.filter);
+  const shown = $derived(ui.shown);
   let detail = $state<number | null>(null);
   let error = $state("");
   let busy = $state(false);
@@ -260,7 +262,7 @@
       <section>
         <div class="filters">
           {#each ["All", ...POSITIONS] as pos (pos)}
-            <button class:active={filter === pos} onclick={() => ((filter = pos), (shown = 60))}>{pos}</button>
+            <button class:active={filter === pos} onclick={() => ((ui.filter = pos), (ui.shown = 60))}>{pos}</button>
           {/each}
         </div>
         <div class="cards">
@@ -281,7 +283,7 @@
           {/each}
         </div>
         {#if filtered.length > shown}
-          <button class="more" onclick={() => (shown += 60)}>Show more <span class="muted">({filtered.length - shown} left)</span></button>
+          <button class="more" onclick={() => (ui.shown += 60)}>Show more <span class="muted">({filtered.length - shown} left)</span></button>
         {/if}
       </section>
       <aside class="felt-panel">
@@ -289,7 +291,7 @@
         <h3 class="bc">Top needs</h3>
         <div class="needs">
         {#each topNeeds as n (n.position)}
-          <button class="need" onclick={() => ((filter = n.position), (shown = 60))} title="{why(n).join('. ')}">
+          <button class="need" onclick={() => ((ui.filter = n.position), (ui.shown = 60))} title="{why(n).join('. ')}">
             <b>{n.position}</b>
           </button>
         {:else}

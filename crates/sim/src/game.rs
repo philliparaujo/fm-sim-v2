@@ -511,6 +511,13 @@ pub struct PlayRecord {
     pub situation: String,
     pub play: String,
     pub summary: String,
+    /// The summary with each player as his id in braces (`Play::text`).
+    #[serde(default)]
+    pub text: String,
+    /// The team that made the play (`Play::made_by`): not always the one
+    /// with the ball. `None` in plays saved before it was kept.
+    #[serde(default)]
+    pub by: Option<usize>,
     /// The score after the play.
     pub score: [u16; 2],
     /// Down and distance, for plays from scrimmage (not tries or kicks).
@@ -531,7 +538,7 @@ pub struct PlayRecord {
     pub return_yards: f32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BoxScore {
     pub score: [u16; 2],
     pub periods: u8,
@@ -1501,6 +1508,8 @@ impl Game {
             situation: situation.1,
             play: situation.0,
             summary: play.summary().unwrap_or_default(),
+            text: play.text().unwrap_or_default(),
+            by: Some(play.made_by(team)),
             score: self.score,
             downs: scrimmage,
             converted: scrimmage.is_some()
@@ -2029,6 +2038,7 @@ fn placeholder_defense() -> DefenseCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::EventKind;
 
     fn squads(seed: u64) -> [Squad; 2] {
         let mut rng = Pcg32::derive(seed, u64::MAX);
@@ -2075,6 +2085,82 @@ mod tests {
             assert!(all <= h.fumbles + a.fumbles);
         }
         assert!(returns > 0, "no return was lost");
+    }
+
+    #[test]
+    fn plays_name_who_made_them_and_credit_his_team() {
+        let (mut picks, mut returns, mut runs) = (0, 0, 0);
+        for seed in 0..40 {
+            let mut sides = squads(seed);
+            for (_, p) in &mut sides[1].players {
+                p.id += 1000;
+            }
+            let mut g = Game::new(seed, sides, GameConfig::smart());
+            while !g.over {
+                let Some(mut p) = g.next_play() else {
+                    continue;
+                };
+                p.run();
+                let (team, before, n) = (g.offense, g.score, g.log.len());
+                g.finish_play(&p);
+                if g.log.len() == n {
+                    continue;
+                }
+                let r = g.log.last().unwrap();
+                // The same line, with ids for the roles. (These squads are
+                // thin: a man can be down twice in some fronts.)
+                let mut ids: Vec<u32> = p.setup.profiles.iter().map(|x| x.id).collect();
+                let mut text = r.text.clone();
+                for (id, role) in ids.iter().zip(&p.roles) {
+                    text = text.replace(&format!("{{{id}}}"), role.label());
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                assert!(ids.len() < ON_FIELD || text == r.summary, "{r:?}");
+                let by = r.by.unwrap();
+                for t in 0..2 {
+                    assert!(g.score[t] == before[t] || by == t, "{r:?}");
+                }
+                let named = |slot: u8| {
+                    r.text
+                        .contains(&format!("{{{}}}", p.setup.profiles[usize::from(slot)].id))
+                };
+                let kicked = r.kind == PlayKind::Kick;
+                let mut fumbled = false;
+                let mut ran = None;
+                for e in &p.events {
+                    match e.kind {
+                        EventKind::Interception { player } => {
+                            picks += 1;
+                            assert!(named(player) && by != team, "{r:?}");
+                        }
+                        EventKind::Handoff { to, .. } => ran = Some(to),
+                        EventKind::Fumble { .. } => fumbled = true,
+                        _ => {}
+                    }
+                }
+                if r.kind == PlayKind::Run
+                    && let Some(to) = ran
+                    && !fumbled
+                    && r.outcome != Outcome::Safety
+                {
+                    runs += 1;
+                    assert!(named(to), "{r:?}");
+                }
+                if r.outcome == Outcome::FumbleLost {
+                    // On a kick the kicking team took it from the returner.
+                    assert_eq!(
+                        by == team,
+                        kicked && !r.summary.contains("blocked"),
+                        "{r:?}"
+                    );
+                } else if kicked && r.return_yards > 0.0 {
+                    returns += 1;
+                    assert_ne!(by, team, "{r:?}");
+                }
+            }
+        }
+        assert!(picks > 20 && returns > 100 && runs > 500);
     }
 
     #[test]

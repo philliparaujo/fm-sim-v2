@@ -290,10 +290,12 @@ pub fn playbook_info() -> String {
         "passes": passes,
         "runs": runs,
         "formations": FORMATIONS.iter().map(|f| f.name).collect::<Vec<_>>(),
+        // "11": one back, one tight end.
+        "personnel": FORMATIONS.iter().map(|f| f.personnel.label()).collect::<Vec<_>>(),
         "coverages": Coverage::ALL.map(Coverage::label),
         "man": Coverage::ALL.map(Coverage::is_man),
         "packages": DefPackage::ALL.map(DefPackage::label),
-        "fields": Snap::FIELDS,
+        "fields": &Snap::FIELDS[..],
     }))
 }
 
@@ -990,6 +992,18 @@ impl League {
         })
     }
 
+    /// Plays game `k` of the week now (`pendingWeek().games[k]`; not the
+    /// human team's) and puts it among `pendingWeek().shown`: the week
+    /// records the same result when it's finished. Starts the week if it
+    /// hasn't been. JSON: its box score. Again, it's the same one.
+    #[wasm_bindgen(js_name = simGame)]
+    pub fn sim_game(&mut self, k: usize) -> String {
+        match self.run.sim_game(k) {
+            Ok(r) => to_json(&r),
+            Err(e) => error(e),
+        }
+    }
+
     /// Plays the started week's games headless. JSON: their box scores.
     #[wasm_bindgen(js_name = finishWeek)]
     pub fn finish_week(&mut self) -> String {
@@ -1072,7 +1086,8 @@ impl League {
     }
 
     /// JSON: each team's regular-season totals: [{games, for, against}],
-    /// `for` its own team stats summed and `against` its opponents'.
+    /// `for` its own team stats (and `points`) summed and `against` its
+    /// opponents'.
     #[wasm_bindgen(js_name = teamTotals)]
     pub fn team_totals(&self) -> String {
         type Sums = serde_json::Map<String, Value>;
@@ -1093,8 +1108,12 @@ impl League {
             for (side, team) in [(0, g.home), (1, g.away)] {
                 let t = &mut out[team];
                 t.0 += 1;
-                add(&mut t.1, &g.stats[side]);
-                add(&mut t.2, &g.stats[1 - side]);
+                for (sums, k) in [(&mut t.1, side), (&mut t.2, 1 - side)] {
+                    add(sums, &g.stats[k]);
+                    let points = sums.get("points").and_then(Value::as_f64).unwrap_or(0.0)
+                        + f64::from(g.score[k]);
+                    sums.insert("points".into(), json!(points));
+                }
             }
         }
         let v: Vec<Value> = out
@@ -1286,8 +1305,8 @@ impl League {
     }
 
     /// JSON: the saved plays, best first: [{i, week, round, label, home,
-    /// away, team, latest (one of the last week's), rating, reason, record,
-    /// roles}], `roles` pairing each on-field role with its player's id.
+    /// away, team (that made the play), latest (one of the last week's),
+    /// rating, reason, record}].
     pub fn plays(&self) -> String {
         let latest = self.run.week_plays();
         let all: Vec<Value> = self
@@ -1297,10 +1316,7 @@ impl League {
             .enumerate()
             .filter_map(|(i, p)| {
                 // One saved by an older engine doesn't replay: it's left out.
-                let r = p.play.replay()?;
-                let roles: Vec<Value> = (0..r.play.roles.len())
-                    .map(|k| json!([r.play.roles[k].label(), r.play.setup.profiles[k].id]))
-                    .collect();
+                p.play.replay()?;
                 Some(json!({
                     "i": i,
                     "week": p.week,
@@ -1313,7 +1329,6 @@ impl League {
                     "rating": p.play.rating,
                     "reason": p.play.reason,
                     "record": p.play.record,
-                    "roles": roles,
                 }))
             })
             .collect();
@@ -1466,21 +1481,13 @@ impl Broadcast {
         ]
     }
 
-    /// JSON: the highlights so far: [{record, reason, roles}], `roles`
-    /// pairing each on-field role label with its player's id (to put
-    /// names in the summary).
+    /// JSON: the highlights so far: [{record, reason}].
     pub fn reel(&self) -> String {
         let r: Vec<Value> = self
             .inner
             .reel
             .iter()
-            .map(|c| {
-                let p = &c.replay.play;
-                let roles: Vec<Value> = (0..p.roles.len())
-                    .map(|i| json!([p.roles[i].label(), p.setup.profiles[i].id]))
-                    .collect();
-                json!({ "record": c.record, "reason": c.reason, "roles": roles })
-            })
+            .map(|c| json!({ "record": c.record, "reason": c.reason }))
             .collect();
         to_json(&r)
     }

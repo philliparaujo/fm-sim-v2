@@ -24,7 +24,8 @@
 //!   closest approach (or just before it would drop out of his reach), so a
 //!   well-placed ball is taken cleanly and a wayward one at his fingertips.
 //!   Whoever's hands it reaches first gets the first chance. [`catch_odds`]
-//!   turns how it arrived into the chance he secures it.
+//!   turns how it arrived into the chance he secures it, less the better
+//!   the defender on him plays the ball ([`contested`]).
 //!
 //! Tuning knobs are the constants below; player-level knobs live in
 //! [`crate::skills::Skills`].
@@ -32,7 +33,7 @@
 use core::ops::Range;
 
 use crate::ball::{Ball, Trajectory, launch_velocity};
-use crate::math::{Vec2, Vec3, atan2, cos, sin};
+use crate::math::{Vec2, Vec3, atan2, cos, exp, sin};
 use crate::players::Players;
 use crate::rng::Pcg32;
 use crate::skills::Skills;
@@ -97,6 +98,9 @@ pub(crate) const LEAPING: f32 = 0.9;
 /// The average player's; each has his own (`Skills::traffic`).
 pub(crate) const RIVAL_OFFENSE: f32 = 0.62;
 const RIVAL_DEFENSE: f32 = 0.5;
+/// How much the covering man's own skill counts there: at the top of his
+/// `contest` the receiver holds e^−`CONTEST` as many.
+const CONTEST: f32 = 1.0;
 /// Defenders catch less of what they touch: they break on it rather than
 /// expect it.
 /// The average player's; each has his own (`Skills::pick`).
@@ -527,6 +531,12 @@ pub struct Attempt {
     pub defender: bool,
     /// A defender with the ball coming over his shoulder.
     pub from_behind: bool,
+}
+
+/// What a defender with his hands in the window leaves of a receiver's
+/// chance to hold it, by his `contest`.
+pub fn contested(contest: f32) -> f32 {
+    exp(-CONTEST * contest)
 }
 
 /// Chance the player secures a ball that reached his hands.

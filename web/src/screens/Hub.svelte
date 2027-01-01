@@ -2,14 +2,17 @@
   // The week. On top, how last week went (`LastWeek`). Then your matchup
   // (with both teams' OVRs) and how to play it (Q2's watch modes and P3's
   // coach mode): any of those buttons runs practice first, and stops only if
-  // a starter got hurt in it. The practice focus and game plan are under them, and the
-  // week's other games fold out below. Beside it: the standings with the
+  // a starter got hurt in it. The practice focus and game plan are under them. Then
+  // the bracket, in the playoffs, and the week's other games with last
+  // week's scores (`Around`). Beside it: the standings with the
   // playoff seeds if the season ended today, and your leaders.
   // Finishing a week lands here again, on the next one. A spectator has no
   // team: the week is its game of the week (`featured`: the best records,
   // then the best teams) to watch or sim. After the last game it's
   // `SeasonOver`, with the last week under it.
-  import GameLine from "../components/GameLine.svelte";
+  import Around from "../components/Around.svelte";
+  import BoxSheet from "../components/BoxSheet.svelte";
+  import Bracket from "../components/Bracket.svelte";
   import LastWeek from "../components/LastWeek.svelte";
   import Confirm from "../components/Confirm.svelte";
   import Dialog from "../components/Dialog.svelte";
@@ -54,10 +57,12 @@
     onplays: (i: number) => void;
     onallplays: () => void;
     onstandings: () => void;
+    onschedule: () => void;
     onexit: () => void;
   };
-  let { session, rev, changed, onwatch, onweek, onroster, ontraining, onplays, onallplays, onstandings, onexit }: Props = $props();
+  let { session, rev, changed, onwatch, onweek, onroster, ontraining, onplays, onallplays, onstandings, onschedule, onexit }: Props = $props();
   let detail = $state<number | null>(null);
+  let box = $state.raw<number | GameResult | null>(null);
 
   let prefs = $state(loadWatchPrefs());
   /** What's running, for its button. */
@@ -66,7 +71,9 @@
 
   const st = $derived(after(rev, () => session.state));
   const me = $derived(after(rev, () => session.team));
-  const pending = $derived(after(rev, () => parse<PendingWeek>(session.league.pendingWeek())));
+  /** Bumped by each game simmed on its own. */
+  let ahead = $state(0);
+  const pending = $derived(after(rev + ahead, () => parse<PendingWeek>(session.league.pendingWeek())));
   const matchup = $derived(after(rev, () => opponentOf(session, session.human, pending)));
   const standings = $derived(after(rev, () => parse<Standing[]>(session.league.standings())));
 
@@ -157,6 +164,20 @@
       if (!(await practiced(() => watch(mode, k)))) return;
       held = null;
       onwatch(k === undefined ? { ...prefs, mode } : { ...prefs, mode, game: k });
+    });
+
+  /** Just these games of the week, to follow the league before (or after) your own. */
+  const simGames = (games: number[]) =>
+    run("practice", async () => {
+      if (!(await practiced(() => simGames(games)))) return;
+      held = null;
+      for (const k of games) {
+        parse<GameResult>(session.league.simGame(k));
+        // Each score shows as it comes in; the run is saved once, below.
+        ahead++;
+        await painted();
+      }
+      await changed();
     });
 
   // Several weeks at once run one week per task, so the page keeps
@@ -381,19 +402,8 @@
           </div>
         </section>
 
-        {#if otherGames.length}
-          <details class="felt-panel" open={session.spectator}>
-            <summary class="bc">Around the league <span class="muted">{otherGames.length} other game{otherGames.length > 1 ? "s" : ""}</span></summary>
-            <div class="around">
-              {#each otherGames as [[home, away], k] (k)}
-                <GameLine {session} {home} {away} division={st.stage === "Regular"}>
-                  <button disabled={busy !== ""} onclick={() => watch("full", k)}>Watch</button>
-                  <button disabled={busy !== ""} onclick={() => watch("key", k)}>Key moments</button>
-                </GameLine>
-              {/each}
-            </div>
-          </details>
-        {/if}
+        {#if st.stage === "Playoffs"}<Bracket {session} rev={rev + ahead} onopen={(g) => (box = g)} compact />{/if}
+        <Around {session} {rev} {pending} games={otherGames} busy={busy !== ""} onwatch={watch} onsim={simGames} {onschedule} />
       {/if}
     </div>
 
@@ -495,6 +505,8 @@
     <Practice {session} {report} onplayer={(id) => (detail = id)} />
   </Dialog>
 {/if}
+
+{#if box !== null}<BoxSheet {session} game={box} onclose={() => (box = null)} />{/if}
 
 {#if detail !== null}
   {@const team = session.teams[session.names[String(detail)]?.[3] ?? session.human] ?? null}
@@ -647,15 +659,6 @@
   .warn {
     color: #ffb36b;
   }
-  .around {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr));
-    gap: 0 0.6rem;
-  }
-  .around :global(.actions button) {
-    padding: 0.15rem 0.35rem;
-    white-space: nowrap;
-  }
   .row {
     display: flex;
     flex-wrap: wrap;
@@ -675,15 +678,6 @@
   summary {
     cursor: pointer;
     color: var(--gold);
-  }
-  summary.bc {
-    font-size: var(--t-lg);
-  }
-  summary .muted {
-    font-size: var(--t-sm);
-  }
-  .around {
-    margin-top: 0.5rem;
   }
   .error {
     color: #ff8a7a;

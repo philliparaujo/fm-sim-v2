@@ -1,27 +1,32 @@
 <script lang="ts">
   // Every player's season: "All" is the leaders in each category, then a
   // sortable table for each (passing, rushing, receiving, blocking, defense,
-  // special teams), filtered by team, position and starters, regular season
+  // coverage, special teams), filtered by team, position and starters, regular season
   // or playoffs, with each player's points in that category alone
   // (`categoryPoints`). Zeros are dim, and a rate with nothing to divide by
-  // is blank. Click a player for his card.
+  // is blank. Sorted by a rate, players with only a few plays behind theirs
+  // come last. Click a player for his card.
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { after, categoryPoints, parse, points as fantasy, starters, type PlayerLine, type Session } from "../lib/league";
-  import { fmt, STAT_CATS } from "../lib/statcols";
+  import { keep } from "../lib/keep.svelte";
+  import { after, categoryPoints, parse, points as fantasy, ratingAgainst, starters, type PlayerLine, type Session } from "../lib/league";
+  import { enough, fmt, STAT_CATS } from "../lib/statcols";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
   const CATS = STAT_CATS;
-  let all = $state(true);
-  let startersOnly = $state(false);
-  let cat = $state("passing");
-  let team = $state(-1);
-  let position = $state("");
-  let postseason = $state(false);
-  let sort = $state<{ key: string; desc: boolean } | null>(null);
+  const ui = keep("players", () => ({
+    all: true,
+    startersOnly: false,
+    cat: "passing",
+    team: -1,
+    position: "",
+    postseason: false,
+    sort: null as { key: string; desc: boolean } | null,
+  }));
+  const { all, startersOnly, cat, team, position, postseason, sort } = $derived(ui);
   let detail = $state<number | null>(null);
 
   const lines = $derived(after(rev, () => parse<PlayerLine[]>(session.league.seasonLines(postseason))));
@@ -47,9 +52,11 @@
     out.sort((a, b) => {
       const [x, y] = [key(a), key(b)];
       if (typeof x === "string") return (s.desc ? -1 : 1) * x.localeCompare(String(y));
-      // Players without the number go last either way.
-      const [p, q] = [Number.isNaN(x), Number.isNaN(y as number)];
-      if (p || q) return Number(p) - Number(q);
+      // Players without the number go last either way, after those with too
+      // few plays for it to mean much.
+      const last = (r: Row, x: number) => (Number.isNaN(x) ? 2 : enough(current, c, r.l) ? 0 : 1);
+      const [p, q] = [last(a, x), last(b, y as number)];
+      if (p !== q) return p - q;
       return s.desc ? (y as number) - x : x - (y as number);
     });
     return out;
@@ -57,7 +64,8 @@
 
   function sortBy(key: string) {
     const s = sort ?? { key: current.sort, desc: true };
-    sort = s.key === key ? { key, desc: !s.desc } : { key, desc: key !== "name" };
+    const low = key === "name" || current.cols.find((c) => c.key === key)?.low;
+    ui.sort = s.key === key ? { key, desc: !s.desc } : { key, desc: !low };
   }
   const arrow = (key: string) => {
     const s = sort ?? { key: current.sort, desc: true };
@@ -80,36 +88,45 @@
         .slice(0, LEAD);
     const offense = (g: string) => ["QB", "RB", "WR", "TE"].includes(g);
     const defense = (g: string) => ["DE", "DT", "LB", "CB", "S"].includes(g);
+    // Cornerbacks and safeties thrown at enough to tell.
+    const shut = parse<PlayerLine[]>(session.league.seasonLines(false))
+      .filter((l) => ["CB", "S"].includes(session.names[String(l.id)]?.[2] ?? "") && (l.cover_targets ?? 0) >= 3 * l.games)
+      .map((l) => [l.id, ratingAgainst(l)] as [number, number])
+      .sort((a, b) => a[1] - b[1])
+      .slice(0, LEAD);
+    const at = list.findIndex(([label]) => label === "Field goals");
+    list.splice(at < 0 ? list.length : at, 0, ["Passer rating against", shut]);
     return [...list, ["Points: offense", top(offense)], ["Points: blocking", top((g) => ["OT", "OG", "C"].includes(g))], ["Points: defense", top(defense)]] as [string, [number, number][]][];
   });
   const leaderFmt = (label: string, v: number) =>
-    label === "Passer rating" || label === "Punt average" || label.startsWith("Points") ? v.toFixed(1) : String(Math.round(v));
+    label.startsWith("Passer rating") || label === "Punt average" || label.startsWith("Points") ? v.toFixed(1) : String(Math.round(v));
 </script>
 
 <div class="page table">
   <div class="bar">
       <span class="seg">
-        <button class:active={all} onclick={() => (all = true)} title="The leaders in every category">All</button>
+        <button class:active={all} onclick={() => (ui.all = true)} title="The leaders in every category">All</button>
         {#each CATS as c (c.key)}
           <button
             class:active={!all && cat === c.key}
             onclick={() => {
-              all = false;
-              cat = c.key;
-              sort = null;
-              position = "";
+              ui.all = false;
+              if (ui.cat === c.key) return;
+              ui.cat = c.key;
+              ui.sort = null;
+              ui.position = "";
             }}>{c.label}</button
           >
         {/each}
       </span>
     {#if !all}
-      <TeamPicker {session} bind:value={team} all="All teams" />
-      <select bind:value={position} aria-label="Position">
+      <TeamPicker {session} bind:value={ui.team} all="All teams" />
+      <select bind:value={ui.position} aria-label="Position">
         <option value="">All positions</option>
         {#each positions as p (p)}<option value={p}>{p}</option>{/each}
       </select>
-      <label class="small" title="Players at the top of their team's depth chart now"><input type="checkbox" bind:checked={startersOnly} /> Starters</label>
-      <label class="small"><input type="checkbox" bind:checked={postseason} /> Playoffs</label>
+      <label class="small" title="Players at the top of their team's depth chart now"><input type="checkbox" bind:checked={ui.startersOnly} /> Starters</label>
+      <label class="small"><input type="checkbox" bind:checked={ui.postseason} /> Playoffs</label>
     {/if}
   </div>
 

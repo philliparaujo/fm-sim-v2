@@ -241,7 +241,7 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 | Passing | **PKT** Pocket presence | How early he feels pressure and moves in the pocket. | feel 1.6 s ±35% |
 | Passing | **BLD** Blind-side feel | How late a rusher from his blind side registers. | blind 0.6 s ∓60% |
 | Passing | **ANT** Anticipation | How early he throws before a route comes open. | anticipate 0.2 s ±75% |
-| Passing | **PRO** Processing | How fast he works through his reads. | read_time 0.5 s ∓40% |
+| Passing | **PRO** Processing | How fast he gets off a covered receiver and on to his next read. | read_time 0.5 s ∓40% |
 | Passing | **GUN** Gunslinger (style) | How tight a window he'll throw into, deep most of all. | open_bar 1.5 yd ∓40%; deep_need 0.06 ∓60% |
 | Passing | **CMP** Composure | How close a rusher gets before he panics and throws. | panic 0.35 s ∓40% |
 | Passing | **IMP** Improvisation | How long he extends a play out of the pocket. | extend 2.0 s ±50% |
@@ -307,8 +307,8 @@ The starting set is built from v1's 20 attributes, plus these candidates:
 | Special teams | **KPW** Kick power | Fastest kick: distance. | kick_power 18–34 yd/s |
 | Special teams | **KAC** Kick accuracy | How straight his kicks fly. | kick_accuracy 0.10–0.01 rad |
 | Special teams | **LSN** Long snapping | Speed of his snaps on punts and kicks. | long_snap 20 yd/s ±25% |
-| Special teams | **HNG** Hang time | Kickoff hang time and punt height. | kick_hang ±0.4 s; punt_loft ±0.06 rad |
-| Special teams | **PIN** Coffin corner | Pinning a short punt near the goal line. | pin ∓4 yd |
+| Special teams | **HNG** Hang time | How long his punts hang. Nothing on kickoffs. | kick_hang ±0.4 s; punt_loft ±0.06 rad |
+| Special teams | **PIN** Coffin corner | Dropping a short punt near the goal line with backspin. | pin ∓4 yd |
 | Special teams | **FLD** Fielding | A returner's hands: fewer muffs. | muff ×1 ∓60% |
 | Special teams | **RTA** Return aggression (style) | How rarely he fair-catches. | fair_catch 2.0 s ∓50% |
 
@@ -1200,5 +1200,27 @@ Measured over 24 leagues of 32 teams (6,528 games). NFL is 2023–25.
 | Kick return yards | 21.6 | 23.4 | 25.9 |
 
 Still off: kick returns are short, throwaways and throws behind the line are low, deep balls complete a little too often, and the passer gets rid of it a little fast (2.44 s against 2.65). Records stay bunched closer to .500 than the NFL's on purpose: every team starts at equal strength (D9). Starting teams about 2.5 OVR apart (σ) gave 0.180, and was dropped. Tight end ratings now matter about as much as their OVR weight says.
+
+### Phase 8 playtest fixes, round 22
+
+Two lists from a playtest. The engine changed, so top plays saved before the round drop out of the lists (each play now says which engine it's from: `saved::ENGINE`). Runs still load.
+
+**On the field**, each measured with the harness before and after:
+
+- **Processing** (`qb::GLANCE_PROCESS`, `READ_PROCESS`): a σ was worth 0.02 points a game and is now worth 0.36. It counts in the QB's OVR, in place of BLD, the rating there worth least to a passer.
+- **Corners** (`ratings::DB_REACH`, `mirror_time`, `passing::contested`; `harness cover`, `corners`): elite receivers gained 8.0–8.5 yards a target on elite corners in man, more than average receivers on average corners (7.5). Now it's 7.5, completions are down from 66% to 60%, and average matchups haven't moved. Over 24 seasons corners rated 82+ allowed a passer rating of 80 and 0.77 yards a coverage snap; those rated 60–68 about 92 and 0.97.
+- **Coverage stats** (`play::arrive`, `player_stats`): every throw is charged to whoever covered its target: targets, catches, yards, touchdowns, interceptions, passer rating against. Yards saved against the position's usual count in the defense's points (`stats::DEFENSE_POINTS`), so in awards. Defensive Player of the Year over 60 seasons goes to 31 linemen, 17 safeties, 8 corners and 4 linebackers; without the coverage points it would be 49 linemen, 7 linebackers, 4 safeties and no corner.
+- **Kicks** (`kicking`, `harness kicks`): hang time is out of the kicker's OVR (a kickoff starts when it's fielded) and a small part of the punter's. Short punts have backspin (`POOCH_CHECK`), so a σ of Coffin corner is worth 0.12 points a game (4 punts), from nothing. Return scores weigh ball security 25% (`depth::RETURN_WEIGHTS`), and careless returners fumble more.
+- **Base or nickel** (`Tendencies::base`, `calling::BASE_PULL`): a slider for the personnel the offense leaves open. At its ends teams play base on 18% and 57% of snaps (60% against 12 personnel at the middle, 28% and 87% at the ends). The 4-3 had been worse than nickel against the run as well as the pass, because its linebackers crowded the line and were walled off. They now play deeper and spread over the gaps (`defense::BASE`): 0.35 fewer yards a carry than nickel, 0.4 more a dropback against three receivers (`harness fronts`).
+
+**Told right**: a play's summary is built in the sim with the players' ids (`PlayRecord::text`), so names can't be mismatched from role labels, and each play says which team made it (`PlayRecord::by`) for banners, the reel and the plays of the week.
+
+**Around the league**: the week page has every other game of the week (watch, key moments, or sim it alone: `Run::sim_game`, which the week then records) beside last week's scores, and the bracket through the playoffs. A team's hover card has its analytics rank.
+
+**Stats**: teams by game (points, yards, first downs, plays, turnovers, possession, for and against) with the league's average on top of every table; a per-game panel on Analytics; throws by depth, both sides' personnel (filters, tables and split numbers), separation, drops, and a Coverage page for defenders.
+
+**Remembered** (`lib/keep`): each page's tabs, filters, sorts, team and scroll, until another run is opened.
+
+Bands over 12 runs: 21.4 points, 39.3% on 3rd down, 64.9% completions, 7.26 a throw, 2.3% intercepted, 7.2% sacked, 4.38 a carry.
 
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

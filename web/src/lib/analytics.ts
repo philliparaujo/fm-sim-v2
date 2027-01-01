@@ -4,11 +4,11 @@
 // played before snaps were kept have none.
 import type { League } from "../wasm/fm_sim";
 import { drawPlay, playbookInfo } from "../wasm/fm_sim";
-import { parse } from "./league";
+import { parse, passerRating } from "./league";
 
 export type PassInfo = { name: string; family: string; depth: number };
 export type RunInfo = { name: string; family: string; gap: "A" | "B" | "C" | "D" };
-type Playbook = { passes: PassInfo[]; runs: RunInfo[]; formations: string[]; coverages: string[]; man: boolean[]; packages: string[]; fields: string[] };
+type Playbook = { passes: PassInfo[]; runs: RunInfo[]; formations: string[]; /** Each formation's: "11" is one back, one tight end. */ personnel: string[]; coverages: string[]; man: boolean[]; packages: string[]; fields: string[] };
 
 let book: Playbook | null = null;
 export function playbook(): Playbook {
@@ -55,6 +55,12 @@ export type Snap = {
   rushers: number;
   /** Dropbacks: the best of them was double-teamed. */
   doubled: number;
+  /** Throws: a good ball the receiver dropped. */
+  dropped: number;
+  /** Throws: who was covering the receiver (0: nobody, or from before it was kept). */
+  cover: number;
+  /** Throws: yards from the receiver to the nearest defender as the ball got there (0: from before it was kept). */
+  separation: number;
 };
 
 /** Every snap of the season so far, in the order played. */
@@ -102,6 +108,27 @@ export function playType(s: Snap): string {
   return gap === "A" || gap === "B" ? "Inside run" : "Outside run";
 }
 
+/** The offense's backs and tight ends, as they're called: "11" is one back and one tight end, so three receivers. */
+export const personnel = (s: Snap): string => playbook().personnel[s.formation];
+export const personnelName = (p: string): string => {
+  const [backs, ends] = [Number(p[0]), Number(p[1])];
+  return `${backs} RB, ${ends} TE, ${5 - backs - ends} WR`;
+};
+/** Two backs, or two tight ends or more (`calling::is_heavy`). */
+export const isHeavy = (p: string): boolean => Number(p[0]) + Number(p[1]) >= 3;
+export const heavy = (s: Snap): boolean => isHeavy(personnel(s));
+/** The defense has three linebackers and no nickel back: a 4-3, a 5-2 or the goal line. */
+export const inBase = (s: Snap): boolean => ["4-3 Base", "5-2", "5-3 Goal Line"].includes(playbook().packages[s.package]);
+
+/** How far past the line a throw was aimed: [name, from, to], in yards. */
+export const DEPTHS: [string, number, number][] = [
+  ["Deep (20+)", 20, 999],
+  ["Medium (10\u201319)", 10, 20],
+  ["Short (0\u20139)", 0, 10],
+  ["Behind the line", -999, 0],
+];
+export const depthOf = (s: Snap): number => DEPTHS.findIndex(([, lo, hi]) => s.before >= lo && s.before < hi);
+
 /** What a set of snaps adds up to. `null` where there's nothing to divide by. */
 export type Tally = ReturnType<typeof tally>;
 export function tally(list: Snap[]) {
@@ -119,6 +146,11 @@ export function tally(list: Snap[]) {
   const blitzes = passes.filter(blitzed);
   const man = attempts.filter(inMan);
   const zone = attempts.filter((s) => !inMan(s));
+  /** Throws recorded with who was near them. */
+  const tracked = throws.filter((s) => s.separation > 0);
+  const catchable = count(tracked, (s) => s.complete || s.dropped);
+  const aimed = (k: number) => throws.filter((s) => depthOf(s) === k);
+  const gain = (of: Snap[]) => per(sum(of, (s) => s.yards), of.length);
   const type = (name: string) => runs.filter((s) => playType(s) === name);
   const carry = (of: Snap[]) => per(sum(of, (s) => s.yards), of.length);
   const games = new Set(list.map((s) => s.week * 1000 + s.offense)).size;
@@ -147,6 +179,24 @@ export function tally(list: Snap[]) {
     pressure: pct(count(passes, (s) => s.pressured), passes.length),
     interception: pct(count(attempts, (s) => s.interception), attempts.length),
     passTouchdown: pct(count(attempts, (s) => s.touchdown && s.complete), attempts.length),
+    rating: attempts.length
+      ? passerRating(attempts.length, caught.length, sum(caught, (s) => s.yards), count(caught, (s) => s.touchdown), count(attempts, (s) => s.interception))
+      : null,
+    separation: per(sum(tracked, (s) => s.separation), tracked.length),
+    drop: pct(count(tracked, (s) => s.dropped), catchable),
+    perDeep: gain(aimed(0)),
+    perMedium: gain(aimed(1)),
+    perShort: gain(aimed(2)),
+    perBehind: gain(aimed(3)),
+    deepShare: pct(aimed(0).length, throws.length),
+    shortShare: pct(aimed(2).length + aimed(3).length, throws.length),
+    perHeavyPass: gain(passes.filter(heavy)),
+    perLightPass: gain(passes.filter((s) => !heavy(s))),
+    perBasePass: gain(passes.filter(inBase)),
+    perNickelPass: gain(passes.filter((s) => !inBase(s))),
+    heavy: pct(count(list, heavy), list.length),
+    base: pct(count(list, inBase), list.length),
+    passes: pct(passes.length, list.length),
     passSuccess: pct(count(passes, (s) => s.success), passes.length),
     passExplosive: pct(count(passes, explosive), passes.length),
     throwaway: pct(count(passes, (s) => s.throwaway), passes.length),
@@ -168,6 +218,10 @@ export function tally(list: Snap[]) {
     runExplosive: pct(count(runs, explosive), runs.length),
     runTouchdown: pct(count(runs, (s) => s.touchdown), runs.length),
     runFumble: pct(count(runs, (s) => s.fumble_lost), runs.length),
+    perHeavyRun: carry(runs.filter(heavy)),
+    perLightRun: carry(runs.filter((s) => !heavy(s))),
+    perBaseRun: carry(runs.filter(inBase)),
+    perNickelRun: carry(runs.filter((s) => !inBase(s))),
     perInside: carry(type("Inside run")),
     perOutside: carry(type("Outside run")),
     perJet: carry(type("Jet")),

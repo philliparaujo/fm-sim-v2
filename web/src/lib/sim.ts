@@ -170,7 +170,10 @@ export type PlayLog = {
   index: number;
   events: PlayEvent[];
   result: PlayResult | null;
+  /** As `PlayRecord`'s: by role, by id, and the side that made the play. */
   summary: string | null;
+  text: string;
+  by: number | null;
   live: boolean;
 };
 
