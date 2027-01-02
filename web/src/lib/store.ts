@@ -46,6 +46,37 @@ export type HallEntry = {
   removed?: boolean;
 };
 
+/** A finished run's `label`. */
+export const FINISHED = "Season over";
+
+/** How good a finish is: 0 for champions, then a step for each round short of it, 9 for missing the playoffs. */
+export function finishRank(finish: string): number {
+  if (finish === "Champions") return 0;
+  if (finish.startsWith("Missed")) return 9;
+  const short = [/ final$/, /semifinals|conference championships/, /quarterfinals|divisional/, /wild card/].findIndex((r) => r.test(finish));
+  return short < 0 ? 5 : short + 1;
+}
+
+/** "12-4-1" as a win rate; −1 with no games. */
+export function recordPct(record: string): number {
+  const [w = 0, l = 0, t = 0] = record.split(/[-–]/).map(Number);
+  return w + l + t > 0 ? (w + t / 2) / (w + l + t) : -1;
+}
+
+/** The hall's best seasons first: how far they got, then the record, then the bigger league. */
+export const bestFirst = (a: HallEntry, b: HallEntry): number =>
+  finishRank(a.finish) - finishRank(b.finish) || recordPct(b.record) - recordPct(a.record) || (b.teams ?? 0) - (a.teams ?? 0) || b.date - a.date;
+
+/** "Today", "Yesterday", "Dec 3", "Dec 3, 2025". */
+export function playedOn(ms: number): string {
+  const [d, now] = [new Date(ms), new Date()];
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const ago = Math.round((day(now) - day(d)) / 86_400_000);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
 let opened: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
@@ -82,11 +113,21 @@ function sizeOf(data: string): number | undefined {
   }
 }
 
+/** Every run, the last played first. One at a time: a save is megabytes, and there may be many. */
 export async function listRuns(): Promise<Omit<RunSlot, "data">[]> {
-  const all = await request((await store("runs", "readonly")).getAll() as IDBRequest<RunSlot[]>);
-  return all
-    .map(({ data, ...meta }) => ({ ...meta, teams: meta.teams ?? sizeOf(data) }))
-    .sort((a, b) => b.updated - a.updated);
+  const cursor = (await store("runs", "readonly")).openCursor() as IDBRequest<IDBCursorWithValue | null>;
+  const all = await new Promise<Omit<RunSlot, "data">[]>((resolve, reject) => {
+    const out: Omit<RunSlot, "data">[] = [];
+    cursor.onerror = () => reject(cursor.error ?? new Error("IndexedDB request failed"));
+    cursor.onsuccess = () => {
+      const at = cursor.result;
+      if (!at) return resolve(out);
+      const { data, ...meta } = at.value as RunSlot;
+      out.push({ ...meta, teams: meta.teams ?? sizeOf(data) });
+      at.continue();
+    };
+  });
+  return all.sort((a, b) => b.updated - a.updated);
 }
 
 export async function loadRun(id: number): Promise<RunSlot | undefined> {
@@ -103,16 +144,17 @@ export async function deleteRun(id: number): Promise<void> {
 
 /** A slot id no run uses yet. */
 export async function newSlot(): Promise<number> {
-  const runs = await listRuns();
-  return runs.reduce((m, r) => Math.max(m, r.id), 0) + 1;
+  const ids = (await request((await store("runs", "readonly")).getAllKeys())) as number[];
+  return ids.reduce((m, id) => Math.max(m, id), 0) + 1;
 }
 
 async function allHall(): Promise<HallEntry[]> {
   return request((await store("hall", "readonly")).getAll() as IDBRequest<HallEntry[]>);
 }
 
-export async function listHall(): Promise<HallEntry[]> {
-  const [all, runs] = await Promise.all([allHall(), listRuns()]);
+/** The hall of fame, the last finished first. `runs`: `listRuns()`. */
+export async function listHall(runs: Omit<RunSlot, "data">[]): Promise<HallEntry[]> {
+  const all = await allHall();
   // An older entry's league is in its run, if that's still saved.
   const size = (e: HallEntry) => e.teams ?? runs.find((r) => r.id === e.slot && r.seed === e.seed)?.teams;
   return all

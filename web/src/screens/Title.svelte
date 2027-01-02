@@ -2,14 +2,17 @@
   // Title: continue a saved run, start a new one (seed, team, and the
   // league's settings: its size, the season's length, the playoff bracket,
   // the draft's length, injuries, fatigue) or watch one without a team,
-  // and the hall of fame (P5).
+  // and the hall of fame (P5): the last few runs and the best seasons, with
+  // the rest a click away (`Saves`). Any league size works, and the season
+  // and the playoffs follow from it unless they're set.
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
   import Confirm from "../components/Confirm.svelte";
   import Ovr from "../components/Ovr.svelte";
   import TeamLogo from "../components/TeamLogo.svelte";
   import { League, Session, ink, parse, type Team } from "../lib/league";
-  import { deleteRun, listHall, listRuns, loadRun, newSlot, removeHall, type HallEntry, type RunSlot } from "../lib/store";
+  import { bestFirst, deleteRun, FINISHED, listHall, listRuns, loadRun, newSlot, playedOn, type HallEntry, type RunSlot } from "../lib/store";
+  import Saves, { browse } from "./Saves.svelte";
 
   let { onstart }: { onstart: (s: Session) => void } = $props();
 
@@ -23,12 +26,13 @@
   let fatigue = $state(true);
   const options = parse<{
     teams: number[];
-    rounds: number[];
-    games: number[];
+    rounds: [number, number];
+    games: [number, number];
     standard: [number, number];
     emptyRounds: number;
-    byTeams: Record<string, [games: number, playoffs: number, brackets: number[]]>;
+    byTeams: Record<string, { games: number; playoffs: number; brackets: number[]; divisions: number[]; conferences: number }>;
   }>(League.leagueOptions());
+  const upTo = ([from, to]: [number, number]) => Array.from({ length: to - from + 1 }, (_, k) => from + k);
   let size = $state(options.standard[0]);
   let rounds = $state(options.standard[1]);
   /** Start every team with nobody and draft whole rosters. */
@@ -36,21 +40,36 @@
   // 0: the standard for the league's size.
   let games = $state(0);
   let playoffs = $state(0);
-  const standardGames = $derived(options.byTeams[size]?.[0] ?? 14);
-  const standardPlayoffs = $derived(options.byTeams[size]?.[1] ?? 4);
-  const playoffChoices = $derived(options.byTeams[size]?.[2] ?? []);
+  const shape = $derived(options.byTeams[size]);
+  /** The league in a line: its divisions, season, bracket and draft. */
+  const about = $derived.by(() => {
+    const counts = [...new Set(shape.divisions)].map((n) => [shape.divisions.filter((d) => d === n).length, n]);
+    const divisions = counts.map(([k, n], i) => (i ? `${k} of ${n}` : `${k} division${k > 1 ? "s" : ""} of ${n}`)).join(" and ");
+    const field = (playoffs || shape.playoffs) / shape.conferences;
+    const full = 2 ** Math.ceil(Math.log2(field));
+    const rounds = Math.log2(full) + shape.conferences - 1;
+    const byes = (full - field) * shape.conferences;
+    return [
+      (shape.conferences > 1 ? "2 conferences, " : "") + divisions,
+      `${games || shape.games} games`,
+      `${playoffs || shape.playoffs} make the playoffs: ${rounds} round${rounds > 1 ? "s" : ""}${byes ? `, ${byes} bye${byes > 1 ? "s" : ""}` : ""}`,
+      `${(draftRounds() * size).toLocaleString()} draft picks`,
+    ].join(" · ");
+  });
+  const draftRounds = () => rounds + (empty ? options.emptyRounds : 0);
   let busy = $state(false);
 
   async function refresh() {
     try {
-      [runs, hall] = await Promise.all([listRuns(), listHall()]);
+      runs = await listRuns();
+      hall = await listHall(runs);
     } catch (e) {
       error = `Saves are unavailable: ${String(e)}`;
     }
   }
 
   function preview() {
-    if (!playoffChoices.includes(playoffs)) playoffs = 0;
+    if (!shape.brackets.includes(playoffs)) playoffs = 0;
     const l = League.create(BigInt(Math.max(0, Math.floor(seed))), -1, size, rounds, games, playoffs, empty);
     teams = parse<Team[]>(l.teams());
     l.free();
@@ -101,14 +120,15 @@
     };
   };
   const remove = (id: number, name: string) => ask("Delete this run?", `Your season with ${name} goes for good.`, "Delete the run", () => deleteRun(id));
-  const removeAll = () =>
-    ask("Delete every saved run?", `All ${runs.length} go for good.`, `Delete all ${runs.length}`, async () => {
-      for (const r of runs) await deleteRun(r.id);
-    });
-  const forget = (id: number | undefined, name: string) => {
-    if (id !== undefined) ask("Remove this season?", `The ${name} season leaves the hall of fame for good.`, "Remove it", () => removeHall(id));
+  /** The home page's share of each list. */
+  const FEW = 4;
+  const best = $derived([...hall].sort(bestFirst));
+  let browsing = $state(false);
+  const all = (tab: "runs" | "hall") => {
+    browse(tab);
+    error = "";
+    browsing = true;
   };
-  const forgetAll = () => ask("Clear the hall of fame?", `All ${hall.length} seasons go for good.`, `Clear all ${hall.length}`, () => removeHall());
 
   onMount(() => {
     void refresh();
@@ -116,6 +136,9 @@
   });
 </script>
 
+{#if browsing}
+  <Saves {runs} {hall} {error} onresume={resume} onchange={refresh} onback={() => (browsing = false)} />
+{:else}
 <div class="title table">
   <header>
     <div class="sound"><AudioControls /></div>
@@ -140,27 +163,27 @@
         <label
           >Teams
           <select bind:value={size} onchange={preview}>
-            {#each options.teams as n (n)}<option value={n}>{n} ({n >= 32 ? "2 conferences, " : ""}{n / 4} divisions)</option>{/each}
+            {#each options.teams as n (n)}<option value={n}>{n}</option>{/each}
           </select>
         </label>
-        <label
+        <label title="Auto: everyone once and three rivals twice; 17 games from 18 teams up"
           >Season
           <select bind:value={games} onchange={preview}>
-            <option value={0}>{standardGames} games (standard)</option>
-            {#each options.games.filter((n) => n !== standardGames) as n (n)}<option value={n}>{n} games</option>{/each}
+            <option value={0}>Auto ({shape.games} games)</option>
+            {#each upTo(options.games) as n (n)}<option value={n}>{n} games</option>{/each}
           </select>
         </label>
-        <label
+        <label title="When the field isn't 2, 4, 8 or 16, the top seeds get byes"
           >Playoffs
           <select bind:value={playoffs} onchange={preview}>
-            <option value={0}>{standardPlayoffs} teams (standard)</option>
-            {#each playoffChoices.filter((n) => n !== standardPlayoffs) as n (n)}<option value={n}>{n} teams</option>{/each}
+            <option value={0}>Auto ({shape.playoffs} teams)</option>
+            {#each shape.brackets as n (n)}<option value={n}>{n} teams</option>{/each}
           </select>
         </label>
         <label
           >Draft
           <select bind:value={rounds} onchange={preview}>
-            {#each options.rounds as n (n)}<option value={n}>{n + (empty ? options.emptyRounds : 0)} rounds</option>{/each}
+            {#each upTo(options.rounds) as n (n)}<option value={n}>{n + (empty ? options.emptyRounds : 0)} round{n + (empty ? options.emptyRounds : 0) > 1 ? "s" : ""}</option>{/each}
           </select>
         </label>
         <label class="check" title="Every team starts with nobody: the players who would have been on rosters go in the draft pool, and you draft your whole team."
@@ -171,6 +194,7 @@
           ><input type="checkbox" bind:checked={fatigue} /> Fatigue and rotation</label
         >
       </div>
+      <p class="about muted small">{about}</p>
       <div class="teams">
         {#each teams as t (t.id)}
           <button
@@ -200,18 +224,18 @@
       <section class="felt-panel">
         <h2 class="bc hall-head">
           Continue
-          {#if runs.length}<button class="clear" onclick={removeAll}>Clear all</button>{/if}
+          {#if runs.length}<button class="clear" onclick={() => all("runs")}>{runs.length > FEW ? `All ${runs.length}` : "Full list"}</button>{/if}
         </h2>
-        {#each runs as r (r.id)}
-          <div class="run" title="Seed {r.seed}, saved {new Date(r.updated).toLocaleDateString()}">
+        {#each runs.slice(0, FEW) as r (r.id)}
+          <div class="run" title="Seed {r.seed}, last played {new Date(r.updated).toLocaleString()}">
             <i style:background="linear-gradient(135deg, {r.colors[0]} 50%, {r.colors[1]} 50%)"></i>
             <div>
               <b>{r.teamName}</b> {@render leagueSize(r.teams)}
               <div class="muted small">
-                {r.label}{r.record ? ` · ${r.record[0]}-${r.record[1]}${r.record[2] ? `-${r.record[2]}` : ""}` : ""}
+                {r.label}{r.record ? ` · ${r.record[0]}-${r.record[1]}${r.record[2] ? `-${r.record[2]}` : ""}` : ""} · {playedOn(r.updated)}
               </div>
             </div>
-            <button class="primary" onclick={() => resume(r.id)}>Continue</button>
+            <button class="primary" onclick={() => resume(r.id)}>{r.label === FINISHED ? "Open" : "Continue"}</button>
             <button onclick={() => remove(r.id, r.teamName)} aria-label="Delete run">✕</button>
           </div>
         {:else}
@@ -221,10 +245,10 @@
 
       <section class="felt-panel">
         <h2 class="bc hall-head">
-          Hall of fame
-          {#if hall.length}<button class="clear" onclick={forgetAll}>Clear all</button>{/if}
+          <span title="Your best seasons: how far they got, then the record">Hall of fame</span>
+          {#if hall.length}<button class="clear" onclick={() => all("hall")}>{hall.length > FEW ? `All ${hall.length}` : "Full list"}</button>{/if}
         </h2>
-        {#each hall as h (h.id)}
+        {#each best.slice(0, FEW) as h (h.id)}
           <div class="hall" title="Seed {h.seed}, finished {new Date(h.date).toLocaleDateString()}">
             <i style:background="linear-gradient(135deg, {h.colors[0]} 50%, {h.colors[1]} 50%)"></i>
             <div>
@@ -232,7 +256,7 @@
               <div class="finish" class:champ={h.finish === "Champions"}>{h.finish}{h.finish === "Champions" ? " 🏆" : ``}</div>
               {#if h.honors.length}<div class="muted small" title={h.honors.join("\n")}>{h.honors.length} award{h.honors.length > 1 ? "s" : ""}</div>{/if}
             </div>
-            <button onclick={() => forget(h.id, h.teamName)} aria-label="Remove from the hall of fame">✕</button>
+            <span class="muted small">{playedOn(h.date)}</span>
           </div>
         {:else}
           <p class="muted small">Finish a season to enter the hall.</p>
@@ -241,6 +265,8 @@
     </div>
   </div>
 </div>
+
+{/if}
 
 {#snippet leagueSize(n: number | undefined)}
   {#if n}<span class="size">{n} teams</span>{/if}
@@ -320,6 +346,9 @@
   }
   .settings {
     margin: 0.5rem 0 0.8rem;
+  }
+  .about {
+    margin: -0.3rem 0 0.7rem;
   }
   .check {
     display: flex;

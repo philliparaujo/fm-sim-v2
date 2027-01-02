@@ -1223,4 +1223,18 @@ Two lists from a playtest. The engine changed, so top plays saved before the rou
 
 Bands over 12 runs: 21.4 points, 39.3% on 3rd down, 64.9% completions, 7.26 a throw, 2.3% intercepted, 7.2% sacked, 4.38 a carry.
 
+### Phase 8 playtest fixes, round 23
+
+A list from a playtest. The engine changed, so top plays saved before the round drop out of the lists (`saved::ENGINE` 2). Runs still load. The same seed gives other team names than before, as the lists are longer.
+
+- **Leagues of any shape** (`config`, `schedule::fitted_weeks`): any even number of teams from 4 to 40, 4 to 30 games, a bracket of any size (even with two conferences) and 1 to 20 draft rounds. Each of the last three is on Auto unless it's picked, and Auto follows the number of teams: everyone once and division rivals twice, or 17 games from 18 teams; 2, 4, 8, 12 or 14 in the playoffs; byes for the best seeds when the field isn't a power of two. Divisions have 4 teams, and the first few 6 when the teams don't divide (14 teams: 6, 4, 4). Shapes the old rotation doesn't fit are paired week by week at the lowest cost: nobody twice before they must, rivals more often (`RIVAL`), home and away even.
+- **Awards** (`stats::awards`): Offensive Player of the Year goes to the best offensive season, the MVP's included (he was left out). Quarterbacks score the most points and would win 65–77% of them, so theirs count 0.85 times (`OPOY_PASSER`): skill players win 54% in 12-team leagues and 85% in 32-team ones (`harness awards`, 48 and 20 seasons). All-League grows with the league (`stats::all_league_teams`): one team up to 16 teams, two up to 28, three from 30. Finished seasons keep the awards they were given.
+- **Playbook** (`playbook`): 17 new passes (China, Mesh Wheel, Dig-Cross, Double Moves, PA Sluggo, Sprint Comeback and others) and 11 new runs (Duo Off-Tackle, Pin and Pull, Power Read, QB Iso, FB Belly and others), for 86 and 46.
+- **Coverages** (`playbook::Coverage`, `defense`, `calling::look`): seven more, for 16. Net yards a dropback over 4 seasons of 32 teams: Cover 1 Bracket 5.5 (two on the best receiver: `defense::BRACKET`), Cover 2 Fire 5.5 (9.3% sacked), Cover 8 5.9, Cover 2 Invert 6.0, Safety Blitz 6.0, Cover 3 Cloud 6.7, Drop 8 6.7 (1.5% sacked, mostly on long downs). A safety blitz with zone behind it gave up 8.3, so it's man.
+- **Saved runs and the hall of fame** (`screens/Saves.svelte`, `lib/store.ts`): a full list of each with the date last played, sorted by any column, and filtered by team or seed, result and league size; what's shown can be deleted at once. The title screen keeps the 4 latest runs and the 4 best seasons.
+- **Top plays** shows all 10 of the week and the season (`season::WEEK_PLAYS`).
+- **Names and looks** (`names`, `kit.ts`): 138 cities (from 77) and 163 nicknames (from 87), with four new emblems: jaws, skull, leaf and sting.
+
+Bands over 12 runs: 21.3 points, 39.4% on 3rd down, 65.0% completions, 7.28 a throw, 2.4% intercepted, 6.8% sacked, 4.33 a carry.
+
 Phases 2–4 are where most of the gameplay risk lives. Each ends with a playtest of watched highlights, not just metrics. Phase 6 can run in parallel with phases 2–5, since the league layer only needs the sim's input/output contract.

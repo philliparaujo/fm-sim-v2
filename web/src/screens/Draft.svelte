@@ -22,7 +22,7 @@
   import TeamPicker from "../components/TeamPicker.svelte";
   import TeamTag from "../components/TeamTag.svelte";
   import { keep } from "../lib/keep.svelte";
-  import { after, gradeColor, ordinal, POSITIONS, parse, type Awards, type DraftView, type Need, type Pick, type PlayerView, type Session } from "../lib/league";
+  import { after, allLeagueTeams, TEAM_PLACES, gradeColor, ordinal, POSITIONS, parse, type Awards, type DraftView, type Need, type Pick, type PlayerView, type Session } from "../lib/league";
 
   type Props = { session: Session; rev: number; changed: () => Promise<void>; ondone: () => void };
   let { session, rev, changed, ondone }: Props = $props();
@@ -142,11 +142,11 @@
       .filter((t) => historyTeam < 0 || t.id === historyTeam)
       .map((t) => [t, draft.picks.filter((p) => p.team === t.id && p.player)] as const),
   );
-  /** Who made the All-League teams, once the season's over: 1 or 2, by player. */
+  /** Who made the All-League teams, once the season's over: 1 to 3, by player. */
   const honors = $derived(
     after(rev, () => {
       const a = st.stage === "Done" ? parse<Awards | null>(session.league.awards()) : null;
-      return new Map([...(a?.second_team ?? []).map(([, id]) => [id, 2] as const), ...(a?.all_league ?? []).map(([, id]) => [id, 1] as const)]);
+      return new Map(allLeagueTeams(a).flatMap((t, k) => t.map(([, id]) => [id, k + 1] as const)));
     }),
   );
   /** A drafted player's OVR and percentile (he's on a roster now). */
@@ -176,7 +176,7 @@
         {/if}
       {/snippet}
       {#snippet honor(n: number | undefined)}
-        {#if n}<span class="hon bc" class:first={n === 1} title="All-League {n === 1 ? 'first' : 'second'} team">{n === 1 ? "1st team" : "2nd team"}</span>{/if}
+        {#if n}<span class="hon bc" class:first={n === 1} title="All-League {TEAM_PLACES[n - 1]}">{TEAM_PLACES[n - 1]}</span>{/if}
       {/snippet}
       {#snippet row(p: Pick, team = true)}
         {@const o = ovrOf(p.player)}

@@ -2,13 +2,14 @@
   // The season's awards, once it ends: the MVP and the players of the year
   // with their runners-up, the All-League teams with their key stats, and how
   // many each team had. A card opened on an All-League player steps down the
-  // whole first team, then the second.
+  // whole first team, then the second and third (big leagues name more:
+  // `stats::all_league_teams`).
   // The players of the week are under them, and lead until then.
   import Ovr from "../components/Ovr.svelte";
   import PlayerDetail from "../components/PlayerDetail.svelte";
   import PlayersOfWeek from "../components/PlayersOfWeek.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { after, AWARD_LIST, parse, points, statLine, type Awards, type PlayerLine, type Session } from "../lib/league";
+  import { after, allLeagueTeams, AWARD_LIST, TEAM_PLACES, parse, points, statLine, type Awards, type PlayerLine, type Session } from "../lib/league";
 
   let { session, rev }: { session: Session; rev: number } = $props();
 
@@ -17,46 +18,51 @@
   const seasonLines = $derived(after(rev, () => new Map(parse<PlayerLine[]>(session.league.seasonLines(false)).map((l) => [l.id, l]))));
   const detailTeam = $derived(detail === null ? null : (session.teams[session.names[String(detail)]?.[3] ?? -1] ?? null));
 
-  /** The All-League teams side by side: [slot, first team, second team]. */
+  const named = $derived(allLeagueTeams(awards));
+  /** The All-League teams side by side: [slot, each team's pick]. */
   const allLeague = $derived.by(() => {
-    if (!awards) return [];
-    const second = [...(awards.second_team ?? [])];
-    return awards.all_league.map(([slot, id]) => {
-      const k = second.findIndex(([s2]) => s2 === slot);
-      const other = k >= 0 ? second.splice(k, 1)[0][1] : null;
-      return [slot, id, other] as const;
+    const rest = named.slice(1).map((t) => [...t]);
+    return (named[0] ?? []).map(([slot, id]) => {
+      const others = rest.map((t) => {
+        const k = t.findIndex(([s2]) => s2 === slot);
+        return k >= 0 ? t.splice(k, 1)[0][1] : null;
+      });
+      return [slot, [id, ...others]] as const;
     });
   });
-  /** The first team down the table, then the second (each player once), for the card's arrows. */
-  const firstTeam = $derived(new Set(allLeague.map(([, id]) => id)));
-  const picks = $derived([...new Set([...firstTeam, ...allLeague.flatMap(([, , id]) => (id === null ? [] : [id]))])]);
-  const place = $derived(detail === null || !picks.includes(detail) ? "" : firstTeam.has(detail) ? "1st team" : "2nd team");
-  /** Selections per team: [team, first team, second team], most first. */
-  const byTeam = $derived.by(() => {
-    if (!awards) return [];
-    const count = new Map<number, [number, number]>();
-    const add = (id: number, k: 0 | 1) => {
-      const t = session.names[String(id)]?.[3];
-      if (t === undefined) return;
-      const c = count.get(t) ?? [0, 0];
-      c[k] += 1;
-      count.set(t, c);
-    };
-    for (const [, id] of awards.all_league) add(id, 0);
-    for (const [, id] of awards.second_team ?? []) add(id, 1);
-    return session.teams
-      .map((t) => [t.id, ...(count.get(t.id) ?? [0, 0])] as const)
-      .filter(([, a, b]) => a + b > 0)
-      .sort((a, z) => z[1] + z[2] - (a[1] + a[2]) || z[1] - a[1] || a[0] - z[0]);
+  /** Each team down the table in turn (each player once), for the card's arrows. */
+  const picks = $derived([...new Set(named.flatMap((_, k) => allLeague.flatMap(([, ids]) => ids[k] ?? [])))]);
+  const place = $derived.by(() => {
+    const k = named.findIndex((t) => t.some(([, id]) => id === detail));
+    return k < 0 ? "" : named.length > 1 ? TEAM_PLACES[k] : "All-League";
   });
-  const most = $derived(Math.max(1, ...byTeam.map(([, a, b]) => a + b)));
+  /** Selections per team: [team, how many on each All-League team], most first. */
+  const byTeam = $derived.by(() => {
+    const count = session.teams.map(() => named.map(() => 0));
+    named.forEach((t, k) => {
+      for (const [, id] of t) {
+        const of = session.names[String(id)]?.[3];
+        if (of !== undefined && count[of]) count[of][k] += 1;
+      }
+    });
+    const sum = (c: number[]) => c.reduce((a, b) => a + b, 0);
+    return count
+      .map((c, team) => [team, c, sum(c)] as const)
+      .filter(([, , n]) => n > 0)
+      .sort((a, z) => z[2] - a[2] || z[1][0] - a[1][0] || a[0] - z[0]);
+  });
+  const most = $derived(Math.max(1, ...byTeam.map(([, , n]) => n)));
   const pts = (id: number) => {
     const l = seasonLines.get(id);
     const n = session.names[String(id)];
     return l && n ? points(l, n[2]) : 0;
   };
-  /** What award `k` was ranked by: the MVP score, or his points. */
-  const awardPts = (k: string, id: number, place: number) => (k === "mvp" ? (awards?.mvp_scores[place] ?? pts(id)) : pts(id));
+  /** What award `k` was ranked by: its own score, or his points. */
+  const awardPts = (k: string, id: number, place: number) =>
+    (k === "mvp" ? awards?.mvp_scores : k === "offensive_player" ? awards?.offensive_scores : undefined)?.[place] ?? pts(id);
+  /** How that score differs from his points. */
+  const scoring = (k: string) =>
+    k === "mvp" ? "A quarterback's points count 1.5 times, and every team win adds 8" : k === "offensive_player" && awards?.offensive_scores?.length ? "A quarterback's points count 0.85 times" : undefined;
 </script>
 
 <div class="league table">
@@ -73,7 +79,7 @@
             <button class="winner" class:me={t.id === session.human} onclick={() => (detail = id)}>
               <span class="top"><TeamTag team={t} /> <b>{n[0]}</b> <span class="muted">{n[2]}</span> <Ovr ovr={n[4]} pct={n[5]} size="0.8rem" /></span>
               <span class="line muted">{seasonLines.get(id) ? statLine(seasonLines.get(id) as PlayerLine, n[2]) : ""}</span>
-              <span class="fp" title={k === "mvp" ? "A quarterback's points count 1.5 times, and every team win adds 8" : undefined}><b>{awardPts(k, id, 0).toFixed(1)}</b> pts</span>
+              <span class="fp" title={scoring(k)}><b>{awardPts(k, id, 0).toFixed(1)}</b> pts</span>
             </button>
           {:else}
             <span class="muted">—</span>
@@ -95,15 +101,14 @@
     </div>
     <div class="lower">
       <section class="felt-panel">
-        <h2 class="bc">All-League teams</h2>
-        <table class="stats all-table">
-          <thead><tr><th></th><th>First team</th><th>Second team</th></tr></thead>
+        <h2 class="bc" title="A league names one All-League team for about every 12 teams in it">All-League team{named.length > 1 ? "s" : ""}</h2>
+        <table class="stats all-table" style:--teams={named.length}>
+          <thead><tr><th></th>{#each named as _, k (k)}<th>{named.length > 1 ? ["First team", "Second team", "Third team"][k] : ""}</th>{/each}</tr></thead>
           <tbody>
-            {#each allLeague as [slot, first, second], k (k)}
+            {#each allLeague as [slot, ids], k (k)}
               <tr class:group={k > 0 && allLeague[k - 1][0] !== slot}>
                 <td class="pos bc">{slot}</td>
-                <td>{@render pick(first)}</td>
-                <td>{#if second !== null}{@render pick(second)}{:else}<span class="muted">—</span>{/if}</td>
+                {#each ids as id, n (n)}<td>{#if id !== null}{@render pick(id)}{:else}<span class="muted">—</span>{/if}</td>{/each}
               </tr>
             {/each}
           </tbody>
@@ -112,14 +117,14 @@
       <div class="side">
         <section class="felt-panel">
           <h2 class="bc">Selections by team</h2>
-          {#each byTeam as [team, first, second] (team)}
-            <div class="count" class:me={team === session.human} title="{first} first team, {second} second team">
+          {#each byTeam as [team, counts, n] (team)}
+            <div class="count" class:me={team === session.human} title={named.length > 1 ? counts.map((c, k) => `${c} ${TEAM_PLACES[k]}`).join(", ") : undefined}>
               <TeamTag team={session.teams[team]} />
-              <span class="bar"><i class="first" style:width="{(100 * first) / most}%"></i><i class="second" style:width="{(100 * second) / most}%"></i></span>
-              <b>{first + second}</b>
+              <span class="bar">{#each counts as c, k (k)}<i class="t{k}" style:width="{(100 * c) / most}%"></i>{/each}</span>
+              <b>{n}</b>
             </div>
           {/each}
-          <p class="muted small"><i class="key first"></i> first team <i class="key second"></i> second team</p>
+          {#if named.length > 1}<p class="muted small">{#each named as _, k (k)}<i class="key t{k}"></i> {TEAM_PLACES[k]} {/each}</p>{/if}
         </section>
       </div>
     </div>
@@ -258,7 +263,7 @@
     white-space: normal;
     vertical-align: middle;
     text-align: left;
-    width: 46%;
+    width: calc(92% / var(--teams));
     max-width: 0;
   }
   .all-table td.pos {
@@ -295,13 +300,14 @@
     border-radius: 3px;
     overflow: hidden;
   }
-  .first,
-  .key.first {
+  .t0 {
     background: var(--gold);
   }
-  .second,
-  .key.second {
+  .t1 {
     background: #8aa497;
+  }
+  .t2 {
+    background: #55685e;
   }
   .key {
     display: inline-block;

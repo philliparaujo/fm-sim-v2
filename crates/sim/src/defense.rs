@@ -22,8 +22,9 @@
 //! Tampa 2 sends the middle linebacker to a deep-middle spot between the
 //! halves (`TAMPA_MIDDLE`); the fire zone drops the weak-side end into the
 //! weak curl-flat behind three deep, and the linebackers left over rush.
-//! How
-//! each assignment is played (mirroring, press, reading the QB's eyes) is in
+//! The safety blitz is Cover 1 with the strong safety coming. Drop 8
+//! drops that end too, and nobody replaces him. The bracket puts the free
+//! safety over the best receiver (`BRACKET`). How each assignment is played (mirroring, press, reading the QB's eyes) is in
 //! `coverage`.
 
 use serde::Serialize;
@@ -117,6 +118,9 @@ impl Zone {
 /// Tampa 2's middle linebacker: the depth of his deep-middle landmark and
 /// the radius he patrols.
 const TAMPA_MIDDLE: (f32, f32) = (13.0, 9.0);
+/// The bracket's free safety: how far from the ball to the receiver's side
+/// he shades (0–1), and the radius he patrols.
+const BRACKET: (f32, f32) = (0.7, 12.0);
 
 /// Near the goal line the field is short. A deep spot stays `DEEP_ROOM`
 /// inside the end line; an underneath one (and a corner's cushion) shrinks
@@ -260,10 +264,17 @@ pub fn align(
     DefenseAlignment { roles, spots, jobs }
 }
 
+/// Whether the strong safety stays out of the box: he's deep, or has a
+/// job outside it.
 fn two_high(c: Coverage) -> bool {
     !matches!(
         c,
-        Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover3 | Coverage::FireZone
+        Coverage::Cover0
+            | Coverage::Cover1
+            | Coverage::Cover3
+            | Coverage::FireZone
+            | Coverage::DropEight
+            | Coverage::Bracket
     )
 }
 
@@ -277,13 +288,20 @@ fn corner_spot(
 ) -> Vec2 {
     let inside = side_sign(ball_y - rec.y);
     let (depth, leverage) = match coverage {
-        Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man => {
-            (if press { 1.0 } else { 5.5 }, 0.8)
-        }
-        Coverage::Cover2 | Coverage::Tampa2 => (5.0, -1.2),
+        Coverage::Cover0
+        | Coverage::Cover1
+        | Coverage::Cover2Man
+        | Coverage::SafetyBlitz
+        | Coverage::Bracket => (if press { 1.0 } else { 5.5 }, 0.8),
+        Coverage::Cover2 | Coverage::Tampa2 | Coverage::TwoFire => (5.0, -1.2),
         Coverage::Cover6 if !strong_side => (5.0, -1.2),
-        Coverage::Cover3 | Coverage::FireZone => (7.0, -0.8),
-        Coverage::Cover4 | Coverage::Cover6 => (7.0, 0.5),
+        Coverage::Cover8 | Coverage::Cloud if strong_side => (5.0, -1.2),
+        Coverage::Cover3
+        | Coverage::FireZone
+        | Coverage::Cloud
+        | Coverage::Invert
+        | Coverage::DropEight => (7.0, -0.8),
+        Coverage::Cover4 | Coverage::Cover6 | Coverage::Cover8 => (7.0, 0.5),
     };
     Vec2::new(
         los_x + compressed(depth, los_x, false),
@@ -299,6 +317,8 @@ fn safety_spot(role: Role, coverage: Coverage, s: f32, los_x: f32, ball_y: f32) 
         | Coverage::Cover2Man
         | Coverage::Cover4
         | Coverage::Cover6
+        | Coverage::Cover8
+        | Coverage::TwoFire
         | Coverage::Tampa2 => {
             // Two high: the strong safety takes the strong half.
             let side = if strong_side { s } else { -s };
@@ -309,9 +329,23 @@ fn safety_spot(role: Role, coverage: Coverage, s: f32, los_x: f32, ball_y: f32) 
             };
             at(12.0, lerp(ball_y, landmark, 0.65))
         }
-        Coverage::Cover1 | Coverage::Cover3 | Coverage::FireZone if !strong_side => {
+        Coverage::Cover1
+        | Coverage::Cover3
+        | Coverage::FireZone
+        | Coverage::Cloud
+        | Coverage::Invert
+        | Coverage::DropEight
+        | Coverage::SafetyBlitz
+        | Coverage::Bracket
+            if !strong_side =>
+        {
             at(13.0, lerp(ball_y, FIELD_WIDTH / 2.0, 0.5))
         }
+        // The strong safety: back to take a third, over the weak side on
+        // his way to the flat there, or up on the edge to blitz.
+        Coverage::Cloud => at(11.0, lerp(ball_y, FIELD_WIDTH * (0.5 + s * 0.28), 0.7)),
+        Coverage::Invert => at(9.0, ball_y - s * 8.0),
+        Coverage::SafetyBlitz => at(3.5, ball_y + s * 6.0),
         Coverage::Cover0 if !strong_side => at(7.0, ball_y - s * 5.0),
         _ => at(7.0, ball_y + s * 6.5),
     }
@@ -345,7 +379,7 @@ fn man_jobs(
         jobs[right] = Assignment::Zone(Zone::new(ZoneKind::DeepHalf, FIELD_WIDTH * 0.75, los_x));
         pool.retain(|&k| k != fs && k != ss);
     }
-    if coverage == Coverage::Cover1 {
+    if matches!(coverage, Coverage::Cover1 | Coverage::SafetyBlitz) {
         let fs = roles
             .iter()
             .position(|&r| r == Role::Fs)
@@ -353,6 +387,27 @@ fn man_jobs(
         jobs[fs] = Assignment::Zone(Zone {
             radius: 18.0,
             ..Zone::new(ZoneKind::DeepThird, FIELD_WIDTH / 2.0, los_x)
+        });
+        pool.retain(|&k| k != fs);
+    }
+
+    if coverage == Coverage::SafetyBlitz {
+        pool.retain(|&k| roles[k] != Role::Ss);
+    }
+    if coverage == Coverage::Bracket {
+        let fs = roles
+            .iter()
+            .position(|&r| r == Role::Fs)
+            .expect("every package has a FS");
+        // Their best receiver: the first on the depth chart out there.
+        let star = [Role::X, Role::Z, Role::H]
+            .iter()
+            .find_map(|&r| off_roles.iter().position(|&o| o == r));
+        let y = star.map_or(ball_y, |r| lerp(ball_y, off_spots[r].y, BRACKET.0));
+        spots[fs].y = y;
+        jobs[fs] = Assignment::Zone(Zone {
+            radius: BRACKET.1,
+            ..Zone::new(ZoneKind::DeepHalf, y, los_x)
         });
         pool.retain(|&k| k != fs);
     }
@@ -401,10 +456,12 @@ fn man_jobs(
         }
     }
 
-    // Leftovers: Cover 1 (unless it's a blitz) and 2-Man keep one as a
+    // Leftovers: Cover 1 (unless it's a blitz), 2-Man and the bracket keep one as a
     // robber in the middle; the rest blitz.
-    if matches!(coverage, Coverage::Cover1 | Coverage::Cover2Man)
-        && !blitz
+    if matches!(
+        coverage,
+        Coverage::Cover1 | Coverage::Cover2Man | Coverage::Bracket
+    ) && !blitz
         && let Some(&k) = pool.first()
     {
         jobs[k] = Assignment::Zone(Zone::new(ZoneKind::Middle, ball_y, los_x));
@@ -443,12 +500,35 @@ fn zone_jobs(
     };
     let zone = |kind: ZoneKind, y: f32| Assignment::Zone(Zone::new(kind, y, los_x));
 
+    // The weak-side end, in the packages that have him drop.
+    let weak_end = roles
+        .iter()
+        .position(|&r| r == if strong > 0.0 { Role::DeL } else { Role::DeR })
+        .unwrap_or_else(|| find(Role::DeL));
+    // Halfway from the ball to the sideline, on the strong or weak side.
+    let curl = |strong_side: bool| {
+        if (strong > 0.0) == strong_side {
+            (ball_y + w) / 2.0
+        } else {
+            ball_y / 2.0
+        }
+    };
+    let sorted = |mut zones: Vec<(ZoneKind, f32)>| {
+        zones.sort_by(|a, b| a.1.total_cmp(&b.1));
+        zones
+    };
+
     let mut deep = Vec::new();
-    let s = strong;
+    // Cover 8 is Cover 6 with the sides changed round.
+    let s = if coverage == Coverage::Cover8 {
+        -strong
+    } else {
+        strong
+    };
     let cover6_under;
-    let fire_under;
+    let made_under;
     let under: &[(ZoneKind, f32)] = match coverage {
-        Coverage::Cover6 => {
+        Coverage::Cover6 | Coverage::Cover8 => {
             // Quarters to the strength, halves to the weak side.
             let (strong_cb, weak_cb) = if s > 0.0 { (cb2, cb1) } else { (cb1, cb2) };
             let (strong_s, weak_s) = if s > 0.0 {
@@ -502,28 +582,83 @@ fn zone_jobs(
         Coverage::FireZone => {
             // The weak-side end drops into the weak curl-flat; the
             // linebackers left over come.
-            let weak_end = if s > 0.0 { Role::DeL } else { Role::DeR };
-            let end = roles
-                .iter()
-                .position(|&r| r == weak_end)
-                .unwrap_or_else(|| find(Role::DeL));
-            let side = |strong_side: bool| {
-                if (s > 0.0) == strong_side {
-                    (ball_y + w) / 2.0
-                } else {
-                    ball_y / 2.0
-                }
-            };
             deep.extend([
                 (cb1, zone(DeepThird, w / 6.0)),
                 (cb2, zone(DeepThird, w * 5.0 / 6.0)),
                 (fs, zone(DeepThird, w / 2.0)),
-                (end, zone(CurlFlat, side(false))),
+                (weak_end, zone(CurlFlat, curl(false))),
             ]);
-            let mut list = [(Hook, ball_y), (CurlFlat, side(true))];
-            list.sort_by(|a, b| a.1.total_cmp(&b.1));
-            fire_under = list;
-            &fire_under
+            made_under = sorted(vec![(Hook, ball_y), (CurlFlat, curl(true))]);
+            &made_under
+        }
+        Coverage::DropEight => {
+            deep.extend([
+                (cb1, zone(DeepThird, w / 6.0)),
+                (cb2, zone(DeepThird, w * 5.0 / 6.0)),
+                (fs, zone(DeepThird, w / 2.0)),
+            ]);
+            // With only three linemen they all rush.
+            if roles.iter().filter(|r| r.is_d_line()).count() > 3 {
+                deep.push((weak_end, zone(CurlFlat, curl(false))));
+                made_under = sorted(vec![
+                    (Hook, ball_y - s * 5.0),
+                    (Middle, ball_y),
+                    (Hook, ball_y + s * 5.0),
+                    (CurlFlat, curl(true)),
+                ]);
+            } else {
+                made_under = sorted(vec![
+                    (CurlFlat, curl(false)),
+                    (Hook, ball_y - 5.0),
+                    (Middle, ball_y),
+                    (Hook, ball_y + 5.0),
+                    (CurlFlat, curl(true)),
+                ]);
+            }
+            &made_under
+        }
+        Coverage::Cloud => {
+            let flip = |y: f32| if s > 0.0 { y } else { w - y };
+            let (strong_cb, weak_cb) = if s > 0.0 { (cb2, cb1) } else { (cb1, cb2) };
+            deep.extend([
+                (strong_cb, zone(Flat, flip(w - 8.0))),
+                (ss, zone(DeepThird, flip(w * 5.0 / 6.0))),
+                (fs, zone(DeepThird, w / 2.0)),
+                (weak_cb, zone(DeepThird, flip(w / 6.0))),
+            ]);
+            made_under = sorted(vec![
+                (CurlFlat, curl(false)),
+                (Hook, ball_y - s * 3.0),
+                (Hook, ball_y + s * 6.0),
+            ]);
+            &made_under
+        }
+        Coverage::Invert => {
+            let middle = Zone {
+                kind: DeepThird,
+                spot: Vec2::new(los_x + compressed(TAMPA_MIDDLE.0, los_x, true), w / 2.0),
+                radius: TAMPA_MIDDLE.1,
+            };
+            deep.extend([
+                (cb1, zone(DeepHalf, w * 0.22)),
+                (cb2, zone(DeepHalf, w * 0.78)),
+                (fs, Assignment::Zone(middle)),
+            ]);
+            &[
+                (Flat, 8.0),
+                (Hook, ball_y - 5.0),
+                (Hook, ball_y + 5.0),
+                (Flat, w - 8.0),
+            ]
+        }
+        Coverage::TwoFire => {
+            deep.extend([
+                (cb1, zone(Flat, 8.0)),
+                (cb2, zone(Flat, w - 8.0)),
+                (s_left, zone(DeepHalf, w * 0.25)),
+                (s_right, zone(DeepHalf, w * 0.75)),
+            ]);
+            &[(Hook, ball_y - 5.0), (Hook, ball_y + 5.0)]
         }
         Coverage::Cover3 => {
             deep.extend([
@@ -641,9 +776,42 @@ mod tests {
                 .filter(|j| matches!(j, Assignment::Zone(_)))
                 .count();
             let rush = d.jobs.iter().filter(|j| **j == Assignment::Rush).count();
-            if zones >= 7 {
+            if zones == 8 {
+                assert_eq!(rush, 3, "drop eight");
+            } else if zones >= 7 {
                 assert_eq!((zones, rush), (7, 4));
             }
         });
+    }
+
+    #[test]
+    fn zone_blitzes_send_five_and_drop_eight_sends_three() {
+        let los = yard_line_to_x(35.0);
+        let mut rng = Pcg32::new(4, 3);
+        for f in FORMATIONS {
+            for package in DefPackage::ALL {
+                for (coverage, rushers) in [
+                    (Coverage::FireZone, 5),
+                    (Coverage::TwoFire, 5),
+                    (Coverage::DropEight, 3),
+                    (Coverage::Cloud, 4),
+                    (Coverage::Cover8, 4),
+                    (Coverage::Invert, 4),
+                ] {
+                    if !package.allows(coverage) {
+                        continue;
+                    }
+                    let call = DefenseCall {
+                        package,
+                        coverage,
+                        watch: Default::default(),
+                    };
+                    let spots = f.align(los, 26.0);
+                    let d = align(&call, &f.roles(), &spots, los, 26.0, &mut rng);
+                    let rush = d.jobs.iter().filter(|j| **j == Assignment::Rush).count();
+                    assert_eq!(rush, rushers, "{} {}", package.label(), coverage.label());
+                }
+            }
+        }
     }
 }

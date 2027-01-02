@@ -458,31 +458,34 @@ impl League {
     }
 
     /// JSON: the league sizes, draft lengths, season lengths and brackets
-    /// a new run can pick, and the standard ones: {teams, rounds, games,
-    /// standard: [teams, rounds], emptyRounds, byTeams: {teams: [standard games,
-    /// standard playoff teams, the brackets it can pick]}}.
+    /// a new run can pick, and the standard ones: {teams, rounds: [fewest,
+    /// most], games: [fewest, most], standard: [teams, rounds], emptyRounds,
+    /// byTeams: {teams: {games, playoffs (the standard ones), brackets (the
+    /// ones it can pick), divisions (each one's size), conferences}}}.
     #[wasm_bindgen(js_name = leagueOptions)]
     pub fn league_options() -> String {
-        use league::config::{LeagueConfig, TEAM_OPTIONS};
+        use league::config::{GAMES, LeagueConfig, ROUNDS};
         let s = LeagueConfig::standard();
-        let by: serde_json::Map<String, Value> = TEAM_OPTIONS
-            .iter()
-            .filter_map(|&n| LeagueConfig::sized(n, s.draft_rounds).ok())
+        let by: serde_json::Map<String, Value> = LeagueConfig::team_options()
+            .into_iter()
+            .filter_map(|n| LeagueConfig::sized(n, s.draft_rounds).ok())
             .map(|c| {
                 (
                     c.teams.to_string(),
-                    json!([
-                        c.standard_games(),
-                        c.playoff_teams,
-                        LeagueConfig::playoff_options(c.teams)
-                    ]),
+                    json!({
+                        "games": c.standard_games(),
+                        "playoffs": c.playoff_teams,
+                        "brackets": LeagueConfig::playoff_options(c.teams),
+                        "divisions": c.division_sizes(),
+                        "conferences": c.conferences,
+                    }),
                 )
             })
             .collect();
         to_json(&json!({
-            "teams": TEAM_OPTIONS,
-            "rounds": league::config::ROUND_OPTIONS,
-            "games": league::config::GAME_OPTIONS,
+            "teams": LeagueConfig::team_options(),
+            "rounds": [ROUNDS.start(), ROUNDS.end()],
+            "games": [GAMES.start(), GAMES.end()],
             "standard": [s.teams, s.draft_rounds],
             "emptyRounds": league::team::BASE_SIZE,
             "byTeams": by,

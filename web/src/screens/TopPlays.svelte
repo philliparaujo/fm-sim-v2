@@ -31,11 +31,11 @@
     <div class="cols">
       <section class="felt-panel">
         <h2 class="bc">Plays of the week <small class="muted">{week[0]?.label ?? ""}</small></h2>
-        {@render list(week.slice(0, 5), (p) => `Q${p.record.period} ${p.record.clock}`)}
+        {@render list(week.slice(0, 10), (p) => `Q${p.record.period} ${p.record.clock}`)}
       </section>
       <section class="felt-panel">
         <h2 class="bc">Plays of the season</h2>
-        {@render list(plays.slice(0, 5), (p) => p.label)}
+        {@render list(plays.slice(0, 10), (p) => p.label)}
       </section>
     </div>
   {/if}

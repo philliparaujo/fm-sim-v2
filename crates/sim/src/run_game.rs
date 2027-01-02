@@ -422,7 +422,7 @@ pub(crate) fn assign(p: &mut Play, concept: &RunConcept, side: f32, carrier: usi
         RunScheme::Power => (fullback.or(lead_back).or(play_te), emol),
         RunScheme::Counter => (Some(pullers[0]), emol),
         RunScheme::Trap => (Some(pullers[0]), tackle.or(emol)),
-        RunScheme::Lead => (fullback.or(play_te), backer.or(emol)),
+        RunScheme::Lead => (fullback.or(lead_back).or(play_te), backer.or(emol)),
         RunScheme::SplitZone => (fullback.or(any_te), line_end(-side)),
         _ => (None, None),
     };

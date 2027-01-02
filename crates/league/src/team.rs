@@ -258,8 +258,9 @@ pub(crate) fn mostly_plain(teams: &mut [Team]) {
     let quota = n / PATTERNED;
     let each = quota.div_ceil(names::PATTERNS.len() - 1);
     let mut kept: Vec<names::Pattern> = Vec::new();
-    // 5 shares no factor with any league size (8, 12, 16, 32).
-    for id in (0..n).map(|k| k * 5 % n) {
+    // A stride that shares no factor with the league's size (up to 40).
+    let stride = if n.is_multiple_of(5) { 7 } else { 5 };
+    for id in (0..n).map(|k| k * stride % n) {
         let p = teams[id].pattern;
         let used = kept.iter().filter(|&&k| k == p).count();
         if p == names::Pattern::Solid || kept.len() >= quota || used >= each {
@@ -597,7 +598,7 @@ mod tests {
 
     #[test]
     fn most_uniforms_are_plain() {
-        for n in crate::config::TEAM_OPTIONS {
+        for n in crate::config::LeagueConfig::team_options() {
             for seed in 0..20 {
                 let mut teams = identities(n, &mut Pcg32::new(seed, 1));
                 let patterned = teams

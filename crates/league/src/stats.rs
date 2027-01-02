@@ -8,16 +8,21 @@
 //!   - MVP: the best `offense_score` (× `MVP_PASSER` for a quarterback: the
 //!     real award almost always goes to a passer), plus `MVP_WIN` per team
 //!     win.
-//!   - Offensive / Defensive Player of the Year: the best `offense_score`
-//!     (MVP excluded) and `defense_score`, which counts what a defender
-//!     gave up in coverage against what's usual for his position
-//!     (`cover_saved`), so a corner nobody can throw at is in the running.
+//!   - Offensive Player of the Year: the best `offense_score` (the MVP too,
+//!     when his is), × `OPOY_PASSER` for a quarterback, so about two in
+//!     three go to a skill player (`harness awards`).
+//!   - Defensive Player of the Year: the best `defense_score`, which counts
+//!     what a defender gave up in coverage against what's usual for his
+//!     position (`cover_saved`), so a corner nobody can throw at is in the
+//!     running.
 //!   - No rookie awards: every run starts with a draft, so most of the
 //!     league's best players are rookies and the awards would repeat.
 //!   - Each award names `RUNNERS_UP` runners-up, the next best by the same
 //!     score.
-//!   - All-League first and second teams: the best at each starting slot
-//!     (`ALL_LEAGUE`), then the next as many: skill players and defenders
+//!   - All-League teams: the best at each starting slot (`ALL_LEAGUE`), then
+//!     the next as many for a second and a third team. A league names one
+//!     for about every dozen teams ([`all_league_teams`]), so a spot is as
+//!     hard to earn at any size. Skill players and defenders
 //!     by their scores, linemen by `block_score` (two tackles, two guards
 //!     and a center, each among regulars: `REGULAR` of their team's
 //!     snaps), kickers and punters by kicking numbers.
@@ -37,8 +42,11 @@ use crate::ratings::{Attr, Style};
 
 const MVP_WIN: f32 = 8.0;
 const MVP_PASSER: f32 = 1.5;
+const OPOY_PASSER: f32 = 0.85;
 const RUNNERS_UP: usize = 4;
 const REGULAR: f32 = 0.5;
+/// A league names an All-League team for every this many teams in it.
+const TEAMS_PER_ALL_LEAGUE: f32 = 12.0;
 const ALL_LEAGUE: [(Position, Option<Style>, usize); 13] = [
     (Position::Qb, None, 1),
     (Position::Rb, None, 1),
@@ -282,18 +290,26 @@ pub struct Awards {
     pub defensive_player: Option<u32>,
     /// (slot label, player id), by position.
     pub all_league: Vec<(String, u32)>,
-    /// The All-League second team, as `all_league`.
+    /// The All-League second team, as `all_league`; empty in a league too
+    /// small for one ([`all_league_teams`]).
     #[serde(default)]
     pub second_team: Vec<(String, u32)>,
+    /// And the third, in a big league.
+    #[serde(default)]
+    pub third_team: Vec<(String, u32)>,
     /// The runners-up, best first: MVP, Offensive and Defensive Player of
     /// the Year.
     #[serde(default)]
     pub mvp_runners_up: Vec<u32>,
     /// The MVP race's scores, the winner's first: points (a passer's
-    /// × `MVP_PASSER`) plus `MVP_WIN` a team win. The other two awards go by
-    /// points alone.
+    /// × `MVP_PASSER`) plus `MVP_WIN` a team win.
     #[serde(default)]
     pub mvp_scores: Vec<f32>,
+    /// The Offensive Player of the Year's, likewise: points (a passer's
+    /// × `OPOY_PASSER`). Empty in seasons from before the weight. The
+    /// defense's award goes by points alone.
+    #[serde(default)]
+    pub offensive_scores: Vec<f32>,
     #[serde(default)]
     pub offensive_runners_up: Vec<u32>,
     #[serde(default)]
@@ -323,6 +339,12 @@ fn ranked<'a>(
         .collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     all.into_iter().take(n).map(|(s, id)| (id, s)).collect()
+}
+
+/// How many All-League teams a league of `teams` names: one up to 16 teams,
+/// two up to 28, three from 30.
+pub fn all_league_teams(teams: usize) -> usize {
+    ((teams as f32 / TEAMS_PER_ALL_LEAGUE).round() as usize).clamp(1, 3)
 }
 
 /// The season's awards. `wins[team]` and `team_snaps[team]` (offense and
@@ -356,18 +378,20 @@ pub fn awards(
             0.0
         }
     };
+    let passer = |p: &Player, weight: f32| {
+        if p.position == Position::Qb {
+            weight
+        } else {
+            1.0
+        }
+    };
     let team_wins = |p: &Player| p.team.map_or(0.0, |t| wins[t]);
     let mvps = ranked(
         with(),
         |p, l| {
             let s = off(p, l);
-            let passer = if p.position == Position::Qb {
-                MVP_PASSER
-            } else {
-                1.0
-            };
             if s > 0.0 {
-                s * passer + MVP_WIN * team_wins(p)
+                s * passer(p, MVP_PASSER) + MVP_WIN * team_wins(p)
             } else {
                 0.0
             }
@@ -376,8 +400,8 @@ pub fn awards(
     );
     let mvp = mvps.first().map(|m| m.0);
     let offensive = ranked(
-        with().filter(|(p, _)| Some(p.id) != mvp),
-        off,
+        with(),
+        |p, l| off(p, l) * passer(p, OPOY_PASSER),
         1 + RUNNERS_UP,
     );
     let defensive = ranked(with(), def, 1 + RUNNERS_UP);
@@ -391,7 +415,8 @@ pub fn awards(
         };
         mine.1 > 0 && mine.0 as f32 >= REGULAR * mine.1 as f32
     };
-    let (mut all_league, mut second_team) = (Vec::new(), Vec::new());
+    let mut all_league = [const { Vec::new() }; 3];
+    let named = all_league_teams(wins.len());
     for (position, style, n) in ALL_LEAGUE {
         let mut ranked: Vec<(f32, u32)> = with()
             .filter(|(p, _)| p.position == position && (style.is_none() || p.style == style))
@@ -427,15 +452,11 @@ pub fn awards(
             .filter(|(s, _)| *s > 0.0)
             .collect();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        for (k, (_, id)) in ranked.into_iter().take(2 * n).enumerate() {
-            let team = if k < n {
-                &mut all_league
-            } else {
-                &mut second_team
-            };
-            team.push((label_of(position, style).to_string(), id));
+        for (k, (_, id)) in ranked.into_iter().take(named * n).enumerate() {
+            all_league[k / n].push((label_of(position, style).to_string(), id));
         }
     }
+    let [all_league, second_team, third_team] = all_league;
     let ids = |race: Vec<(u32, f32)>| race.into_iter().skip(1).map(|x| x.0).collect();
     Awards {
         mvp,
@@ -443,7 +464,9 @@ pub fn awards(
         defensive_player: defensive.first().map(|x| x.0),
         all_league,
         second_team,
+        third_team,
         mvp_scores: mvps.iter().map(|m| m.1).collect(),
+        offensive_scores: offensive.iter().map(|x| x.1).collect(),
         mvp_runners_up: ids(mvps),
         offensive_runners_up: ids(offensive),
         defensive_runners_up: ids(defensive),

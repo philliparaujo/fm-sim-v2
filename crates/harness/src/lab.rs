@@ -796,6 +796,66 @@ pub fn kicks(n: u64, seed: u64) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `awards [n] [seed] [teams]`: who wins the offensive awards over `n`
+/// seasons, and how often a quarterback would be Offensive Player of the
+/// Year at other weights (`stats::OPOY_PASSER`).
+pub fn awards(n: u64, seed: u64, teams: u64) -> ExitCode {
+    use league::config::LeagueConfig;
+    use league::season::Run;
+    use league::stats;
+    let config = match LeagueConfig::custom(teams as usize, 9, None, None) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runs = each(n, |k| {
+        let mut run = Run::with_config(seed + k, None, config.clone());
+        run.sim_to_end().expect("an all-CPU season finishes");
+        run
+    });
+    let mut winners = std::collections::BTreeMap::<&str, [u32; 3]>::new();
+    // The best other player's points over the best quarterback's.
+    let mut ratios = Vec::new();
+    let mut both = 0;
+    for run in &runs {
+        let a = run.awards.as_ref().expect("the season is over");
+        let position = |id: u32| run.player(id).expect("a player").position;
+        for (k, id) in [a.mvp, a.offensive_player].into_iter().enumerate() {
+            winners
+                .entry(position(id.expect("a winner")).label())
+                .or_default()[k] += 1;
+        }
+        for &id in &a.offensive_runners_up {
+            winners.entry(position(id).label()).or_default()[2] += 1;
+        }
+        both += u32::from(a.mvp == a.offensive_player);
+        let best = |passer: bool| {
+            run.season
+                .values()
+                .filter(|l| match position(l.id) {
+                    Position::Qb => passer,
+                    Position::Rb | Position::Wr | Position::Te => !passer,
+                    _ => false,
+                })
+                .map(stats::offense_score)
+                .fold(0.0, f32::max)
+        };
+        ratios.push(best(false) / best(true));
+    }
+    println!("{n} seasons of {teams} teams: MVP, OPOY, OPOY runners-up by position: {winners:?}");
+    println!("the MVP won both {both} times");
+    for w in (70..=100).step_by(3).map(|w| w as f32 / 100.0) {
+        let passers = ratios.iter().filter(|&&r| r < w).count();
+        println!(
+            "  a passer's points x {w:.2}: a passer wins {:.0}%",
+            100.0 * passers as f32 / ratios.len() as f32
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 /// `corners [n] [seed]`: over `n` leagues' regular seasons, what starting
 /// corners and safeties gave up in coverage by their OVR, and how each
 /// ranks in defensive points.

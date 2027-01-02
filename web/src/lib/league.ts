@@ -5,7 +5,7 @@
 import { Broadcast, Clip, League, focusInfo, installInfo, pointsInfo, ratingInfo, tierInfo } from "../wasm/fm_sim";
 import { createSubscriber } from "svelte/reactivity";
 import type { Kit, Pattern } from "./kit";
-import { saveRun, type RunSlot } from "./store";
+import { FINISHED, saveRun, type RunSlot } from "./store";
 
 export { Broadcast, Clip, League };
 
@@ -250,13 +250,21 @@ export type Awards = {
   defensive_player: number | null;
   /** First team: [slot, id], by position. */
   all_league: [string, number][];
+  /** Empty in a league too small for a second team (or a third): `stats::all_league_teams`. */
   second_team: [string, number][];
+  third_team?: [string, number][];
   mvp_runners_up: number[];
   /** What the MVP race was ranked by, the winner's first (`stats::MVP_PASSER`, `MVP_WIN`). */
   mvp_scores: number[];
+  /** And the Offensive Player of the Year's (`stats::OPOY_PASSER`); none in older seasons. */
+  offensive_scores?: number[];
   offensive_runners_up: number[];
   defensive_runners_up: number[];
 };
+
+/** The All-League teams a league named (one to three), the first first. */
+export const allLeagueTeams = (a: Awards | null): [string, number][][] => (a ? [a.all_league, a.second_team ?? [], a.third_team ?? []].filter((t) => t.length) : []);
+export const TEAM_PLACES = ["1st team", "2nd team", "3rd team"] as const;
 
 /** The three player awards, with their runners-up fields. */
 export type PlayerAward = "mvp" | "offensive_player" | "defensive_player";
@@ -538,7 +546,7 @@ export class Session {
       team: this.human,
       teamName: this.team?.name ?? "Spectating",
       colors: this.team?.colors ?? SPECTATOR_COLORS,
-      label: this.state.stage === "Done" ? "Season over" : this.state.stage === "Draft" ? "Draft" : this.state.label,
+      label: this.state.stage === "Done" ? FINISHED : this.state.stage === "Draft" ? "Draft" : this.state.label,
       record: this.team?.record ?? null,
       updated: Date.now(),
       teams: this.teams.length,

@@ -196,7 +196,7 @@ pub struct WeekPlay {
 }
 
 /// The plays of the week kept from each week (`Run::plays`).
-pub const WEEK_PLAYS: usize = 5;
+pub const WEEK_PLAYS: usize = 10;
 /// The plays of the season kept.
 pub const SEASON_PLAYS: usize = 10;
 
@@ -371,6 +371,7 @@ impl Run {
                 a.mvp_scores = fresh.mvp_scores;
                 a.offensive_player = fresh.offensive_player;
                 a.offensive_runners_up = fresh.offensive_runners_up;
+                a.offensive_scores = fresh.offensive_scores;
                 a.defensive_player = fresh.defensive_player;
                 a.defensive_runners_up = fresh.defensive_runners_up;
             }
@@ -1754,6 +1755,9 @@ mod tests {
             (16, 15, None, None),
             (8, 4, Some(6), Some(2)),
             (32, 4, Some(6), None),
+            (10, 1, Some(5), Some(7)),
+            (22, 3, Some(9), Some(12)),
+            (38, 2, Some(7), Some(6)),
         ] {
             let config = LeagueConfig::custom(teams, rounds, games, playoffs).unwrap();
             let mut run = Run::with_config(5, Some(1), config);
@@ -1782,7 +1786,11 @@ mod tests {
                     "Conference Championships",
                     "Final",
                 ]
-            } else if teams == 16 {
+            } else if teams == 38 {
+                &["Divisional Round", "Conference Championships", "Final"]
+            } else if teams == 22 {
+                &["Round 1", "Quarterfinals", "Semifinals", "Final"]
+            } else if teams == 16 || teams == 10 {
                 &["Quarterfinals", "Semifinals", "Final"]
             } else if playoffs == Some(2) {
                 &["Final"]
@@ -1798,6 +1806,12 @@ mod tests {
             };
             let played: Vec<usize> = (0..run.config.playoff_rounds()).map(games).collect();
             assert_eq!(played, run.config.playoff_games());
+            let awards = run.awards.as_ref().unwrap();
+            let named = [&awards.all_league, &awards.second_team, &awards.third_team]
+                .iter()
+                .filter(|t| t.len() == 24)
+                .count();
+            assert_eq!(named, stats::all_league_teams(teams));
             if teams == 32 {
                 check_conference_bracket(&run);
             }
@@ -1924,7 +1938,24 @@ mod tests {
         assert!(run.seeds.contains(&champ));
         let awards = run.awards.as_ref().unwrap();
         assert!(awards.mvp.is_some() && awards.defensive_player.is_some());
+        // Twelve teams name one All-League team.
         assert_eq!(awards.all_league.len(), 24);
+        assert!(awards.second_team.is_empty() && awards.third_team.is_empty());
+        // The best offense is the Offensive Player of the Year, the MVP or
+        // not: the winner leads his position, and no skill player beats him.
+        let best = |of: &[Position]| {
+            run.season
+                .values()
+                .filter(|l| run.player(l.id).is_some_and(|p| of.contains(&p.position)))
+                .map(stats::offense_score)
+                .fold(0.0, f32::max)
+        };
+        let id = awards.offensive_player.unwrap();
+        let won = stats::offense_score(&run.season[&id]);
+        assert!(won >= best(&[Position::Rb, Position::Wr, Position::Te]));
+        assert_eq!(won, best(&[run.player(id).unwrap().position]));
+        assert_eq!(awards.offensive_scores.len(), 5);
+        assert!(awards.offensive_scores.windows(2).all(|w| w[0] >= w[1]));
         assert_eq!(awards.mvp_runners_up.len(), 4);
         assert_eq!(awards.mvp_scores.len(), 5);
         assert!(awards.mvp_scores.windows(2).all(|w| w[0] >= w[1]));

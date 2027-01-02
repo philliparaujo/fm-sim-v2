@@ -7,7 +7,7 @@
   import Ovr from "../components/Ovr.svelte";
   import TeamLogo from "../components/TeamLogo.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { after, ink, overall, parse, record, statLine, type Awards, type GameResult, type PlayerAward, type PlayerLine, type Score, type Session, type Standing } from "../lib/league";
+  import { after, allLeagueTeams, ink, overall, parse, record, statLine, TEAM_PLACES, type Awards, type GameResult, type PlayerAward, type PlayerLine, type Score, type Session, type Standing } from "../lib/league";
   import { addHall } from "../lib/store";
 
   type Props = { session: Session; rev: number; standings: Standing[]; onplayer: (id: number) => void; onroster: () => void; onexit: () => void };
@@ -37,8 +37,9 @@
       const id = a[k];
       if (id !== null && mine(id)) out.push(`${label}: ${session.name(id)}`);
     }
-    for (const [slot, id] of a.all_league) if (mine(id)) out.push(`All-League ${slot}: ${session.name(id)}`);
-    for (const [slot, id] of a.second_team ?? []) if (mine(id)) out.push(`All-League 2nd team ${slot}: ${session.name(id)}`);
+    allLeagueTeams(a).forEach((team, k) => {
+      for (const [slot, id] of team) if (mine(id)) out.push(`All-League ${k ? `${TEAM_PLACES[k]} ` : ""}${slot}: ${session.name(id)}`);
+    });
     return out;
   }
 

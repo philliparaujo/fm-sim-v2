@@ -83,6 +83,8 @@
 //! - `kicks [n] [seed]`: what a σ of each kicker's, punter's and returner's
 //!   rating is worth on a kickoff, a punt and a field goal, in expected
 //!   points, and how often returners fumble.
+//! - `awards [n] [seed] [teams]`: the positions that win the offensive awards
+//!   over `n` seasons, and how often a passer would at other weights.
 //! - `corners [n] [seed]`: what corners, safeties and linebackers allow by
 //!   their OVR over `n` league seasons (targets, yards, passer rating
 //!   against), the defensive points that gives them, and who wins the
@@ -148,6 +150,7 @@ fn main() -> ExitCode {
         Some("legs") => lab::legs(arg_u64(1, 12_000), arg_u64(2, 1)),
         Some("passer") => lab::passer(arg_u64(1, 30_000), arg_u64(2, 1)),
         Some("corners") => lab::corners(arg_u64(1, 24), arg_u64(2, 1)),
+        Some("awards") => lab::awards(arg_u64(1, 48), arg_u64(2, 1), arg_u64(3, 12)),
         Some("fronts") => lab::fronts(arg_u64(1, 12_000), arg_u64(2, 1)),
         Some("kicks") => lab::kicks(arg_u64(1, 30_000), arg_u64(2, 1)),
         Some("late") => lab::late(arg_u64(1, 6), arg_u64(2, 1)),
@@ -163,7 +166,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: harness <plays [n] [seed] | pocket [n] [seed] | play [seed] [index] | trace [seed] [index] | games [n] [seed] | game [seed] | ep [n] [seed] | bench [ticks] | \
-                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | concepts [n] [seed] | targets [n] [seed] | rush, cover, late, legs, passer, kicks, corners [n] [seed] | hash [seed] [ticks]>"
+                 determinism | schedule [seed] | season [seed] | seasons [n] [seed] | bands [n] [seed] | coach [n] [seed] | concepts [n] [seed] | targets [n] [seed] | rush, cover, late, legs, passer, kicks, corners [n] [seed] | awards [n] [seed] [teams] | hash [seed] [ticks]>"
             );
             ExitCode::FAILURE
         }

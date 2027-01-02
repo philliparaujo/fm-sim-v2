@@ -1,6 +1,6 @@
 # FM Sim v2
 
-A browser football management roguelike: build a team from a random base roster and a draft, train it through a season (14 games, or 6 to 20, with 8 to 32 teams), and watch (or coach) 11-on-11 games simulated play by play. The successor to [FM Sim](https://github.com/philliparaujo/fm-sim), rebuilt from scratch in Rust compiled to WebAssembly.
+A browser football management roguelike: build a team from a random base roster and a draft, train it through a season (14 games, or anything from 4 to 30, with 4 to 40 teams), and watch (or coach) 11-on-11 games simulated play by play. The successor to [FM Sim](https://github.com/philliparaujo/fm-sim), rebuilt from scratch in Rust compiled to WebAssembly.
 
 **Status:** Phase 7 (UI and presentation) done. A whole season plays in the browser: pick a team, draft, set the depth chart and training, then watch each game live or as key moments, or just sim it. Coach mode, replays from three cameras, a TV broadcast package, synthesized audio, IndexedDB saves and a hall of fame are all in. Under the hood: 84 ratings, fatigue, injuries, player stats and a deterministic sim. The debug viewer is at `?viewer=1`. See [plan.md](plan.md) for the design and roadmap.
 

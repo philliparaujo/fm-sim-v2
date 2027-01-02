@@ -15,7 +15,7 @@
 //! are drawn from Smart's weights, so they change from snap to snap, and
 //! built to be different kinds of call: on offense always at least one run
 //! and one pass, each with its own formation; on defense one pressure look
-//! (Cover 0 or 1, the all-out blitz at least `BLITZ_SHARE` of the time),
+//! (a blitz or tight man, the all-out one at least `BLITZ_SHARE` of the time),
 //! one single-high zone and one two-high shell, each with its own package.
 //! The first is drawn exactly as Smart would call the snap, and is the
 //! recommendation: a coach who always takes it plays as the AI would
@@ -114,7 +114,14 @@ const HURT_BY: f32 = 0.01;
 const SPY: (f32, f32) = (0.8, 0.6);
 const BLITZ_SHARE: f32 = 0.4;
 /// The fire zone's weight per unit of the blitz slider.
-const FIRE_ZONE: f32 = 3.8;
+const FIRE_ZONE: f32 = 2.7;
+/// The safety blitz's and Cover 2 Fire's, the same way.
+const SAFETY_BLITZ: f32 = 1.2;
+const TWO_FIRE: f32 = 1.0;
+/// Dropping eight: its weight on an ordinary down, and how many times that
+/// on 3rd and long or against a two-minute drill.
+const DROP_EIGHT: f32 = 0.1;
+const DROP_EIGHT_LONG: f32 = 5.0;
 /// Short yardage (3rd or 4th and 2 or less, or inside the 3): the light
 /// packages (nickel, dime, mug) keep this share of their weight.
 const SHORT_LIGHT: f32 = 0.35;
@@ -216,26 +223,39 @@ pub struct CallSituation {
 
 /// Coverage families for memory: man, one deep safety in zone, two deep.
 fn family(c: Coverage) -> usize {
+    use Coverage::*;
     match c {
-        Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man => 0,
-        Coverage::Cover3 | Coverage::FireZone => 1,
-        Coverage::Cover2 | Coverage::Cover4 | Coverage::Cover6 | Coverage::Tampa2 => 2,
+        Cover0 | Cover1 | Cover2Man | SafetyBlitz | Bracket => 0,
+        Cover3 | FireZone | Cloud | DropEight => 1,
+        Cover2 | Cover4 | Cover6 | Tampa2 | Cover8 | Invert | TwoFire => 2,
     }
 }
 
 fn two_high(c: Coverage) -> bool {
-    matches!(
-        c,
-        Coverage::Cover2
-            | Coverage::Cover2Man
-            | Coverage::Cover4
-            | Coverage::Cover6
-            | Coverage::Tampa2
-    )
+    look(c) == Look::TwoHigh
 }
 
 fn pressure(c: Coverage) -> bool {
-    matches!(c, Coverage::Cover0 | Coverage::Cover1 | Coverage::FireZone)
+    look(c) == Look::Pressure && c != Coverage::Bracket
+}
+
+/// The three kinds of call coach mode offers one of each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// A blitz, or tight man with one deep.
+    Pressure,
+    /// Zone with one safety deep.
+    SingleHigh,
+    TwoHigh,
+}
+
+fn look(c: Coverage) -> Look {
+    use Coverage::*;
+    match c {
+        Cover0 | Cover1 | FireZone | SafetyBlitz | TwoFire | Bracket => Look::Pressure,
+        Cover3 | Cloud | DropEight => Look::SingleHigh,
+        Cover2 | Cover2Man | Cover4 | Cover6 | Tampa2 | Cover8 | Invert => Look::TwoHigh,
+    }
 }
 
 /// (plays, successes).
@@ -551,7 +571,11 @@ pub fn defense_call(
 }
 
 /// A coverage the package can play, by the weights.
-fn coverage_for(package: DefPackage, coverages: &[f32; 9], rng: &mut Pcg32) -> Coverage {
+fn coverage_for(
+    package: DefPackage,
+    coverages: &[f32; Coverage::COUNT],
+    rng: &mut Pcg32,
+) -> Coverage {
     let w: Vec<f32> = Coverage::ALL
         .iter()
         .zip(coverages)
@@ -582,7 +606,7 @@ pub fn defense_options(
     rng: &mut Pcg32,
 ) -> [DefenseCall; 3] {
     let (packages, coverages) = defense_weights(tend, Some(memory), Some(sit), personnel);
-    let groups: [fn(Coverage) -> bool; 3] = [pressure, |c| c == Coverage::Cover3, two_high];
+    let looks = [Look::Pressure, Look::SingleHigh, Look::TwoHigh];
     let package = DefPackage::ALL[pick(&packages, rng)];
     let coverage = coverage_for(package, &coverages, rng);
     let own = DefenseCall {
@@ -590,16 +614,16 @@ pub fn defense_options(
         coverage,
         watch: watch(tend, Some(memory), sit, coverage, rng),
     };
-    let mut others = groups
+    let mut others = looks
         .into_iter()
-        .filter(|in_group| !in_group(own.coverage))
-        .map(|in_group| {
+        .filter(|&kind| kind != look(own.coverage))
+        .map(|kind| {
             let mut w: Vec<f32> = Coverage::ALL
                 .iter()
                 .zip(&coverages)
-                .map(|(&c, &x)| if in_group(c) { x.max(1e-6) } else { 0.0 })
+                .map(|(&c, &x)| if look(c) == kind { x.max(1e-6) } else { 0.0 })
                 .collect();
-            if in_group(Coverage::Cover0) {
+            if kind == Look::Pressure {
                 // The blitz shows up often enough to be a real option.
                 let total: f32 = w.iter().sum();
                 let floor = BLITZ_SHARE / (1.0 - BLITZ_SHARE) * (total - w[0]);
@@ -814,7 +838,7 @@ fn defense_weights(
     memory: Option<&Memory>,
     sit: Option<&CallSituation>,
     personnel: OffPersonnel,
-) -> ([f32; 7], [f32; 9]) {
+) -> ([f32; 7], [f32; Coverage::COUNT]) {
     // The package follows the offense's personnel (as Uniform's does):
     // Base, Nickel, Dime, 3-3-5, 5-2, Mug, Goal Line.
     let mut packages = match personnel {
@@ -839,17 +863,25 @@ fn defense_weights(
     let (b, m, t) = (tend.blitz, tend.man, tend.two_high);
     // The mug is a pressure look: blitzing teams show it more.
     packages[5] *= 0.5 + b;
-    // Cover 0, 1, 2, 2 Man, 3, 4, 6.
+    // In `Coverage::ALL`'s order. Variations on a shell share its weight.
+    let (z, one) = (1.0 - m, 1.0 - t);
     let mut coverages = [
-        b * m * (1.0 - t),
-        (0.5 + b) * m * (1.0 - t),
-        (1.0 - m) * t,
+        b * m * one,
+        (0.3 + b) * m * one,
+        0.8 * z * t,
         m * t,
-        1.5 * (1.0 - m) * (1.0 - t),
-        (1.0 - m) * t,
-        0.7 * (1.0 - m) * t,
-        0.6 * (1.0 - m) * t,
-        FIRE_ZONE * b * (1.0 - m) * (1.0 - t),
+        1.1 * z * one,
+        0.8 * z * t,
+        0.5 * z * t,
+        0.5 * z * t,
+        FIRE_ZONE * b * z * one,
+        0.3 * z * one,
+        0.35 * z * t,
+        0.35 * z * t,
+        DROP_EIGHT * z * one,
+        SAFETY_BLITZ * b * m * one,
+        TWO_FIRE * b * z * t,
+        0.25 * m * one,
     ];
     if let Some(s) = sit {
         let long = s.down >= 3 && s.distance >= 8.0;
@@ -881,6 +913,9 @@ fn defense_weights(
                 }
                 if *c == Coverage::Cover0 {
                     *w *= 0.5;
+                }
+                if *c == Coverage::DropEight {
+                    *w *= DROP_EIGHT_LONG;
                 }
             }
             if short || s.yard >= 95.0 {
@@ -1042,13 +1077,15 @@ mod tests {
             offense.extend(o.iter().map(|c| format!("{c:?}")));
             let d = defense_options(&t, &m, s, OffPersonnel::P11, &mut rng);
             // A pressure look, a single-high zone and a two-high shell.
-            assert_eq!(d.iter().filter(|c| pressure(c.coverage)).count(), 1);
-            assert_eq!(
-                d.iter().filter(|c| c.coverage == Coverage::Cover3).count(),
-                1
-            );
-            assert_eq!(d.iter().filter(|c| two_high(c.coverage)).count(), 1);
-            blitzes += usize::from(d.iter().any(|c| c.coverage == Coverage::Cover0));
+            for kind in [Look::Pressure, Look::SingleHigh, Look::TwoHigh] {
+                assert_eq!(d.iter().filter(|c| look(c.coverage) == kind).count(), 1);
+            }
+            blitzes += usize::from(d.iter().any(|c| {
+                matches!(
+                    c.coverage,
+                    Coverage::Cover0 | Coverage::SafetyBlitz | Coverage::TwoFire
+                )
+            }));
         }
         assert!(
             offense.len() > 100,

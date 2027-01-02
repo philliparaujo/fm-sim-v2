@@ -898,7 +898,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.7,
         progression: &[Back],
         trick: PassTrick::Screen,
-        weight: 2.0,
+        weight: 2.4,
     },
     PassConcept {
         name: "Bubble Screen",
@@ -909,7 +909,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 0.3,
         progression: &[Weak(1), Strong(1), Weak(0), Back],
         trick: PassTrick::None,
-        weight: 4.76,
+        weight: 5.8,
     },
     PassConcept {
         name: "Flea Flicker",
@@ -1153,7 +1153,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 1.2,
         progression: &[Strong(0)],
         trick: PassTrick::Screen,
-        weight: 1.7,
+        weight: 1.9,
     },
     // Playtest round 14.
     PassConcept {
@@ -1275,7 +1275,7 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         read_at: 0.8,
         progression: &[Back, Weak(0)],
         trick: PassTrick::None,
-        weight: 1.3,
+        weight: 1.6,
     },
     PassConcept {
         name: "PA Leak",
@@ -1351,6 +1351,194 @@ pub const PASS_CONCEPTS: &[PassConcept] = &[
         drop: 6.0,
         read_at: 1.1,
         progression: &[Strong(0), Strong(1), Strong(2), Weak(0)],
+        trick: PassTrick::Rollout,
+        weight: 0.35,
+    },
+    // Playtest round 23.
+    PassConcept {
+        name: "China",
+        strong: [In, Corner, Flat],
+        weak: [Slant, Hitch, Flat],
+        back: Check,
+        drop: 6.0,
+        read_at: 1.1,
+        progression: &[Strong(0), Strong(1), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Bench",
+        strong: [QuickOut, DeepOut, Flat],
+        weak: [Post, Hook, Hitch],
+        back: Check,
+        drop: 7.0,
+        read_at: 1.4,
+        progression: &[Strong(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 0.5,
+    },
+    PassConcept {
+        name: "Lookie",
+        strong: [Hitch, Slant, Flat],
+        weak: [Hitch, Slant, Flat],
+        back: Check,
+        drop: 4.5,
+        read_at: 0.8,
+        progression: &[Strong(1), Weak(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Slot Fade",
+        strong: [Hitch, Fade, Flat],
+        weak: [Slant, Hitch, Flat],
+        back: Check,
+        drop: 5.0,
+        read_at: 1.1,
+        progression: &[Strong(1), Strong(0), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 0.7,
+    },
+    PassConcept {
+        name: "Mesh Wheel",
+        strong: [Post, Drag, Hook],
+        weak: [Corner, Shallow, Hitch],
+        back: Wheel,
+        drop: 6.5,
+        read_at: 1.2,
+        progression: &[Strong(1), Weak(1), Back, Weak(0), Strong(2)],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Mesh Sit",
+        strong: [Corner, Drag, Hook],
+        weak: [Curl, Shallow, Hook],
+        back: Swing,
+        drop: 6.0,
+        read_at: 1.1,
+        progression: &[Strong(1), Weak(1), Strong(2), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Dig-Cross",
+        strong: [Dig, Cross, Flat],
+        weak: [Dig, Drag, Hitch],
+        back: Check,
+        drop: 7.5,
+        read_at: 1.4,
+        progression: &[Strong(1), Weak(0), Strong(0), Strong(2), Back],
+        trick: PassTrick::None,
+        weight: 0.7,
+    },
+    PassConcept {
+        name: "Whip-Dig",
+        strong: [Whip, Dig, Flat],
+        weak: [Curl, Hook, Flat],
+        back: Check,
+        drop: 6.5,
+        read_at: 1.2,
+        progression: &[Strong(0), Strong(1), Weak(0), Back],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Angle-Corner",
+        strong: [Hitch, Corner, Flat],
+        weak: [Curl, Drag, Hitch],
+        back: Angle,
+        drop: 6.5,
+        read_at: 1.2,
+        progression: &[Strong(1), Back, Strong(0), Weak(0)],
+        trick: PassTrick::None,
+        weight: 1.0,
+    },
+    PassConcept {
+        name: "Shake",
+        strong: [PostCorner, Hook, Flat],
+        weak: [Dig, Drag, Hitch],
+        back: Block,
+        drop: 7.5,
+        read_at: 1.7,
+        progression: &[Strong(0), Strong(1), Weak(0), Weak(1)],
+        trick: PassTrick::None,
+        weight: 0.3,
+    },
+    PassConcept {
+        name: "Double Moves",
+        strong: [Sluggo, OutAndUp, Flat],
+        weak: [HitchAndGo, Hook, Hitch],
+        back: Block,
+        drop: 7.5,
+        read_at: 1.7,
+        progression: &[Strong(1), Strong(0), Weak(0), Weak(1)],
+        trick: PassTrick::None,
+        weight: 0.2,
+    },
+    PassConcept {
+        name: "Cross Country",
+        strong: [Post, Over, Flat],
+        weak: [Over, Drag, Hitch],
+        back: Block,
+        drop: 8.0,
+        read_at: 1.8,
+        progression: &[Strong(1), Weak(0), Strong(0), Weak(1)],
+        trick: PassTrick::None,
+        weight: 0.3,
+    },
+    PassConcept {
+        name: "PA Seam",
+        strong: [Comeback, Seam, Flat],
+        weak: [Dig, Seam, Hitch],
+        back: Block,
+        drop: 7.5,
+        read_at: 1.6,
+        progression: &[Strong(1), Weak(1), Strong(0), Weak(0)],
+        trick: PassTrick::PlayAction,
+        weight: 0.28,
+    },
+    PassConcept {
+        name: "PA Mills",
+        strong: [Post, Dig, Flat],
+        weak: [Over, Drag, Hitch],
+        back: Block,
+        drop: 8.0,
+        read_at: 1.8,
+        progression: &[Strong(0), Strong(1), Weak(0), Strong(2)],
+        trick: PassTrick::PlayAction,
+        weight: 0.28,
+    },
+    PassConcept {
+        name: "PA Sluggo",
+        strong: [Sluggo, Hook, Flat],
+        weak: [Curl, Drag, Hitch],
+        back: Block,
+        drop: 7.5,
+        read_at: 1.7,
+        progression: &[Strong(0), Strong(1), Weak(0), Weak(1)],
+        trick: PassTrick::PlayAction,
+        weight: 0.25,
+    },
+    PassConcept {
+        name: "Boot Over",
+        strong: [DeepComeback, Flat, Drag],
+        weak: [Over, Drag, Hitch],
+        back: Block,
+        drop: 7.0,
+        read_at: 1.7,
+        progression: &[Strong(1), Weak(0), Strong(0), Weak(1)],
+        trick: PassTrick::Boot,
+        weight: 0.4,
+    },
+    PassConcept {
+        name: "Sprint Comeback",
+        strong: [Comeback, QuickOut, Flat],
+        weak: [Cross, Hitch, Hitch],
+        back: Block,
+        drop: 6.0,
+        read_at: 1.2,
+        progression: &[Strong(1), Strong(0), Strong(2), Weak(0)],
         trick: PassTrick::Rollout,
         weight: 0.35,
     },
@@ -1734,6 +1922,95 @@ pub const RUN_CONCEPTS: &[RunConcept] = &[
         gun: false,
         weight: 0.8,
     },
+    // Playtest round 23.
+    RunConcept {
+        name: "Blast",
+        gap: Gap::A,
+        scheme: RunScheme::Lead,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.4,
+    },
+    RunConcept {
+        name: "Quick Trap",
+        gap: Gap::A,
+        scheme: RunScheme::Trap,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.35,
+    },
+    RunConcept {
+        name: "Duo Off-Tackle",
+        gap: Gap::C,
+        scheme: RunScheme::Duo,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.9,
+    },
+    RunConcept {
+        name: "Split Zone Tight",
+        gap: Gap::A,
+        scheme: RunScheme::SplitZone,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.45,
+    },
+    RunConcept {
+        name: "Pin and Pull",
+        gap: Gap::C,
+        scheme: RunScheme::Buck,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.5,
+    },
+    RunConcept {
+        name: "Quick Toss",
+        gap: Gap::C,
+        scheme: RunScheme::Sweep,
+        carrier: RunCarrier::Back,
+        gun: false,
+        weight: 0.6,
+    },
+    RunConcept {
+        name: "Power Read",
+        gap: Gap::C,
+        scheme: RunScheme::Power,
+        carrier: RunCarrier::Read,
+        gun: true,
+        weight: 0.5,
+    },
+    RunConcept {
+        name: "Split Zone Read",
+        gap: Gap::B,
+        scheme: RunScheme::SplitZone,
+        carrier: RunCarrier::Read,
+        gun: true,
+        weight: 0.5,
+    },
+    RunConcept {
+        name: "QB Iso",
+        gap: Gap::A,
+        scheme: RunScheme::Lead,
+        carrier: RunCarrier::Qb,
+        gun: true,
+        weight: 0.2,
+    },
+    RunConcept {
+        name: "QB Zone",
+        gap: Gap::C,
+        scheme: RunScheme::Zone,
+        carrier: RunCarrier::Qb,
+        gun: true,
+        weight: 0.2,
+    },
+    RunConcept {
+        name: "FB Belly",
+        gap: Gap::B,
+        scheme: RunScheme::Duo,
+        carrier: RunCarrier::Fullback,
+        gun: false,
+        weight: 0.35,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1757,10 +2034,32 @@ pub enum Coverage {
     /// A zone blitz: three deep, three under with the weak-side end
     /// dropping into the flat, five rushing.
     FireZone,
+    // New coverages go last: saved snaps name one by its index.
+    /// Cover 3 rolled to the strength: that corner sits in the flat and the
+    /// strong safety takes his third.
+    Cloud,
+    /// Cover 6 the other way round: Cover 2 to the strength, quarters to
+    /// the weak side.
+    Cover8,
+    /// Cover 2 turned inside out: the corners run back to the deep halves,
+    /// the free safety takes the deep middle and the strong safety drops
+    /// into the weak flat.
+    Invert,
+    /// Three rush and eight cover: three deep, five under.
+    DropEight,
+    /// The strong safety comes off the edge; man behind him, with the free
+    /// safety deep.
+    SafetyBlitz,
+    /// Two deep halves with only four under them, and a linebacker coming.
+    TwoFire,
+    /// Man with the free safety over the top of their best receiver, and
+    /// an extra man robbing the middle.
+    Bracket,
 }
 
 impl Coverage {
-    pub const ALL: [Coverage; 9] = [
+    pub const COUNT: usize = 16;
+    pub const ALL: [Coverage; Self::COUNT] = [
         Coverage::Cover0,
         Coverage::Cover1,
         Coverage::Cover2,
@@ -1770,6 +2069,13 @@ impl Coverage {
         Coverage::Cover6,
         Coverage::Tampa2,
         Coverage::FireZone,
+        Coverage::Cloud,
+        Coverage::Cover8,
+        Coverage::Invert,
+        Coverage::DropEight,
+        Coverage::SafetyBlitz,
+        Coverage::TwoFire,
+        Coverage::Bracket,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1783,13 +2089,24 @@ impl Coverage {
             Coverage::Cover6 => "Cover 6",
             Coverage::Tampa2 => "Tampa 2",
             Coverage::FireZone => "Fire Zone",
+            Coverage::Cloud => "Cover 3 Cloud",
+            Coverage::Cover8 => "Cover 8",
+            Coverage::Invert => "Cover 2 Invert",
+            Coverage::DropEight => "Drop 8",
+            Coverage::SafetyBlitz => "Safety Blitz",
+            Coverage::TwoFire => "Cover 2 Fire",
+            Coverage::Bracket => "Cover 1 Bracket",
         }
     }
 
     pub fn is_man(self) -> bool {
         matches!(
             self,
-            Coverage::Cover0 | Coverage::Cover1 | Coverage::Cover2Man
+            Coverage::Cover0
+                | Coverage::Cover1
+                | Coverage::Cover2Man
+                | Coverage::SafetyBlitz
+                | Coverage::Bracket
         )
     }
 }
@@ -1930,7 +2247,9 @@ impl DefenseCall {
             OffPersonnel::P13 | OffPersonnel::P21 => DefPackage::FiveTwo,
         };
         // Cover 0 is a pressure call, so it comes up less often.
-        const WEIGHTS: [f32; 9] = [0.5, 1.5, 1.0, 0.6, 1.5, 1.0, 0.7, 0.6, 0.5];
+        const WEIGHTS: [f32; Coverage::COUNT] = [
+            0.5, 1.5, 1.0, 0.6, 1.5, 1.0, 0.7, 0.6, 0.5, 0.5, 0.5, 0.5, 0.4, 0.4, 0.4, 0.5,
+        ];
         let mut pick = rng.next_f32() * WEIGHTS.iter().sum::<f32>();
         let mut coverage = Coverage::Cover4;
         for (c, w) in Coverage::ALL.into_iter().zip(WEIGHTS) {

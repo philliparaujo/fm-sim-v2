@@ -146,7 +146,7 @@
     { key: "blitz", label: "Blitzed %", title: "Dropbacks with five or more rushing", pct: true, good: 0 },
     { key: "perBlitz", label: "Net yards vs blitz", title: "Net yards per dropback with five or more rushing", digits: 2, good: 1 },
     { key: "doubled", label: "Best rusher doubled %", title: "Dropbacks with two blocking the defense's best pass rusher", pct: true, good: 0 },
-    { key: "completionMan", label: "Completion % vs man", title: "Against Cover 0, Cover 1 and Cover 2 Man", pct: true, good: 1 },
+    { key: "completionMan", label: "Completion % vs man", title: "Against Cover 0, Cover 1, Cover 2 Man, the bracket and the safety blitz", pct: true, good: 1 },
     { key: "completionZone", label: "Completion % vs zone", title: "Against every other coverage", pct: true, good: 1 },
     { key: "throwaway", label: "Throwaway %", title: "Dropbacks thrown away", pct: true, good: 0 },
   ];

@@ -88,7 +88,7 @@ const PER_KICK_YARD: f32 = 1.0;
 const LONG_KICK: f32 = 35.0;
 pub const MIN_RATING: f32 = 15.0;
 /// Goes up with any change to how a play plays out from the same setup.
-pub const ENGINE: u32 = 1;
+pub const ENGINE: u32 = 2;
 pub const KEEP: usize = 3;
 
 /// How good `r` was to watch (0 for kneels, spikes and tries).
