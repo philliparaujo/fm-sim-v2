@@ -1,7 +1,7 @@
 <script lang="ts">
   // The card that comes up at once by a team's tag (`TeamTag`) when it's
   // pointed at, or when the keyboard reaches the button it's in: logo, full
-  // name, record, and where its unit scores rank (`lib/units`: how good it
+  // name, record, seed once the playoffs are set, and where its unit scores rank (`lib/units`: how good it
   // has been, as its record may not say). One for the whole app; a popover, so it shows over
   // dialogs too.
   import { after, ordinal, record, type Session } from "../lib/league";
@@ -19,6 +19,7 @@
   const units = $derived(after(rev, () => readUnits(session)));
   const rank = (unit: Unit) => units.find((u) => u.unit === unit)?.ranks[team ?? 0] ?? 0;
   const score = $derived(team === null ? 50 : (units.find((u) => u.unit === "Overall")?.scores[team] ?? 50));
+  const seed = $derived(t ? session.seedOf(t.id) : 0);
   const played = $derived(t !== null && record(t.record) !== "0-0");
 
   function show(tag: Element | null) {
@@ -58,7 +59,7 @@
   {#if t}
     <TeamLogo team={t} size="2.2rem" />
     <span>
-      <b>{t.name}</b><small>{record(t.record)} · {session.divisionName(t.division)}</small>
+      <b>{t.name}</b><small>{record(t.record)} · {seed ? `#${seed} seed · ` : ""}{session.divisionName(t.division)}</small>
       {#if played}<small class="rank"><b>Analytics {place(rank("Overall"), session.teams.length)}</b> ({score.toFixed(0)}) · OFF {ordinal(rank("Offense"))} · DEF {ordinal(rank("Defense"))}</small>{/if}
     </span>
   {/if}
