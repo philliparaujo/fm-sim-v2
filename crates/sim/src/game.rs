@@ -49,8 +49,10 @@
 //! range). 2-point tries by the usual chart from the third quarter on
 //! (`TWO_POINT_LEADS`, `TWO_POINT_DEFICITS`), else kick unless very
 //! aggressive. Onside kicks (allowed only in the 4th quarter, trailing):
-//! trailing late. A coached team ([`Coach`]) answers its own 4th downs,
-//! tries, late-half timeouts and, if it calls plays, every snap's call.
+//! within `ONSIDE_REACH`, once a stop with the timeouts left would leave
+//! too little time (`onside_wanted`). A coached team ([`Coach`]) answers
+//! its own 4th downs, tries, late-half timeouts and, if it calls plays,
+//! every snap's call.
 //!
 //! Home field ([`GameConfig::home`]): the crowd costs the visitors a little
 //! blocking, speed of reads and accuracy on offense (`NOISE_*`) and a step
@@ -105,6 +107,14 @@ const HALF_KNEEL: f32 = 30.0;
 const HALF_KNEEL_YARD: f32 = 45.0;
 const KICKOFF_YARD: f32 = 35.0;
 const SAFETY_KICK_YARD: f32 = 20.0;
+/// Nobody tries an onside kick from further behind than two scores: it's
+/// over. Three plays and a punt take `STAND` seconds besides the runoffs
+/// between them, and a side wants this long once it has the ball back: for
+/// one drive, or to score and kick again.
+const ONSIDE_REACH: i32 = 16;
+const STAND: f32 = 30.0;
+const ONE_DRIVE: f32 = 25.0;
+const TWO_SCORES: f32 = 70.0;
 const PAT_YARD: f32 = 85.0;
 const TWO_POINT_YARD: f32 = 98.0;
 const TWO_POINT_LEADS: [i32; 5] = [1, 4, 5, 12, 15];
@@ -754,6 +764,15 @@ impl Game {
 
     pub fn box_score(&self) -> BoxScore {
         BoxScore {
+            saved: self.saved.clone(),
+            snaps: self.snaps.clone(),
+            ..self.stat_sheet()
+        }
+    }
+
+    /// The box score without the saved plays and the snaps.
+    pub fn stat_sheet(&self) -> BoxScore {
+        BoxScore {
             score: self.score,
             periods: self.period,
             stats: self.stats.clone(),
@@ -766,8 +785,8 @@ impl Game {
                     .collect()
             }),
             injuries: self.injuries.clone(),
-            saved: self.saved.clone(),
-            snaps: self.snaps.clone(),
+            saved: Vec::new(),
+            snaps: Vec::new(),
         }
     }
 
@@ -839,17 +858,43 @@ impl Game {
 
     fn kickoff(&mut self, yard: f32) -> Play {
         let k = self.offense;
-        let deficit = -self.lead(k);
-        let onside = self.period == 4
-            && deficit > 0
-            && (self.clock <= 150.0 || (deficit > 8 && self.clock <= 330.0));
-        let kind = if onside {
+        let kind = if self.onside_wanted(k) {
             KickKind::Onside
         } else {
             KickKind::Kickoff
         };
         self.current = (kind.label().to_string(), String::new());
         self.kick_play(kind, yard, MID)
+    }
+
+    /// Whether the kicking team has to have the ball now: it's behind, but
+    /// within reach, and if it kicked deep and got a stop, what the other
+    /// side would run off the clock wouldn't leave it enough.
+    fn onside_wanted(&self, team: usize) -> bool {
+        let deficit = -self.lead(team);
+        if self.period != 4 || !(1..=ONSIDE_REACH).contains(&deficit) {
+            return false;
+        }
+        let stops = f32::from(self.timeouts[team]) + f32::from(u8::from(self.clock > TWO_MINUTES));
+        let left = self.clock - STAND - (3.0 - stops).max(0.0) * RUNOFF_MILK.0;
+        left < if deficit > 8 { TWO_SCORES } else { ONE_DRIVE }
+    }
+
+    /// On 4th down, what each choice is worth to a coach who goes by the
+    /// numbers alone; `None` on any other play, or with the game on the
+    /// line (`fourth_down`'s late overrides).
+    pub fn fourth_values(&self) -> Option<FourthDownValues> {
+        let late = self.period >= 4 && self.clock <= 300.0;
+        if self.next != Next::Scrimmage
+            || self.downs.down != 4
+            || self.clock <= 0.0
+            || late
+            || self.overtime.is_some()
+        {
+            return None;
+        }
+        let Downs { yard, distance, .. } = self.downs;
+        Some(FourthDownValues::new(yard, distance, self.fg_chance(), 0.5))
     }
 
     /// A kick by the offense from its `yard` line.
@@ -2253,6 +2298,26 @@ mod tests {
         assert!(!g.run_clock(30.0));
         assert_eq!(g.clock, TWO_MINUTES);
         assert_eq!(g.clock_state, Clock::Stopped);
+    }
+
+    #[test]
+    fn onside_kicks_are_a_last_resort() {
+        let wanted = |period, clock, deficit: u16, timeouts| {
+            let mut g = game(1);
+            (g.period, g.clock) = (period, clock);
+            g.score = [10, 10 + deficit];
+            g.timeouts[0] = timeouts;
+            g.onside_wanted(0)
+        };
+        // Time to get a stop, or not.
+        assert!(!wanted(4, 110.0, 4, 3));
+        assert!(wanted(4, 110.0, 4, 0));
+        assert!(!wanted(4, 200.0, 11, 3));
+        assert!(wanted(4, 110.0, 11, 1));
+        // It's over, or it isn't time yet, or they're ahead.
+        assert!(!wanted(4, 60.0, 17, 0));
+        assert!(!wanted(3, 20.0, 11, 0));
+        assert!(!wanted(4, 60.0, 0, 0));
     }
 
     #[test]

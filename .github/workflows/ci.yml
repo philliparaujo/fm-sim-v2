@@ -73,6 +73,11 @@ jobs:
         run: node web/scripts/game-speed.mjs 20
       - name: A whole league run through the WASM API
         run: node web/scripts/league-run.mjs 1
+      - name: The commentary booth calls a few games
+        run: |
+          node web/scripts/booth.mjs 1 5 full 2 quiet
+          node web/scripts/booth.mjs 1 title key 1 quiet
+          node web/scripts/booth.mjs 6 9 top 1 quiet
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

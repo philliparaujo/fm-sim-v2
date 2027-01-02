@@ -64,20 +64,23 @@
 </div>
 
 <style>
-  /* The names show where there's room for both, in columns. */
+  /* The names show where there's room for both, in columns. What doesn't fit
+     (the buttons, in a narrow column) goes under them. */
   .fit {
     container-type: inline-size;
   }
   .side :global(.team-name) {
     display: none;
   }
-  @container (min-width: 36rem) {
+  @container (min-width: 46rem) {
     .side {
-      width: 17rem;
+      flex: 0 1 17rem;
+      min-width: 0;
     }
     .side :global(.team-name) {
       display: inline;
       flex: 1;
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -85,8 +88,9 @@
   }
   .game-line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.2rem 0.4rem;
     width: 100%;
     margin-bottom: 0.2rem;
     padding: 0.25rem 0.4rem;

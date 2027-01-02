@@ -150,13 +150,15 @@ export type TryChoice = "Kick" | "TwoPoint";
  * A question for the coached team (see `sim::game::Decision`), with the
  * situation and clock it's asked in.
  */
+/** What each choice on 4th down is worth, in expected points (`sim::ep`). */
+export type FourthDownValues = { go: number; punt: number; field_goal: number | null };
 export type Decision = { situation: string; clock: string } & (
   | { type: "Timeout"; team: number; recommended: boolean }
   | {
       type: "FourthDown";
       team: number;
       recommended: FourthDown;
-      values: { go: number; punt: number; field_goal: number | null };
+      values: FourthDownValues;
       fg_chance: number;
     }
   | { type: "Try"; team: number; recommended: TryChoice }

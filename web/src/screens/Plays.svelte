@@ -4,15 +4,24 @@
   // scores, takeaways, broken tackles and how late and close the game was)
   // so they can be watched again. Pick one from the list, or let them run
   // one after another as a countdown to #1 (each list's own "Count down"
-  // starts at its last); any camera, any speed, again from the snap.
+  // starts at its last); any camera, any speed, again from the snap. The
+  // commentators call each one (`lib/booth/replays`); the next waits up to
+  // `LAST_WORD` for the end of a sentence.
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
+  import BoothBar from "../components/BoothBar.svelte";
+  import BoothSettings from "../components/BoothSettings.svelte";
+  import Menu from "../components/Menu.svelte";
   import PlayItem from "../components/PlayItem.svelte";
   import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { downOf, sound } from "../lib/audio";
+  import { moodOf, sound } from "../lib/audio";
+  import type { Booth, Line } from "../lib/booth/booth";
+  import { readDesk, type Desk } from "../lib/booth/desk";
+  import { callClip } from "../lib/booth/replays";
+  import { Speaker, captioned, loadBooth, phrases, saveBooth, type BoothPrefs } from "../lib/booth/voice";
   import { after, matchColors, matchKits, named, parse, tierColor, type Clip, type SavedPlay, type Session } from "../lib/league";
-  import { H, loadSim, type PlayInfo, type PlayLog, type SimMeta } from "../lib/sim";
+  import { H, P, STAGE, loadSim, type PlayInfo, type PlayLog, type SimMeta } from "../lib/sim";
   import { FieldScene, type CameraMode } from "../render/scene";
 
   type Props = { session: Session; rev: number; start: number; onback: () => void };
@@ -50,6 +59,65 @@
   let seenEvents = -1;
   let heard = 0;
 
+  // ---- The booth ----
+  /** The next play comes up this long after one ends, ms, or this long at the most if they're still talking. */
+  const HOLD = 1500;
+  const LAST_WORD = 6000;
+  let booth: Booth | null = null;
+  let speaker: Speaker | null = null;
+  let boothPrefs = $state.raw(loadBooth());
+  let caption = $state.raw<Line | null>(null);
+  let talking = $state(false);
+  let captionTimer = 0;
+  let stageTicks = 0;
+  const desks = new Map<string, Desk>();
+
+  /** They take up the play on screen, from the snap. */
+  function call(p: SavedPlay, raw: PlayInfo) {
+    booth?.hush();
+    booth = null;
+    caption = null;
+    stageTicks = 0;
+    if (!clip || !speaker || boothPrefs.mode === "off") return;
+    try {
+      const key = `${p.home}-${p.away}`;
+      const desk = desks.get(key) ?? readDesk(session.league, p.home, p.away);
+      desks.set(key, desk);
+      const [list, of] = p.latest && week.includes(p) ? ([week, "week"] as const) : ([season, "season"] as const);
+      booth = callClip(desk, session.names, p, raw, parse<PlayLog>(clip.ahead()), speaker, phrases, { rank: list.indexOf(p) + 1, of });
+      booth.speed = speed;
+      booth.online = (line) => {
+        window.clearTimeout(captionTimer);
+        talking = line !== null;
+        if (line) caption = line;
+        else captionTimer = window.setTimeout(() => (caption = null), 900);
+      };
+    } catch (e) {
+      console.error("No commentary:", e);
+    }
+  }
+  function setBooth(p: BoothPrefs) {
+    boothPrefs = p;
+    saveBooth(p);
+    booth?.hush();
+    speaker?.use(p);
+    if (booth) booth.off = p.mode === "off";
+  }
+  /** Where the play is, and the man with the ball. */
+  function callTick() {
+    if (!booth || !meta) return;
+    booth.step(curr[H.stage], stageTicks);
+    if (curr[H.stage] !== STAGE.live) return;
+    for (let i = 0; i < curr[H.players]; i++) {
+      const at = meta.layout.header + i * meta.layout.stride;
+      if (!(curr[at + P.flags] & meta.flags.carrier)) continue;
+      const speed = Math.hypot(curr[at + P.vx], curr[at + P.vy]);
+      const [x, los, goal] = [curr[at + P.x], curr[H.losX], meta.field.length - meta.field.endzone];
+      if (i < 11) booth.running(i, goal - x, x - los, speed);
+      else booth.running(i, x - meta.field.endzone, goal - x - 40, speed);
+    }
+  }
+
   const play = $derived(plays.find((p) => p.i === current) ?? null);
   const colors = $derived(play ? matchColors(session.teams[play.home], session.teams[play.away]) : (["#fff", "#000"] as [string, string]));
 
@@ -75,7 +143,7 @@
     }
     const raw = JSON.parse(clip.playInfo()) as PlayInfo;
     info = raw;
-    sound.mood({ homeOffense: raw.possession === 0, down: downOf(raw.situation), period: raw.period, margin: raw.score[0] - raw.score[1] });
+    sound.mood(moodOf(raw));
     scene.setPlay({
       ...raw,
       players: raw.players.map((x) => {
@@ -86,6 +154,7 @@
     prev = clip.snapshot();
     curr = prev;
     readBoard();
+    if (p) call(p, raw);
   }
 
   function readBoard() {
@@ -107,6 +176,13 @@
     heard = 0;
     prev = clip.snapshot();
     curr = prev;
+    if (play && info) call(play, info);
+  }
+
+  function setSpeed(s: number) {
+    speed = s;
+    paused = false;
+    if (booth) booth.speed = s;
   }
 
   function setCamera(next: CameraMode) {
@@ -139,12 +215,19 @@
       last = now;
       if (clip && scene && meta) {
         const dt = 1 / meta.tickHz;
+        speaker?.pause(paused);
+        if (!paused) {
+          speaker?.tick(elapsed);
+          booth?.tick(elapsed);
+        }
         if (!paused && !done) accumulator += elapsed * speed;
         while (accumulator >= dt && clip && !done) {
           clip.step(1);
           prev = curr;
           curr = clip.snapshot();
+          stageTicks = curr[H.stage] === prev[H.stage] ? stageTicks + 1 : 0;
           accumulator -= dt;
+          callTick();
           const events = curr[H.events];
           if (events !== seenEvents) {
             seenEvents = events;
@@ -164,7 +247,7 @@
           }
         }
         readBoard();
-        if (done && auto && !paused && doneAt && now - doneAt > 1500) {
+        if (done && auto && !paused && doneAt && now - doneAt > (booth?.busy ? LAST_WORD : HOLD)) {
           const k = order.findIndex((p) => p.i === current);
           if (k + 1 < order.length) load(order[k + 1].i);
           else doneAt = 0;
@@ -184,6 +267,7 @@
       .then(([m]) => {
         if (disposed || !canvas || !stage) return;
         meta = m;
+        speaker = new Speaker(boothPrefs);
         scene = new FieldScene(canvas, m);
         scene.setMode(camera);
         scene.setOverlays(false);
@@ -198,6 +282,9 @@
       cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener("keydown", key);
+      window.clearTimeout(captionTimer);
+      booth?.hush();
+      speaker?.dispose();
       sound.crowd(false);
       scene?.dispose();
       clip?.free();
@@ -267,6 +354,9 @@
           </div>
         {/if}
       {/if}
+      {#if caption && captioned(boothPrefs)}
+        <BoothBar line={caption} {talking} onskip={() => (booth?.skip(), talking || (caption = null))} />
+      {/if}
       {#if error}<p class="error">{error}</p>{/if}
     </div>
     <div class="controls">
@@ -278,7 +368,7 @@
       </div>
       <div class="group">
         {#each [0.25, 0.5, 1, 2] as s (s)}
-          <button class:active={!paused && speed === s} onclick={() => ((speed = s), (paused = false))}>{s}×</button>
+          <button class:active={!paused && speed === s} onclick={() => setSpeed(s)}>{s}×</button>
         {/each}
       </div>
       <div class="group">
@@ -287,6 +377,11 @@
         {/each}
       </div>
       <label class="auto"><input type="checkbox" bind:checked={auto} /> Play them all</label>
+      <Menu label="⚙" aria="Settings" title="Commentary">
+        {#snippet children()}
+          <BoothSettings prefs={boothPrefs} onchange={setBooth} />
+        {/snippet}
+      </Menu>
       <AudioControls />
     </div>
   </div>

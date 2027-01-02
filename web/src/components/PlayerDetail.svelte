@@ -2,8 +2,8 @@
   // How much a card shows: remembered, and the same from player to player.
   type View = "key" | "groups" | "all" | "games";
   const VIEWS: [View, string, string][] = [
-    ["key", "Key", "The ratings his OVR uses, his season and his OVR by position (1)"],
-    ["groups", "Groups", "And every group's grade, his strengths and practice (2)"],
+    ["key", "Key", "The ratings his OVR uses, his strengths and weaknesses, his season and his OVR by position (1)"],
+    ["groups", "Groups", "And every group's grade and practice (2)"],
     ["all", "All", "And every rating (3)"],
     ["games", "Games", "His line in every game this season (4)"],
   ];
@@ -330,7 +330,7 @@
               <span class="pct num {pctClass(pc)}" title={pctText(pc) && "Percentile at his position"}>{pctText(pc)}</span>
             </div>
           {/each}
-          {#if view !== "key" && (strengths.length || weaknesses.length)}
+          {#if strengths.length || weaknesses.length}
             <div class="sw">
               {#if strengths.length}<div><b class="plus">Strengths</b> {strengths.map((r) => r.name).join(", ")}</div>{/if}
               {#if weaknesses.length}<div><b class="minus">Weaknesses</b> {weaknesses.map((r) => r.name).join(", ")}</div>{/if}

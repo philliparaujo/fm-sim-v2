@@ -580,6 +580,11 @@ impl Replay {
         }
     }
 
+    /// The index of the play in its game.
+    pub fn index(&self) -> u64 {
+        self.index
+    }
+
     /// The clip has run and held its last frame.
     pub fn is_done(&self) -> bool {
         matches!(self.stage, Stage::Final { .. })

@@ -1505,6 +1505,38 @@ impl Broadcast {
     pub fn box_score(&self) -> String {
         to_json(&self.inner.box_score())
     }
+
+    /// JSON: the box score at the snap of the play on screen. In key
+    /// moments the play has been run by then, and `boxScore` and `log`
+    /// count it.
+    #[wasm_bindgen(js_name = boxBefore)]
+    pub fn box_before(&self) -> String {
+        to_json(&self.inner.box_before())
+    }
+
+    /// JSON, before the snap: the play on screen as it will turn out, and
+    /// the next one to be shown: {now, next}, each {info, log, record,
+    /// before, after, missed, fourth} (what `playInfo` and `playLog` will
+    /// give, its line of the play-by-play, the box score on either side of
+    /// it, the plays before it that aren't shown, and on a 4th down what
+    /// each choice was worth: {go, punt, field_goal}) or null.
+    pub fn ahead(&self) -> String {
+        let (now, next) = self.inner.ahead();
+        let view = |c: Option<sim::broadcast::Coming>| {
+            c.map(|c| {
+                json!({
+                    "info": c.replay.play_info(),
+                    "log": c.replay.play_log(),
+                    "record": c.record,
+                    "before": c.before,
+                    "after": c.after,
+                    "missed": c.missed,
+                    "fourth": c.fourth,
+                })
+            })
+        };
+        to_json(&json!({ "now": view(now), "next": view(next) }))
+    }
 }
 
 /// A saved play to watch again (`League::clip`): it runs from the snap to
@@ -1541,6 +1573,13 @@ impl Clip {
     #[wasm_bindgen(js_name = playLog)]
     pub fn play_log(&self) -> String {
         to_json(&self.replay.play_log())
+    }
+
+    /// The play log as it will be when the play is over.
+    pub fn ahead(&self) -> String {
+        let mut replay = self.start.clone();
+        replay.play.run();
+        to_json(&replay.play_log())
     }
 
     /// The play has run and settled.

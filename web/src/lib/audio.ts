@@ -8,77 +8,99 @@
 //   primary action, a tab switch, a toggle, a card opening and closing.
 //   App wires every button and form control to them, so screens don't call
 //   them.
-// - Crowd: a filtered-noise bed. The crowd is the home team's. Its resting
-//   level (`mood`) is `CROWD_REST`, times `HOME_DEFENSE` with the home
-//   defense on the field (it makes noise to drown the snap count), times
-//   `THIRD_DOWN` or `FOURTH_DOWN` (all of it on defense, `OFFENSE_SHARE` of
-//   it on offense), times `FOURTH_QUARTER` late, and `CLOSE` more if it's
-//   within `CLOSE_MARGIN`. A play that's good for the home team swells it
-//   (`HOME_ROAR` × the size); one that's good for the visitors quiets it to
-//   `HUSH` of its rest, with a far smaller cheer from the visiting fans
-//   (`AWAY_ROAR`). `hear` reads a play's events for both game screens.
+// - Crowd: hundreds of made-up voices (`crowd.ts`), never noise, which is
+//   static however it's filtered, and never anybody shouting, which pulls
+//   the ear off the game. There are two loops of them, a calm crowd and an
+//   excited one, and the more is riding on the play the more of it is the
+//   excited one (`excite`). All of it rings a little in the stands
+//   (`ECHO`), and it only ever swells and settles: nothing jumps. The
+//   crowd is the home team's. How loud it is before and during a play
+//   (`mood`) comes from how much is riding on it (`stakes`, 0–1): 3rd and
+//   4th down, the red zone and the goal line, the 4th quarter, and above
+//   all the last minutes of a close game. With the home defense on the
+//   field it makes the noise it can, to drown the snap count
+//   (`DEFENSE_RISE` at the most); with the home offense it keeps down
+//   (`OFFENSE_SHARE` of that). From `LOUD` up there's a second crowd's
+//   worth of it under the first (`FULL`): a full house. A big play leaves a
+//   buzz behind it, or a pall (`BUZZ`), which takes a few plays to go
+//   (`BUZZ_LEFT` of it each play).
+// - A play that's good for the home team swells it (`HOME_ROAR` × the size,
+//   and more the more was riding on it); one that's good for the visitors
+//   quiets it to `HUSH` of its rest, with a far smaller cheer from the
+//   visiting fans (`AWAY_ROAR`). `hear` reads a play's events for both game
+//   screens.
 // - The crowd follows the play as it happens (`follow`, every tick): a
 //   runner past the line with room in front of him builds it (fully at
 //   `LIVE_GAIN` yards and `LIVE_ROOM` of room), a deep ball in the air holds
 //   its breath (`LIVE_AIR` up to `LIVE_DEEP` yards downfield), a rusher
 //   closing on the passer (within `LIVE_RUSH` yards) gets the defense's fans
 //   going, and a takeaway return is all theirs. Good for the home team,
-//   a second layer of cheering rises (`LIVE_ROAR` × that); good
+//   a second layer of it rises (`LIVE_ROAR` × that); good
 //   for the visitors, the home crowd sinks (to `HUSH`) under a small
 //   visiting cheer (`AWAY_ROAR`). It rises with `LIVE_RISE` and settles with
 //   `LIVE_FALL` (time constants, s), so a long run swells all the way to
-//   the touchdown, and the event reactions land on top of it. That layer is
-//   voices, not hiss: `FORMANTS.length` groups, each noise through the two
-//   vowel formants of an open "ahh" (F2 at `F2_LEVEL`, `FORMANT_Q` wide)
-//   under a top cut at `LIVE_TOP` (plain noise in a wide band is static),
-//   each swelling and fading on its own slow random envelope (`BABBLE`
-//   deep, `BABBLE_HZ` fast), the way a crowd's voices come and go.
+//   the touchdown, and the event reactions land on top of it.
+// - While a commentator is talking (`talkOver`) the crowd sits at
+//   `UNDER_TALK` of itself, so he's heard over it (`UNDER_ROAR` when it's at
+//   its loudest).
 //
 // Volume and mute persist in localStorage. The context starts on the first
 // user gesture (`unlock`), as browsers require.
 
-import { H, P, STAGE, type PlayEvent, type SimMeta } from "./sim";
+import type { Kind } from "./crowd";
+import { H, P, STAGE, type PlayEvent, type PlayInfo, type SimMeta } from "./sim";
 
 const KEY = "fm-sim-audio";
 const LEVEL = { snap: 0.5, catch: 0.35, hit: 0.55, kick: 0.5, ui: 0.18 };
 const CROWD_REST = 0.07;
-const HOME_DEFENSE = 1.7;
-const THIRD_DOWN = 1.3;
-const FOURTH_DOWN = 1.55;
-const OFFENSE_SHARE = 0.4;
-const FOURTH_QUARTER = 1.2;
-const CLOSE = 1.2;
-const CLOSE_MARGIN = 8;
-const CROWD_MAX = 0.32;
-const HOME_ROAR = 0.4;
+const HOME_DEFENSE = 0.105;
+const DEFENSE_RISE = 0.27;
+const OFFENSE_SHARE = 0.3;
+const CROWD_MAX = 0.4;
+const LOUD = 0.42;
+const FULL = 0.12;
+const BUZZ = 0.5;
+const BUZZ_LEFT = 0.6;
+const HOME_ROAR = 0.26;
 const AWAY_ROAR = 0.08;
 const HUSH = 0.35;
-const LIVE_ROAR = 0.25;
+const LIVE_ROAR = 0.16;
 const LIVE_GAIN = 30;
 const LIVE_ROOM = 8;
 const LIVE_AIR = 0.45;
 const LIVE_DEEP = 40;
 const LIVE_RUSH = 3.5;
-const LIVE_RISE = 0.35;
-const LIVE_FALL = 0.9;
-/** Each voice group's vowel formants (F1, F2), Hz: open vowels, a little apart so the groups don't fuse. */
-const FORMANTS: [number, number][] = [
-  [560, 1060],
-  [690, 1220],
-  [820, 1400],
-];
-const FORMANT_Q: [number, number] = [3, 4];
-const F2_LEVEL = 0.55;
-const LIVE_TOP = 1800;
-/** How deep and how fast (the highest wobble, Hz) each group's voices swell and fade. */
-const BABBLE = 0.45;
-const BABBLE_HZ = 5;
+const LIVE_RISE = 0.6;
+const LIVE_FALL = 1.2;
+/** How soon a reaction gets going (a time constant, s): it's a lot of people, and they don't all see it at once. */
+const REACT_RISE = 0.4;
+/** The crowd's loops: samples a second (there's nothing high in them) and seconds. */
+const LOOP = { rate: 24000, seconds: 14 };
+/** How much of the crowd comes back off the stands, and how long that lasts, s. */
+const ECHO = 0.18;
+const ECHO_LASTS = 1.1;
+const UNDER_TALK = 0.5;
+const UNDER_ROAR = 0.62;
 
 type Settings = { volume: number; muted: boolean };
 export type UiSound = "click" | "confirm" | "tab" | "toggle" | "open" | "close";
 
-/** What the crowd is watching: does the home team have the ball, the down (0 on kicks), the quarter, and the home team's lead. */
-export type CrowdMood = { homeOffense: boolean; down: number; period: number; margin: number };
+/** What the crowd is watching: does the home team have the ball, the down (0 on kicks), the yards to the goal line, the quarter and the seconds left in it, and the home team's lead. */
+export type CrowdMood = { homeOffense: boolean; down: number; toGoal: number; period: number; clock: number; margin: number };
+
+/** How much is riding on a play, 0–1. */
+function stakes(m: CrowdMood): number {
+  const behind = Math.abs(m.margin);
+  const late = m.period >= 4;
+  let s = [0.08, 0, 0.06, 0.36, 0.58][m.down] ?? 0;
+  if (m.down > 0 && m.toGoal <= 20) s += m.toGoal <= 5 ? 0.24 : 0.14;
+  if (late) s += 0.08;
+  if (late && behind <= 8) s += m.clock <= 120 || m.period > 4 ? 0.42 : m.clock <= 300 ? 0.3 : 0.14;
+  if (m.period === 2 && m.clock <= 120) s += 0.08;
+  // It's been decided, and they know it.
+  if (behind > 16 && m.period >= 3) s *= late ? 0.35 : 0.6;
+  return Math.min(1, s);
+}
 
 /** What a play's events mean for the crowd: does the home team have the ball, and each on-field slot's team (0 home, 1 away). */
 export type PlayView = { homeOffense: boolean; teamOf: (slot: number) => number | undefined };
@@ -86,15 +108,28 @@ export type PlayView = { homeOffense: boolean; teamOf: (slot: number) => number 
 class Sound {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** The whole crowd, under the commentary (`talkOver`). */
+  private stands: GainNode | null = null;
   private crowdGain: GainNode | null = null;
   /** The home crowd's dip under a visitors' play, on the bed. */
   private duck: GainNode | null = null;
-  /** The live layer's cheering (`follow`). */
+  /** The live layer (`follow`). */
   private liveGain: GainNode | null = null;
-  private liveSrcs: AudioBufferSourceNode[] = [];
+  private crowdSrcs: AudioBufferSourceNode[] = [];
   private liveTarget = [0, 1];
   private noise: AudioBuffer | null = null;
   private rest = CROWD_REST;
+  /** The crowd's loops, once they're made, and whether there's a game waiting for them. */
+  private loops: Partial<Record<Kind, AudioBuffer>> = {};
+  private wanted = false;
+  /** How much of the bed is calm, and how much excited. */
+  private calm: GainNode | null = null;
+  private excited: GainNode | null = null;
+  /** And more of them, when it matters most. */
+  private full: GainNode | null = null;
+  /** What's riding on the play, and what the last few did to the home crowd (−1 to 1). */
+  private tense = 0;
+  private buzz = 0;
   settings: Settings = { volume: 0.7, muted: false };
   private listeners = new Set<() => void>();
 
@@ -119,12 +154,52 @@ class Sound {
     this.ctx = ctx;
     this.master = ctx.createGain();
     this.master.connect(ctx.destination);
+    this.stands = ctx.createGain();
+    // So that one layer on top of another doesn't crackle.
+    const limit = ctx.createDynamicsCompressor();
+    limit.threshold.value = -14;
+    limit.ratio.value = 3;
+    limit.attack.value = 0.02;
+    limit.release.value = 0.3;
+    this.stands.connect(limit).connect(this.master);
+    const echo = ctx.createConvolver();
+    echo.buffer = this.echo(ctx);
+    const back = ctx.createGain();
+    back.gain.value = ECHO;
+    this.stands.connect(echo).connect(back).connect(limit);
     this.apply();
     // Two seconds of white noise, shared by every noisy sound.
     const n = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const d = n.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     this.noise = n;
+    const maker = new Worker(new URL("./crowd.worker.ts", import.meta.url), { type: "module" });
+    maker.onmessage = ({ data }: MessageEvent<{ kind: Kind; left: Float32Array<ArrayBuffer>; right: Float32Array<ArrayBuffer> }>) => {
+      const loop = ctx.createBuffer(2, data.left.length, LOOP.rate);
+      loop.copyToChannel(data.left, 0);
+      loop.copyToChannel(data.right, 1);
+      this.loops[data.kind] = loop;
+      if (!this.loops.murmur || !this.loops.buzz) return;
+      maker.terminate();
+      if (this.wanted) this.crowd(true);
+    };
+    maker.postMessage({ kinds: ["murmur", "buzz"] satisfies Kind[], ...LOOP });
+  }
+
+  /** What a stadium does to a voice: scattered returns, dying away, the high ones first. */
+  private echo(ctx: AudioContext): AudioBuffer {
+    const n = Math.round(ctx.sampleRate * ECHO_LASTS);
+    const b = ctx.createBuffer(2, n, ctx.sampleRate);
+    for (const ch of [0, 1]) {
+      const d = b.getChannelData(ch);
+      let dull = 0;
+      for (let i = Math.round(0.02 * ctx.sampleRate); i < n; i++) {
+        const x = i / n;
+        dull += (Math.random() * 2 - 1 - dull) * (0.25 - 0.18 * x);
+        d[i] = dull * Math.exp(-5 * x);
+      }
+    }
+    return b;
   }
 
   onChange(f: () => void): () => void {
@@ -260,132 +335,111 @@ class Sound {
     }
   }
 
-  /** The crowd bed on (a game is on screen) or off. */
+  /** The crowd on (a game is on screen) or off. */
   crowd(on: boolean) {
+    this.wanted = on;
     const ctx = this.ctx;
-    if (!ctx || !this.master || !this.noise) return;
-    if (on && !this.crowdGain) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.noise;
-      src.loop = true;
-      const lp = ctx.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.frequency.value = 900;
-      const bp = ctx.createBiquadFilter();
-      bp.type = "peaking";
-      bp.frequency.value = 420;
-      bp.gain.value = 6;
-      const g = ctx.createGain();
-      g.gain.value = 0.0001;
-      g.gain.setTargetAtTime(this.rest, ctx.currentTime, 0.8);
-      const duck = ctx.createGain();
-      src.connect(lp).connect(bp).connect(g).connect(duck).connect(this.master);
-      src.start();
-      this.crowdGain = g;
-      this.duck = duck;
-      (g as GainNode & { src?: AudioBufferSourceNode }).src = src;
-      // The live layer: people on their feet (see the header).
-      const lg = ctx.createGain();
-      lg.gain.value = 0.0001;
-      const top = ctx.createBiquadFilter();
-      top.type = "lowpass";
-      top.frequency.value = LIVE_TOP;
-      top.Q.value = 0.5;
-      top.connect(lg).connect(this.master);
-      this.liveSrcs = FORMANTS.flatMap(([f1, f2], k) => {
-        const voices = ctx.createBufferSource();
-        voices.buffer = this.noise;
-        voices.loop = true;
-        voices.playbackRate.value = 0.94 + 0.06 * k;
-        const group = ctx.createGain();
-        group.gain.value = 1 / Math.sqrt(FORMANTS.length);
-        for (const [f, q, level] of [
-          [f1, FORMANT_Q[0], 1],
-          [f2, FORMANT_Q[1], F2_LEVEL],
-        ]) {
-          const band = ctx.createBiquadFilter();
-          band.type = "bandpass";
-          band.frequency.value = f;
-          band.Q.value = q;
-          const g = ctx.createGain();
-          // A narrow band passes little of the noise: lift it back by its width.
-          g.gain.value = level * Math.sqrt(q);
-          voices.connect(band).connect(g).connect(group);
-        }
-        // The swell: a slow random wobble added to the group's gain.
-        const babble = ctx.createBufferSource();
-        babble.buffer = this.wobble(ctx);
-        babble.loop = true;
-        const depth = ctx.createGain();
-        depth.gain.value = BABBLE / Math.sqrt(FORMANTS.length);
-        babble.connect(depth).connect(group.gain);
-        group.connect(top);
-        const start = ctx.currentTime;
-        voices.start(start, 0.37 * k);
-        babble.start(start);
-        return [voices, babble];
-      });
-      this.liveGain = lg;
+    const { murmur, buzz } = this.loops;
+    if (!ctx || !this.stands) return;
+    if (on && !this.crowdGain && murmur && buzz) {
+      const level = (gain: number, to: AudioNode): GainNode => {
+        const g = ctx.createGain();
+        g.gain.value = gain;
+        g.connect(to);
+        return g;
+      };
+      // Each from its own place in the loop and at its own pace, so that no two are saying the same thing.
+      const people = (loop: AudioBuffer, rate: number, to: AudioNode) => {
+        const src = ctx.createBufferSource();
+        src.buffer = loop;
+        src.loop = true;
+        src.playbackRate.value = rate;
+        src.connect(to);
+        src.start(0, Math.random() * loop.duration);
+        this.crowdSrcs.push(src);
+      };
+      this.duck = level(1, this.stands);
+      this.crowdGain = level(0.0001, this.duck);
+      this.crowdGain.gain.setTargetAtTime(this.rest, ctx.currentTime, 0.8);
+      this.calm = level(1, this.crowdGain);
+      this.excited = level(0.0001, this.crowdGain);
+      // Under the bed's dip, too: a big play for the visitors silences all of it.
+      this.full = level(0.0001, this.duck);
+      this.liveGain = level(0.0001, this.stands);
+      people(murmur, 1, this.calm);
+      people(murmur, 0.93, this.calm);
+      people(buzz, 1, this.excited);
+      people(buzz, 0.94, this.excited);
+      people(buzz, 1.05, this.full);
+      people(buzz, 0.9, this.full);
+      people(buzz, 0.97, this.liveGain);
       this.liveTarget = [0, 1];
+      this.excite(this.tense, 0.8);
     } else if (!on && this.crowdGain) {
-      const g = this.crowdGain as GainNode & { src?: AudioBufferSourceNode };
-      g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
-      g.src?.stop(ctx.currentTime + 1.5);
-      this.liveGain?.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
-      for (const src of this.liveSrcs) src.stop(ctx.currentTime + 1.5);
-      this.crowdGain = null;
-      this.duck = null;
-      this.liveGain = null;
-      this.liveSrcs = [];
+      for (const g of [this.crowdGain, this.full, this.liveGain]) {
+        g?.gain.cancelScheduledValues(ctx.currentTime);
+        g?.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.3);
+      }
+      for (const src of this.crowdSrcs) src.stop(ctx.currentTime + 1.5);
+      this.crowdSrcs = [];
+      this.crowdGain = this.calm = this.excited = this.full = this.liveGain = this.duck = null;
+      this.tense = 0;
+      this.buzz = 0;
       this.rest = CROWD_REST;
     }
   }
 
-  /** Four seconds of slow random wobble (−1 to 1) that loops cleanly: a
-   * few sines at whole cycles per buffer, up to `BABBLE_HZ`, random phases. */
-  private wobble(ctx: AudioContext): AudioBuffer {
-    const seconds = 4;
-    const b = ctx.createBuffer(1, ctx.sampleRate * seconds, ctx.sampleRate);
-    const d = b.getChannelData(0);
-    const parts = Array.from({ length: 5 }, () => ({
-      cycles: 2 + Math.floor(Math.random() * (BABBLE_HZ * seconds - 2)),
-      phase: Math.random() * 2 * Math.PI,
-      level: 0.5 + Math.random() * 0.5,
-    }));
-    let peak = 0;
-    for (let i = 0; i < d.length; i++) {
-      const t = (2 * Math.PI * i) / d.length;
-      d[i] = parts.reduce((sum, p) => sum + p.level * Math.sin(p.cycles * t + p.phase), 0);
-      peak = Math.max(peak, Math.abs(d[i]));
-    }
-    for (let i = 0; i < d.length; i++) d[i] /= peak || 1;
-    return b;
+  /** Somebody in the booth is talking (see the header). */
+  talkOver(on: boolean) {
+    if (this.ctx && this.stands) this.stands.gain.setTargetAtTime(on ? UNDER_TALK + (UNDER_ROAR - UNDER_TALK) * this.tense : 1, this.ctx.currentTime, on ? 0.12 : 0.4);
   }
 
-  /** Sets the crowd's resting level for the next play (see the header). */
+  /** Sets how loud the crowd is for the next play (see the header). */
   mood(m: CrowdMood) {
-    const def = !m.homeOffense;
-    const downs = m.down === 4 ? FOURTH_DOWN : m.down === 3 ? THIRD_DOWN : 1;
-    let level = CROWD_REST * (def ? HOME_DEFENSE * downs : 1 + (downs - 1) * OFFENSE_SHARE);
-    if (m.period >= 4) level *= FOURTH_QUARTER * (Math.abs(m.margin) <= CLOSE_MARGIN ? CLOSE : 1);
-    this.rest = Math.min(CROWD_MAX, level);
+    const s = stakes(m);
+    this.buzz *= BUZZ_LEFT;
+    // Their own offense they let hear itself think; but near the goal line, or at the end, nobody's sitting.
+    this.tense = m.homeOffense ? s * OFFENSE_SHARE : s;
+    const level = (m.homeOffense ? CROWD_REST : HOME_DEFENSE) + DEFENSE_RISE * Math.pow(this.tense, 1.2);
+    this.rest = Math.min(CROWD_MAX, level * (1 + (this.buzz > 0 ? 0.6 : 0.45) * this.buzz));
     const ctx = this.ctx;
-    if (ctx && this.crowdGain) this.crowdGain.gain.setTargetAtTime(this.rest, ctx.currentTime + 0.6, 1.2);
+    if (!ctx || !this.crowdGain) return;
+    // It builds as they line up.
+    this.crowdGain.gain.setTargetAtTime(this.rest, ctx.currentTime + 0.2, 0.7);
+    this.excite(this.tense * (1 + 0.3 * Math.min(0, this.buzz)), 0.8);
+  }
+  /** From calm to excited, and on to a full house, as far as `tense` takes it. */
+  private excite(tense: number, over: number, at = this.ctx?.currentTime ?? 0) {
+    const mix = Math.min(1, Math.max(0, 0.08 + 1.1 * tense)) * (Math.PI / 2);
+    const loud = Math.pow(Math.min(1, Math.max(0, (tense - LOUD) / (1 - LOUD))), 1.1);
+    for (const [g, level] of [
+      [this.calm, 0.75 * Math.cos(mix)],
+      [this.excited, 0.75 * Math.sin(mix)],
+      [this.full, FULL * loud],
+    ] as const) {
+      g?.gain.cancelScheduledValues(at);
+      g?.gain.setTargetAtTime(Math.max(level, 0.0001), at, over);
+    }
   }
 
-  /** A play good for one side (`size` 0–1): the home crowd roars, or hushes while the visitors' fans cheer. */
+  /** A play good for one side (`size` 0–1): the home crowd swells, or hushes under the visitors' fans. */
   react(forHome: boolean, size: number) {
     const ctx = this.ctx;
     const g = this.crowdGain;
     if (!ctx || !g) return;
     const at = ctx.currentTime;
     const s = Math.min(1, Math.max(0, size));
+    this.buzz = Math.min(1, Math.max(-1, this.buzz + (forHome ? BUZZ : -BUZZ) * s));
     g.gain.cancelScheduledValues(at);
     if (forHome) {
-      g.gain.setTargetAtTime(this.rest + HOME_ROAR * s, at, 0.15);
-      g.gain.setTargetAtTime(this.rest, at + 1.2 + 1.5 * s, 1.2);
+      g.gain.setTargetAtTime(this.rest + HOME_ROAR * s * (1 + 0.35 * this.tense), at, REACT_RISE);
+      g.gain.setTargetAtTime(this.rest, at + 1.5 + 1.5 * s, 1.6);
+      this.excite(Math.max(this.tense, 0.45 + 0.45 * s), REACT_RISE);
+      this.excite(this.tense, 1.6, at + 1.5 + 1.5 * s);
     } else {
-      g.gain.setTargetAtTime(this.rest + AWAY_ROAR * s, at, 0.1);
+      this.excite(0, 0.5);
+      this.excite(this.tense, 1.5, at + 2 + 2 * s);
+      g.gain.setTargetAtTime(this.rest + AWAY_ROAR * s, at, REACT_RISE);
       g.gain.setTargetAtTime(this.rest * (1 - (1 - HUSH) * s), at + 0.5, 0.4);
       g.gain.setTargetAtTime(this.rest, at + 2 + 2 * s, 1.5);
     }
@@ -398,7 +452,7 @@ class Sound {
     if (!ctx || !g) return;
     const at = ctx.currentTime;
     g.gain.cancelScheduledValues(at);
-    g.gain.setTargetAtTime(this.rest * 1.5, at, 0.1);
+    g.gain.setTargetAtTime(this.rest * 1.3, at, 0.25);
     g.gain.setTargetAtTime(this.rest * 0.7, at + 0.5, 0.4);
     g.gain.setTargetAtTime(this.rest, at + 1.8, 1);
   }
@@ -480,8 +534,16 @@ class Sound {
 
 export const sound = new Sound();
 
+/** What a play on screen is to the crowd. */
+export function moodOf(info: PlayInfo): CrowdMood {
+  const at = /at (?:(OWN|OPP) (\d+)|the 50)/.exec(info.situation);
+  const yard = at?.[2] ? Number(at[2]) : 50;
+  const [m, s] = info.clock.split(":").map(Number);
+  return { homeOffense: info.possession === 0, down: downOf(info.situation), toGoal: at?.[1] === "OWN" ? 100 - yard : yard, period: info.period, clock: m * 60 + s, margin: info.score[0] - info.score[1] };
+}
+
 /** The down in a situation line ("3rd & 4 at OPP 39"); 0 for anything else (kicks). */
-export function downOf(situation: string): number {
+function downOf(situation: string): number {
   const m = /^([1-4])(st|nd|rd|th)\b/i.exec(situation);
   return m ? Number(m[1]) : 0;
 }

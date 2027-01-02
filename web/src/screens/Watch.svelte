@@ -80,11 +80,15 @@
   // banners for the big ones), three cameras (§7), speeds (remembered), instant replays from any camera,
   // sim to the end of the quarter or the game, and a stats panel (box score,
   // plays, highlight reel) beside the game, which plays on. Coach mode
-  // puts a chalkboard up when the game asks you.
+  // puts a chalkboard up when the game asks you. Two commentators call it
+  // (`lib/booth`): they're told each play a little ahead, so that they can
+  // talk around it, and the game never waits for them.
   // Keys: space, - and +, 1-3 or C (camera), R (replay), S (stats), Escape.
   // Phones: tap the field to pause, swipe across it to change camera.
   import { onMount } from "svelte";
   import AudioControls from "../components/AudioControls.svelte";
+  import BoothBar from "../components/BoothBar.svelte";
+  import BoothSettings from "../components/BoothSettings.svelte";
   import BoxScore from "../components/BoxScore.svelte";
   import Confirm from "../components/Confirm.svelte";
   import Menu from "../components/Menu.svelte";
@@ -93,7 +97,11 @@
   import { fade } from "svelte/transition";
   import ScoreBug from "../components/ScoreBug.svelte";
   import TeamTag from "../components/TeamTag.svelte";
-  import { downOf, sound } from "../lib/audio";
+  import { moodOf, sound } from "../lib/audio";
+  import type { Box as BoothBox, Rec } from "../lib/booth/book";
+  import { Booth, type Ahead, type Line } from "../lib/booth/booth";
+  import { readDesk } from "../lib/booth/desk";
+  import { Speaker, captioned, loadBooth, loadMemory, phrases, saveBooth, saveMemory, savePhrases, type BoothPrefs } from "../lib/booth/voice";
   import { describe } from "../lib/describe";
   import {
     Broadcast,
@@ -112,7 +120,7 @@
     type Session,
     type TeamStats,
   } from "../lib/league";
-  import { H, STAGE, loadSim, type Answer, type Decision, type PlayEvent, type PlayInfo, type PlayLog, type SimMeta } from "../lib/sim";
+  import { H, P, STAGE, loadSim, type Answer, type Decision, type PlayEvent, type PlayInfo, type PlayLog, type SimMeta } from "../lib/sim";
   import { FieldScene, type CameraMode } from "../render/scene";
 
   type Props = {
@@ -195,6 +203,79 @@
 
   const t = $derived(teams.map((id) => session.teams[id]));
 
+  // ---- The booth ----
+  let booth: Booth | null = null;
+  let speaker: Speaker | null = null;
+  let boothPrefs = $state.raw(loadBooth());
+  /** The line on screen, and whether it's still being said. */
+  let caption = $state.raw<Line | null>(null);
+  let talking = $state(false);
+  let captionTimer = 0;
+  /** A caption stays this long after its line, ms. */
+  const CAPTION_MS = 900;
+  /** The play the booth is on. */
+  let called = -1;
+  /** Ticks since the play's stage last changed. */
+  let stageTicks = 0;
+
+  function hire(home: number, away: number) {
+    // A game without its commentators is still a game.
+    try {
+      speaker = new Speaker(boothPrefs);
+      booth = new Booth(readDesk(session.league, home, away), speaker, { key: spec.mode === "key", talk: phrases, memory: loadMemory() });
+      booth.online = (line) => {
+        window.clearTimeout(captionTimer);
+        talking = line !== null;
+        if (line) caption = line;
+        else captionTimer = window.setTimeout(() => (caption = null), CAPTION_MS);
+      };
+      direct(boothPrefs);
+    } catch (e) {
+      console.error("No commentary:", e);
+      booth = null;
+    }
+  }
+  /** Puts the settings to work. */
+  function direct(p: BoothPrefs) {
+    boothPrefs = p;
+    if (!booth || !speaker) return;
+    if ((p.mode !== "voice") !== speaker.silent || (p.mode === "off") !== booth.off) booth.hush();
+    speaker.use(p);
+    booth.off = p.mode === "off";
+    booth.speed = speed;
+  }
+  function setBooth(p: BoothPrefs) {
+    direct(p);
+    saveBooth(p);
+  }
+
+  /** The play on screen is the game itself, and the next one the booth hasn't called. */
+  function callPlay(i: PlayInfo) {
+    // While the coach is asked something, in key moments, the play on file is one that wasn't shown.
+    if (!booth || !b || lookingBack || i.index <= called || curr[H.stage] === STAGE.waiting) return;
+    const ahead = parse<Ahead>(b.ahead());
+    if (!ahead.now) return;
+    called = i.index;
+    booth.play(ahead, parse<Rec[]>(b.log()));
+  }
+  /** Where the play is, and the man with the ball, for the calls in the open field. */
+  function callTick() {
+    if (!booth || !meta || lookingBack || intro) return;
+    booth.step(curr[H.stage], stageTicks);
+    if (curr[H.stage] !== STAGE.live) return;
+    for (let i = 0; i < curr[H.players]; i++) {
+      const at = meta.layout.header + i * meta.layout.stride;
+      if (!(curr[at + P.flags] & meta.flags.carrier)) continue;
+      const speed = Math.hypot(curr[at + P.vx], curr[at + P.vy]);
+      const [x, los, goal] = [curr[at + P.x], curr[H.losX], meta.field.length - meta.field.endzone];
+      // Slots 0-10 go toward the far goal line, the rest the other way.
+      if (i < 11) booth.running(i, goal - x, x - los, speed);
+      else booth.running(i, x - meta.field.endzone, goal - x - RETURN_START, speed);
+    }
+  }
+  /** A return is a long one from about here, yards out from the goal line he started at. */
+  const RETURN_START = 40;
+
   // ---- Setup ----
   function start(m: SimMeta) {
     if (!canvas || !stage) return;
@@ -222,8 +303,10 @@
     scene.resize(stage.clientWidth, stage.clientHeight);
     prev = b.snapshot();
     curr = prev;
-    sync(true);
+    hire(home, away);
     intro = true;
+    booth?.welcome();
+    sync(true);
   }
 
   function applyCoach() {
@@ -256,7 +339,10 @@
       stage: curr[H.stage],
     };
     if (curr[H.stage] === STAGE.waiting && !clip) {
-      decision ??= JSON.parse(b.pendingDecision()) as Decision | null;
+      if (!decision) {
+        decision = JSON.parse(b.pendingDecision()) as Decision | null;
+        if (decision) booth?.asked(decision);
+      }
     }
     const playIndex = curr[H.playIndex];
     if (playIndex !== seenPlay) {
@@ -264,8 +350,9 @@
       seenEvents = -1;
       heard = 0;
       info = JSON.parse(b.playInfo()) as PlayInfo;
+      if (!intro) callPlay(info);
       scene.setPlay(labeled(info));
-      sound.mood({ homeOffense: info.possession === 0, down: downOf(info.situation), period: info.period, margin: info.score[0] - info.score[1] });
+      sound.mood(moodOf(info));
       feed = [];
       if (panel === "plays") log = parse<PlayRecord[]>(b.log());
       if (panel === "reel") reel = parse<Clip[]>(b.reel());
@@ -288,7 +375,9 @@
         .slice(-4);
       // Only what happens on screen: not a finished play the view jumped to.
       const onScreen = prev[H.stage] === STAGE.live || curr[H.stage] === STAGE.live;
-      if (onScreen) hear(playLog.events.slice(heard));
+      if (onScreen) {
+        hear(playLog.events.slice(heard));
+      }
       heard = playLog.events.length;
       if (onScreen && playLog.result && playLog.summary) showResult(playLog);
       // The play is in the books as soon as it ends: an open box score shows it.
@@ -370,6 +459,7 @@
   ];
   function setSpeed(next: number) {
     speed = next;
+    if (booth) booth.speed = next;
     try {
       localStorage.setItem("fm-sim-speed", String(next));
     } catch {
@@ -386,6 +476,12 @@
     setCamera(CAMS[(i + by + CAMS.length) % CAMS.length][0]);
   }
 
+  /** The open is over: on to the kickoff. */
+  function endIntro() {
+    intro = false;
+    if (info) callPlay(info);
+  }
+
   function setNumbers(on: boolean) {
     numbers = on;
     localStorage.setItem("fm-sim-labels", on ? "numbers" : "roles");
@@ -397,17 +493,25 @@
     if (b?.answer(JSON.stringify(a))) decision = null;
   }
 
-  function jump(f: () => void) {
+  /** Moves the view: `ahead` in the game, or to a clip. */
+  function jump(f: () => void, ahead = false) {
     if (!b) return;
     f();
     intro = false;
+    if (ahead) booth?.skipped();
+    else booth?.hush();
     decision = null;
     curr = b.snapshot();
     sync(true);
   }
-  const replay = () => jump(() => b?.replay());
-  const simPeriod = () => jump(() => b?.simPeriod());
-  const simToEnd = () => jump(() => b?.simToEnd());
+  function replay() {
+    if (!b) return;
+    const again = booth?.again() ?? [];
+    jump(() => b?.replay());
+    if (lookingBack) booth?.watchAgain(again);
+  }
+  const simPeriod = () => jump(() => b?.simPeriod(), true);
+  const simToEnd = () => jump(() => b?.simToEnd(), true);
   const playClip = (i: number) => {
     reelClip = true;
     panel = "";
@@ -426,6 +530,10 @@
     box = parse<Box>(b.boxScore());
     reel = parse<Clip[]>(b.reel());
     panel = "";
+    if (!info || !booth) return;
+    booth.final(parse<Rec[]>(b.log()), box as unknown as BoothBox, info);
+    saveMemory(booth.memory);
+    savePhrases();
   }
 
   function showReel() {
@@ -493,7 +601,7 @@
     if ((e.target as HTMLElement).closest("input, select, textarea")) return;
     if (intro) {
       // Escape skips the open; space, enter or → moves on a card.
-      if (e.key === "Escape") intro = false;
+      if (e.key === "Escape") endIntro();
       else if (e.key === " " || e.key === "Enter" || e.key === "ArrowRight") pregame?.advance();
       else return;
       e.preventDefault();
@@ -526,15 +634,23 @@
       if (b && scene && meta) {
         const dt = 1 / meta.tickHz;
         const holding = decision !== null || final || intro || asking;
+        const quiet = paused || asking;
+        speaker?.pause(quiet);
+        if (!quiet) {
+          speaker?.tick(elapsed);
+          booth?.tick(elapsed);
+        }
         if (!paused && !holding) accumulator += elapsed * speed;
         let steps = 0;
         while (accumulator >= dt && steps < 600) {
           b.step(1);
           prev = curr;
           curr = b.snapshot();
+          stageTicks = curr[H.stage] === prev[H.stage] && curr[H.playIndex] === prev[H.playIndex] ? stageTicks + 1 : 0;
           accumulator -= dt;
           steps++;
           sync();
+          callTick();
           if (decision || final) {
             accumulator = 0;
             break;
@@ -570,6 +686,9 @@
       window.removeEventListener("keydown", key);
       window.clearTimeout(lowerTimer);
       window.clearTimeout(bigTimer);
+      window.clearTimeout(captionTimer);
+      booth?.hush();
+      speaker?.dispose();
       sound.crowd(false);
       scene?.dispose();
       b?.free();
@@ -652,8 +771,12 @@
       {/if}
     {/if}
 
+    {#if caption && captioned(boothPrefs)}
+      <BoothBar line={caption} {talking} low={final} onskip={() => (booth?.skip(), talking || (caption = null))} />
+    {/if}
+
     {#if intro && t[0] && t[1]}
-      <Pregame bind:this={pregame} {session} {teams} {colors} {subs} onclose={() => (intro = false)} />
+      <Pregame bind:this={pregame} {session} {teams} {colors} {subs} onclose={endIntro} />
     {/if}
 
     {#if decision}
@@ -789,7 +912,8 @@
           {/snippet}
         </Menu>
       {/if}
-      <Menu label="⚙" aria="Settings" title="Labels, event text, coach mode and sound">
+      <AudioControls slider={false} />
+      <Menu label="⚙" aria="Settings" title="Labels, event text, coach mode, commentary and sound">
         {#snippet children()}
           <div class="setting" title="Colored by OVR: gold top 5%, purple top 10%, blue top 25%, red bottom 25%">
             Player labels
@@ -817,7 +941,8 @@
               </div>
             </div>
           {/if}
-          <div class="setting">Sound <AudioControls /></div>
+          <BoothSettings prefs={boothPrefs} onchange={setBooth} />
+          <div class="setting">Volume <AudioControls /></div>
         {/snippet}
       </Menu>
       <button onclick={leave}>{isFinal ? "Final" : "Leave"}</button>

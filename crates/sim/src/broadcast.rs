@@ -11,6 +11,7 @@
 //! Tuning knobs: the rules (`highlights::Rules`) for the key moments
 //! (set per broadcast) and for the reel (`Rules::highlights`).
 
+use crate::ep::FourthDownValues;
 use crate::game::{Answer, BoxScore, Coach, Game, PlayRecord};
 use crate::highlights::Rules;
 use crate::world::{DecisionInfo, PlayInfo, PlayLog, Replay, World};
@@ -54,6 +55,24 @@ pub struct Broadcast {
     next_clip: usize,
     /// Plays in the log when the reel last looked.
     seen: usize,
+    /// The box score at the snap of the key moment last shown: it's shown
+    /// after it has been played, so the game's own already counts it.
+    before: Option<BoxScore>,
+    /// And what its choices were worth, if it was 4th down.
+    fourth: Option<FourthDownValues>,
+}
+
+/// A play before it's shown: run to its end, its record, and the box
+/// score on either side of it.
+pub struct Coming {
+    pub replay: Replay,
+    pub record: PlayRecord,
+    pub before: BoxScore,
+    pub after: BoxScore,
+    /// The plays just before it that aren't shown.
+    pub missed: Vec<PlayRecord>,
+    /// On 4th down, what each choice was worth (`Game::fourth_values`).
+    pub fourth: Option<FourthDownValues>,
 }
 
 impl Broadcast {
@@ -67,6 +86,8 @@ impl Broadcast {
             showing: None,
             next_clip: 0,
             seen: 0,
+            before: None,
+            fourth: None,
         };
         if mode == Watch::Highlights {
             b.world.set_coach(None);
@@ -132,6 +153,8 @@ impl Broadcast {
     /// at a decision for the watcher, or the final.
     fn next_key_moment(&mut self) {
         while !self.world.is_final() && self.world.decision().is_none() {
+            let before = self.world.game.stat_sheet();
+            let fourth = self.world.game.fourth_values();
             let Some((replay, rec)) = self.world.run_play() else {
                 continue;
             };
@@ -150,6 +173,8 @@ impl Broadcast {
                     replay,
                     label: label.to_string(),
                 });
+                self.before = Some(before);
+                self.fourth = fourth;
                 break;
             }
         }
@@ -275,8 +300,77 @@ impl Broadcast {
         self.world.game.box_score()
     }
 
+    /// The box score at the snap of the play on screen, so that a
+    /// commentator can't give it away. (Once it's dead, and on a clip
+    /// watched again, it's the last one's.)
+    pub fn box_before(&self) -> BoxScore {
+        match (&self.before, self.mode, &self.showing) {
+            (Some(b), Watch::KeyMoments, Some(_)) => b.clone(),
+            _ => self.world.game.stat_sheet(),
+        }
+    }
+
     pub fn log(&self) -> &[PlayRecord] {
         &self.world.game.log
+    }
+
+    /// What the play on screen will come to, and the one shown after it,
+    /// so that the commentators can time what they say. They're run on a
+    /// copy, and play out the same when they're shown, unless the coach
+    /// has a say first: there's no next one then. Ask before the snap.
+    pub fn ahead(&self) -> (Option<Coming>, Option<Coming>) {
+        let mut w = self.world.clone();
+        let run = |w: &mut World| {
+            let before = w.game.stat_sheet();
+            let fourth = w.game.fourth_values();
+            let (mut replay, record) = w.run_play()?;
+            Some(Coming {
+                fourth,
+                record,
+                before,
+                after: w.game.stat_sheet(),
+                missed: Vec::new(),
+                replay: {
+                    replay.play.run();
+                    replay
+                },
+            })
+        };
+        match (&self.showing, self.mode) {
+            (Some(s), Watch::KeyMoments) => {
+                let mut replay = s.replay.clone();
+                let index = replay.index();
+                let now = self.world.game.log.iter().rfind(|r| r.index == index);
+                let now = now.map(|record| {
+                    replay.play.run();
+                    Coming {
+                        replay,
+                        fourth: self.fourth,
+                        record: record.clone(),
+                        before: self.box_before(),
+                        after: w.game.stat_sheet(),
+                        missed: Vec::new(),
+                    }
+                });
+                let mut missed = Vec::new();
+                let next = loop {
+                    match run(&mut w) {
+                        Some(c) if self.key.reason(&c.record).is_some() => {
+                            break Some(Coming { missed, ..c });
+                        }
+                        Some(c) => missed.push(c.record),
+                        None => break None,
+                    }
+                };
+                (now, next)
+            }
+            (None, Watch::Full) => {
+                let now = run(&mut w);
+                let next = now.as_ref().and_then(|_| run(&mut w));
+                (now, next)
+            }
+            _ => (None, None),
+        }
     }
 }
 
@@ -316,6 +410,60 @@ mod tests {
             assert_eq!((got.score, got.plays), (want.score, want.plays), "{mode:?}");
             assert_eq!(got.stats, want.stats, "{mode:?}");
             assert!(!b.reel.is_empty(), "{mode:?} made no reel");
+        }
+    }
+
+    #[test]
+    fn the_box_before_a_key_moment_leaves_it_out() {
+        let mut b = Broadcast::new(game(25), Watch::KeyMoments, Rules::key_moments());
+        let mut moments = 0;
+        while !b.is_over() {
+            let was = b.showing.is_some();
+            b.step();
+            if !was && b.showing.is_some() {
+                moments += 1;
+                let (before, log) = (b.box_before(), b.log());
+                assert_eq!(before.plays + 1, log.len());
+                assert_eq!(before.score, log.last().unwrap().before);
+            }
+        }
+        assert!(moments > 5);
+    }
+
+    #[test]
+    fn what_was_coming_comes() {
+        for mode in [Watch::Full, Watch::KeyMoments] {
+            let mut b = Broadcast::new(game(26), mode, Rules::key_moments());
+            let mut seen = None;
+            let mut next: Option<PlayRecord> = None;
+            let mut checked = 0;
+            while !b.is_over() && checked < 25 {
+                b.step();
+                let index = b.play_info().index;
+                if seen == Some(index) || (mode == Watch::KeyMoments && b.showing.is_none()) {
+                    continue;
+                }
+                seen = Some(index);
+                let (now, later) = b.ahead();
+                let now = now.expect("a play is on");
+                assert_eq!(now.record.index, index, "{mode:?}");
+                if let Some(next) = &next {
+                    assert_eq!(next, &now.record, "{mode:?}");
+                }
+                next = later.map(|c| c.record);
+                let mut real = b.clone();
+                while real.play_log().result.is_none() {
+                    real.step();
+                }
+                assert_eq!(real.play_log().events, now.replay.play_log().events);
+                // (The team stats settle a little more by the next snap.)
+                let (real, seen) = (real.box_score(), &now.after);
+                assert_eq!(real.score, seen.score);
+                assert_eq!(real.players, seen.players);
+                assert_eq!(real.injuries, seen.injuries);
+                checked += 1;
+            }
+            assert_eq!(checked, 25, "{mode:?}");
         }
     }
 

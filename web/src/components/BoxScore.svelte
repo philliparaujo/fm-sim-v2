@@ -35,6 +35,7 @@
     ["Rushing", (s) => `${s.rushes}-${n(s.rush_yards)}`],
     ["Sacked", (s) => `${s.sacks}-${n(s.sack_yards)}`],
     ["3rd down", (s) => pct(s.third_conversions, s.third_downs)],
+    ["4th down", (s) => pct(s.fourth_conversions, s.fourth_downs)],
     ["Turnovers", (s) => `${s.interceptions + s.fumbles_lost}`],
     ["Red zone TDs", (s) => pct(s.red_zone_tds ?? 0, s.red_zone_trips ?? 0)],
     ["Field goals", (s) => pct(s.fg_made, s.fg_attempts)],
